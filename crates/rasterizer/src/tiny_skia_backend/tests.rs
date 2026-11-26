@@ -937,3 +937,46 @@ fn text_with_emoji_in_translated_group_follows_translation() {
     assert!(ink_bounds(&grouped_img).is_some_and(|b| b.0 >= 50 && b.1 >= 30));
     assert_eq!(grouped_img.as_raw(), render(&direct, 240, 100).as_raw());
 }
+
+#[test]
+fn changing_security_policy_discards_svg_decoded_under_the_old_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let outside = dir.path().join("outside.svg");
+    std::fs::write(
+        &outside,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="#f00"/></svg>"##,
+    )
+    .unwrap();
+    let outside = outside.canonicalize().unwrap();
+    let source = root.join("scene.svg");
+    std::fs::write(
+        &source,
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><image href="{}" width="4" height="4"/></svg>"#,
+            outside.display()
+        ),
+    )
+    .unwrap();
+    let scene = Scene {
+        nodes: vec![SceneNode::Image {
+            src: source.display().to_string(),
+            x: 0.0,
+            y: 0.0,
+            w: 4.0,
+            h: 4.0,
+            fit: ImageFit::Contain,
+            opacity: 1.0,
+        }],
+    };
+    let config = FrameConfig::new(4, 4, 0, 30.0);
+    let backend = TinySkiaBackend::headless();
+    backend.render_frame(&scene, &config).unwrap();
+
+    let backend =
+        backend.with_security_policy(crate::security::MediaSecurityPolicy::sandboxed([&root]));
+    let error = backend.render_frame(&scene, &config).unwrap_err();
+
+    assert!(matches!(error, RasterError::SecurityViolation { .. }));
+}

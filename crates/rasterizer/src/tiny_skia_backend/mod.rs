@@ -105,6 +105,7 @@ impl TinySkiaBackend {
     /// Configure the media security sandbox policy on the backend.
     pub fn with_security_policy(mut self, security: crate::security::MediaSecurityPolicy) -> Self {
         self.security = security;
+        self.images.clear();
         self
     }
 
