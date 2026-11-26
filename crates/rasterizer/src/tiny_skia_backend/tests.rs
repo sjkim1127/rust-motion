@@ -980,3 +980,79 @@ fn changing_security_policy_discards_svg_decoded_under_the_old_one() {
 
     assert!(matches!(error, RasterError::SecurityViolation { .. }));
 }
+
+#[test]
+fn sandbox_blocks_font_source_outside_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let outside = dir.path().join("outside.ttf");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts/NotoSans-Regular.ttf"),
+        &outside,
+    )
+    .unwrap();
+    let backend =
+        TinySkiaBackend::new_with_policy(crate::security::MediaSecurityPolicy::sandboxed([&root]));
+    for content in ["Hi", "Hi 🔥"] {
+        let scene = Scene {
+            nodes: vec![SceneNode::Text {
+                x: 0.0,
+                y: 24.0,
+                content: content.into(),
+                font_size: 20.0,
+                color: Color::WHITE,
+                font_weight: 400,
+                font_sources: vec![outside.display().to_string()],
+            }],
+        };
+
+        let error = backend
+            .render_frame(&scene, &FrameConfig::new(32, 32, 0, 30.0))
+            .unwrap_err();
+
+        assert!(
+            matches!(error, RasterError::SecurityViolation { .. }),
+            "{content}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn sandbox_blocks_wasm_plugin_outside_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let outside = dir.path().join("outside.wasm");
+    std::fs::write(&outside, b"not a wasm module").unwrap();
+    // An empty layer takes the filter validation shortcut, which loads plugins too.
+    let scene = Scene {
+        nodes: vec![SceneNode::Layer {
+            opacity: 1.0,
+            blend_mode: crate::scene::BlendMode::Normal,
+            clip: None,
+            mask: None,
+            mask_mode: crate::scene::MaskMode::Alpha,
+            filters: vec![crate::scene::SceneFilter::WasmPlugin {
+                plugin_name: outside.display().to_string(),
+                wasm_bytes: None,
+                params: serde_json::Value::Null,
+            }],
+            shadow: None,
+            children: Vec::new(),
+        }],
+    };
+    let backend =
+        TinySkiaBackend::headless_with_policy(crate::security::MediaSecurityPolicy::sandboxed([
+            &root,
+        ]));
+
+    let error = backend
+        .render_frame(&scene, &FrameConfig::new(4, 4, 0, 30.0))
+        .unwrap_err();
+
+    assert!(
+        matches!(error, RasterError::SecurityViolation { .. }),
+        "{error:?}"
+    );
+}

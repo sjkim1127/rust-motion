@@ -10,6 +10,8 @@ pub(crate) mod submit;
 pub(crate) mod types;
 
 #[cfg(test)]
+mod sandbox_tests;
+#[cfg(test)]
 mod tests;
 
 pub(crate) use compile::*;
@@ -187,6 +189,21 @@ impl WgpuBackend {
             gpu_submit_readback_ns: self.gpu_submit_readback_ns.load(Ordering::Relaxed),
             gpu_submit_no_readback_ns: self.gpu_submit_no_readback_ns.load(Ordering::Relaxed),
         }
+    }
+
+    /// Configure the media security sandbox policy on the backend.
+    ///
+    /// The policy covers both GPU draws and the CPU fallback. Assets decoded or
+    /// uploaded under the previous policy are discarded.
+    pub fn with_security_policy(mut self, security: crate::security::MediaSecurityPolicy) -> Self {
+        // The CPU fallback owns the policy; GPU asset loads read it from there.
+        self.fallback = self.fallback.with_security_policy(security);
+        self.image_cache.clear();
+        self.gpu_images
+            .get_mut()
+            .expect("GPU image cache lock poisoned")
+            .clear();
+        self
     }
 
     /// Configure the image cache used when a scene falls back to CPU.

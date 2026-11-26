@@ -36,6 +36,8 @@ pub struct FontCache {
     assets: Mutex<HashMap<String, Arc<LoadedFont>>>,
     pub(super) rasterized: Mutex<HashMap<TextRasterKey, Arc<RenderedText>>>,
     atlas: Mutex<TextAtlas>,
+    /// Restricts which font files `font_sources` may read.
+    security: MediaSecurityPolicy,
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -106,6 +108,33 @@ impl LoadedFont {
 pub(crate) struct FontLoadError {
     pub path: String,
     pub reason: String,
+    /// The source was refused by the media security policy.
+    pub security_violation: bool,
+}
+
+impl FontLoadError {
+    pub(super) fn new(path: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            reason: reason.into(),
+            security_violation: false,
+        }
+    }
+}
+
+impl From<FontLoadError> for RasterError {
+    fn from(error: FontLoadError) -> Self {
+        let FontLoadError {
+            path,
+            reason,
+            security_violation,
+        } = error;
+        if security_violation {
+            Self::SecurityViolation { path, reason }
+        } else {
+            Self::FontAsset { path, reason }
+        }
+    }
 }
 
 impl FontCache {
@@ -132,6 +161,7 @@ impl FontCache {
                             assets: Mutex::new(HashMap::new()),
                             rasterized: Mutex::new(HashMap::new()),
                             atlas: Mutex::new(TextAtlas::new(2048, 2048)),
+                            security: MediaSecurityPolicy::default(),
                         };
                     }
                     Err(err) => {
@@ -160,6 +190,7 @@ impl FontCache {
                             assets: Mutex::new(HashMap::new()),
                             rasterized: Mutex::new(HashMap::new()),
                             atlas: Mutex::new(TextAtlas::new(2048, 2048)),
+                            security: MediaSecurityPolicy::default(),
                         };
                     }
                 }
@@ -185,6 +216,7 @@ impl FontCache {
             assets: Mutex::new(HashMap::new()),
             rasterized: Mutex::new(HashMap::new()),
             atlas: Mutex::new(TextAtlas::new(2048, 2048)),
+            security: MediaSecurityPolicy::default(),
         }
     }
 
@@ -196,6 +228,7 @@ impl FontCache {
             assets: Mutex::new(HashMap::new()),
             rasterized: Mutex::new(HashMap::new()),
             atlas: Mutex::new(TextAtlas::new(2048, 2048)),
+            security: MediaSecurityPolicy::default(),
         }
     }
 
@@ -205,6 +238,26 @@ impl FontCache {
 
     pub fn font_path(&self) -> Option<&str> {
         self.path.as_deref()
+    }
+
+    /// Restrict file-based font sources to `security`.
+    ///
+    /// Fonts and glyph bitmaps cached under the previous policy are discarded,
+    /// including fonts registered by name.
+    pub(crate) fn set_security_policy(&mut self, security: MediaSecurityPolicy) {
+        self.security = security;
+        self.assets
+            .get_mut()
+            .expect("font cache lock poisoned")
+            .clear();
+        self.rasterized
+            .get_mut()
+            .expect("font raster cache lock poisoned")
+            .clear();
+        self.atlas
+            .get_mut()
+            .expect("text atlas lock poisoned")
+            .clear();
     }
 
     /// Register a font from raw bytes under a named key/family.
@@ -445,10 +498,10 @@ impl FontCache {
         let source = source.trim();
         let path = source.strip_prefix("file://").unwrap_or(source);
         if path.is_empty() {
-            return Err(FontLoadError {
-                path: source.into(),
-                reason: "font source path must not be empty".into(),
-            });
+            return Err(FontLoadError::new(
+                source,
+                "font source path must not be empty",
+            ));
         }
         if path == "<bundled:NotoSans-Regular>" || path.starts_with("<bundled:") {
             if let Some(font) = &self.font {
@@ -461,10 +514,10 @@ impl FontCache {
             return Ok(font);
         }
         if source.contains("://") && !source.starts_with("file://") {
-            return Err(FontLoadError {
-                path: source.into(),
-                reason: "remote font sources are not supported by native rendering".into(),
-            });
+            return Err(FontLoadError::new(
+                source,
+                "remote font sources are not supported by native rendering",
+            ));
         }
         if let Some(font) = self
             .assets
@@ -476,32 +529,42 @@ impl FontCache {
             return Ok(font);
         }
 
-        let metadata = std::fs::metadata(path).map_err(|error| FontLoadError {
-            path: source.into(),
-            reason: error.to_string(),
-        })?;
+        // Only a restrictive policy resolves the path first; the file that
+        // passed the check is then the one that gets read.
+        let file = match &self.security {
+            MediaSecurityPolicy::Permissive => PathBuf::from(path),
+            policy => policy.validate_path(source).map_err(|error| match error {
+                RasterError::SecurityViolation { path, reason } => FontLoadError {
+                    path,
+                    reason,
+                    security_violation: true,
+                },
+                other => FontLoadError::new(source, other.to_string()),
+            })?,
+        };
+
+        let metadata = std::fs::metadata(&file)
+            .map_err(|error| FontLoadError::new(source, error.to_string()))?;
         if !metadata.is_file() {
-            return Err(FontLoadError {
-                path: source.into(),
-                reason: "font source is not a regular file".into(),
-            });
+            return Err(FontLoadError::new(
+                source,
+                "font source is not a regular file",
+            ));
         }
         if metadata.len() > MAX_FONT_BYTES {
-            return Err(FontLoadError {
-                path: source.into(),
-                reason: format!("font exceeds the {MAX_FONT_BYTES} byte safety limit"),
-            });
+            return Err(FontLoadError::new(
+                source,
+                format!("font exceeds the {MAX_FONT_BYTES} byte safety limit"),
+            ));
         }
-        let bytes = std::fs::read(path).map_err(|error| FontLoadError {
-            path: source.into(),
-            reason: error.to_string(),
-        })?;
-        let font = Arc::new(
-            LoadedFont::from_bytes(bytes).map_err(|error| FontLoadError {
-                path: source.into(),
-                reason: format!("unsupported or invalid font data: {error:?}"),
-            })?,
-        );
+        let bytes =
+            std::fs::read(&file).map_err(|error| FontLoadError::new(source, error.to_string()))?;
+        let font = Arc::new(LoadedFont::from_bytes(bytes).map_err(|error| {
+            FontLoadError::new(
+                source,
+                format!("unsupported or invalid font data: {error:?}"),
+            )
+        })?);
         self.assets
             .lock()
             .expect("font cache lock poisoned")

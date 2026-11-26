@@ -192,6 +192,11 @@ impl GpuImageCacheState {
         }
     }
 
+    /// Drop every cached texture while keeping the byte budget.
+    pub(crate) fn clear(&mut self) {
+        *self = Self::new(self.max_bytes);
+    }
+
     pub(crate) fn trim_to_budget(&mut self) {
         while self.bytes > self.max_bytes {
             let Some(oldest) = self.lru.pop_front() else {

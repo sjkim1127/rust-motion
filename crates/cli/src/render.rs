@@ -507,6 +507,7 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
                         native_image_cache_bytes()
                             .unwrap_or(rust_motion_rasterizer::DEFAULT_IMAGE_CACHE_BYTES),
                     )
+                    .with_security_policy(security_policy.clone())
                     .with_profiling(profile_enabled);
                 if let Some(format) = request.codec.still_format() {
                     let first_scene = std::sync::Arc::clone(&first_scene_cache);
