@@ -212,12 +212,14 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
         duration_in_frames: request.duration,
     };
 
+    let security_policy = request.effective_security_policy();
     #[cfg(feature = "rhai")]
     let script_composition = request
         .script
         .as_deref()
         .map(RhaiComposition::from_file)
-        .transpose()?;
+        .transpose()?
+        .map(|composition| composition.with_security_policy(security_policy.clone()));
 
     let effective_backend = resolve_hybrid_backend(
         request.backend,
@@ -315,7 +317,6 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
         "Starting render"
     );
 
-    let security_policy = request.effective_security_policy();
     #[cfg(feature = "gpu")]
     let mut gpu_profile_summary: Option<rust_motion_rasterizer::ProfilingSummary> = None;
 

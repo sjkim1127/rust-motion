@@ -5,11 +5,11 @@ use rust_motion_cli::{execute_render_command, RenderBackend, RenderCodec, Render
 use rust_motion_rasterizer::WgpuBackend;
 use std::path::{Path, PathBuf};
 
-fn request(script: PathBuf, output: PathBuf, sandbox_root: &Path) -> RenderRequest {
+fn request(script: PathBuf, props: PathBuf, output: PathBuf, sandbox_root: &Path) -> RenderRequest {
     RenderRequest {
         composition: None,
         script: Some(script),
-        props: None,
+        props: Some(props),
         output,
         audio: Vec::new(),
         width: 16,
@@ -50,19 +50,18 @@ async fn gpu_render_command_blocks_image_outside_sandbox_root() {
     let script = root.join("scene.rhai");
     std::fs::write(
         &script,
-        format!(
-            r#"fn render(ctx, props) {{
+        r#"fn render(ctx, props) {
     let output = scene();
-    output.image(0.0, 0.0, 16.0, 16.0, "{}", "fill", 1.0);
+    output.image(0.0, 0.0, 16.0, 16.0, props.image, "fill", 1.0);
     output
-}}"#,
-            secret.display()
-        ),
+}"#,
     )
     .unwrap();
+    let props = root.join("props.json");
+    std::fs::write(&props, serde_json::json!({ "image": secret }).to_string()).unwrap();
     let output = root.join("out.png");
 
-    let result = execute_render_command(&request(script, output.clone(), &root)).await;
+    let result = execute_render_command(&request(script, props, output.clone(), &root)).await;
 
     let error = match result {
         Err(error) => format!("{error:#}"),

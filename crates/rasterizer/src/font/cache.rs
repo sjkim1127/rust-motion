@@ -533,14 +533,7 @@ impl FontCache {
         // passed the check is then the one that gets read.
         let file = match &self.security {
             MediaSecurityPolicy::Permissive => PathBuf::from(path),
-            policy => policy.validate_path(source).map_err(|error| match error {
-                RasterError::SecurityViolation { path, reason } => FontLoadError {
-                    path,
-                    reason,
-                    security_violation: true,
-                },
-                other => FontLoadError::new(source, other.to_string()),
-            })?,
+            policy => permitted_font_file(source, policy)?,
         };
 
         let metadata = std::fs::metadata(&file)
@@ -576,6 +569,21 @@ impl FontCache {
     pub(super) fn asset_count(&self) -> usize {
         self.assets.lock().expect("font cache lock poisoned").len()
     }
+}
+
+/// Check a file-based font source against `policy` and return the file to read.
+pub(super) fn permitted_font_file(
+    source: &str,
+    policy: &MediaSecurityPolicy,
+) -> Result<PathBuf, FontLoadError> {
+    policy.validate_path(source).map_err(|error| match error {
+        RasterError::SecurityViolation { path, reason } => FontLoadError {
+            path,
+            reason,
+            security_violation: true,
+        },
+        other => FontLoadError::new(source, other.to_string()),
+    })
 }
 
 pub(super) static TEXT_LAYOUT_FONT_CACHE: OnceLock<FontCache> = OnceLock::new();
