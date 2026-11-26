@@ -1,11 +1,12 @@
 //! Bounded video metadata, decoder-session, and decoded-frame caches.
 
 use crate::backend::RasterError;
+use crate::security::MediaSecurityPolicy;
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -34,16 +35,36 @@ pub struct VideoMetadata {
     pub pixel_format: Option<String>,
 }
 
+/// Identity of a probed or decoded source. A sandboxed FFmpeg reads a file
+/// differently (see [`MediaSecurityPolicy::ffmpeg_input_options`]), so results
+/// obtained under one policy are never served to the other.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct SourceKey {
+    path: PathBuf,
+    /// FFmpeg options preceding the input; empty when permissive.
+    input_options: Vec<&'static str>,
+}
+
+impl SourceKey {
+    fn new(path: PathBuf, policy: &MediaSecurityPolicy) -> Self {
+        let input_options = policy.ffmpeg_input_options(&path);
+        Self {
+            path,
+            input_options,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct VideoFrameKey {
-    path: PathBuf,
+    source: SourceKey,
     sampling_rate_micros: u64,
     frame_index: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DecoderKey {
-    path: PathBuf,
+    source: SourceKey,
     sampling_rate_micros: u64,
 }
 
@@ -61,7 +82,7 @@ struct DecoderPool {
 #[derive(Default)]
 pub(crate) struct VideoFrameCache {
     state: Mutex<CacheState>,
-    metadata: Mutex<HashMap<PathBuf, Arc<VideoMetadata>>>,
+    metadata: Mutex<HashMap<SourceKey, Arc<VideoMetadata>>>,
     decoders: Mutex<DecoderPool>,
     #[cfg(test)]
     spawn_count: std::sync::atomic::AtomicUsize,
@@ -76,11 +97,9 @@ impl VideoFrameCache {
         sampling_fps: f64,
         looped: bool,
     ) -> Result<u64, RasterError> {
-        let path = canonical_local_path_with_policy(
-            src,
-            &crate::security::MediaSecurityPolicy::default(),
-        )?;
-        let metadata = self.metadata_for(&path)?;
+        let policy = MediaSecurityPolicy::default();
+        let path = canonical_local_path_with_policy(src, &policy)?;
+        let metadata = self.metadata_for(&SourceKey::new(path, &policy))?;
         Ok(normalize_frame_index(
             time,
             sampling_fps,
@@ -102,7 +121,7 @@ impl VideoFrameCache {
             time,
             sampling_fps,
             looped,
-            &crate::security::MediaSecurityPolicy::default(),
+            &MediaSecurityPolicy::default(),
         )
     }
 
@@ -112,7 +131,7 @@ impl VideoFrameCache {
         time: f64,
         sampling_fps: f64,
         looped: bool,
-        policy: &crate::security::MediaSecurityPolicy,
+        policy: &MediaSecurityPolicy,
     ) -> Result<Arc<RgbaImage>, RasterError> {
         if !time.is_finite() || time < 0.0 {
             return Err(media_error(
@@ -128,11 +147,12 @@ impl VideoFrameCache {
         }
 
         let path = canonical_local_path_with_policy(src, policy)?;
-        let metadata = self.metadata_for(&path)?;
+        let source = SourceKey::new(path, policy);
+        let metadata = self.metadata_for(&source)?;
         let sampling_rate_micros = fps_key(sampling_fps);
         let frame_index = normalize_frame_index(time, sampling_fps, metadata.duration, looped);
         let key = VideoFrameKey {
-            path: path.clone(),
+            source: source.clone(),
             sampling_rate_micros,
             frame_index,
         };
@@ -142,7 +162,7 @@ impl VideoFrameCache {
         }
 
         let decoder_key = DecoderKey {
-            path: path.clone(),
+            source: source.clone(),
             sampling_rate_micros,
         };
         let decoder = self.decoder_for(decoder_key, &metadata, sampling_fps, frame_index)?;
@@ -156,7 +176,7 @@ impl VideoFrameCache {
             || frame_index.saturating_sub(decoder.next_frame)
                 > (sampling_fps * MAX_FORWARD_DECODE_SECONDS).ceil() as u64;
         if should_restart {
-            *decoder = self.spawn_decoder(&path, &metadata, sampling_fps, frame_index)?;
+            *decoder = self.spawn_decoder(&source, &metadata, sampling_fps, frame_index)?;
         }
 
         while decoder.next_frame <= frame_index {
@@ -165,7 +185,7 @@ impl VideoFrameCache {
             decoder.next_frame += 1;
             self.insert(
                 VideoFrameKey {
-                    path: path.clone(),
+                    source: source.clone(),
                     sampling_rate_micros,
                     frame_index: decoded_index,
                 },
@@ -175,28 +195,28 @@ impl VideoFrameCache {
 
         self.cached(&key).ok_or_else(|| {
             media_error(
-                path.display().to_string(),
+                source.path.display().to_string(),
                 format!("failed to cache decoded video frame {frame_index}"),
             )
         })
     }
 
-    fn metadata_for(&self, path: &Path) -> Result<Arc<VideoMetadata>, RasterError> {
+    fn metadata_for(&self, source: &SourceKey) -> Result<Arc<VideoMetadata>, RasterError> {
         if let Some(metadata) = self
             .metadata
             .lock()
             .expect("video metadata lock poisoned")
-            .get(path)
+            .get(source)
             .cloned()
         {
             return Ok(metadata);
         }
 
-        let metadata = Arc::new(probe_path(path)?);
+        let metadata = Arc::new(probe_source(source)?);
         self.metadata
             .lock()
             .expect("video metadata lock poisoned")
-            .insert(path.to_path_buf(), Arc::clone(&metadata));
+            .insert(source.clone(), Arc::clone(&metadata));
         Ok(metadata)
     }
 
@@ -226,7 +246,7 @@ impl VideoFrameCache {
                 .position(|(_, decoder)| Arc::strong_count(decoder) == 1)
                 .ok_or_else(|| {
                     media_error(
-                        key.path.display().to_string(),
+                        key.source.path.display().to_string(),
                         format!(
                             "video decoder source limit ({MAX_DECODER_SOURCES}) reached; reduce render concurrency or active video sources"
                         ),
@@ -242,7 +262,7 @@ impl VideoFrameCache {
             first_frame
         };
         let decoder = Arc::new(Mutex::new(self.spawn_decoder(
-            &key.path,
+            &key.source,
             metadata,
             sampling_fps,
             decoder_start,
@@ -253,7 +273,7 @@ impl VideoFrameCache {
 
     fn spawn_decoder(
         &self,
-        path: &Path,
+        source: &SourceKey,
         metadata: &VideoMetadata,
         sampling_fps: f64,
         first_frame: u64,
@@ -261,7 +281,7 @@ impl VideoFrameCache {
         #[cfg(test)]
         self.spawn_count
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        DecoderSession::spawn(path, metadata, sampling_fps, first_frame)
+        DecoderSession::spawn(source, metadata, sampling_fps, first_frame)
     }
 
     fn cached(&self, key: &VideoFrameKey) -> Option<Arc<RgbaImage>> {
@@ -343,11 +363,12 @@ struct DecoderSession {
 
 impl DecoderSession {
     fn spawn(
-        path: &Path,
+        source: &SourceKey,
         metadata: &VideoMetadata,
         sampling_fps: f64,
         first_frame: u64,
     ) -> Result<Self, RasterError> {
+        let path = source.path.as_path();
         let seek_time = first_frame as f64 / sampling_fps;
         let mut command = Command::new("ffmpeg");
         command.args(["-hide_banner", "-loglevel", "error"]);
@@ -355,6 +376,7 @@ impl DecoderSession {
             command.args(["-ss", &format!("{seek_time:.9}")]);
         }
         let mut child = command
+            .args(&source.input_options)
             .arg("-i")
             .arg(path)
             .args([
@@ -475,21 +497,22 @@ impl Drop for DecoderSession {
 /// Probe a local video with FFprobe.
 pub fn probe_video_metadata(src: &str) -> Result<VideoMetadata, RasterError> {
     let path = canonical_local_path(src)?;
-    probe_path(&path)
+    probe_source(&SourceKey::new(path, &MediaSecurityPolicy::default()))
 }
 
 pub(crate) fn canonical_local_path(src: &str) -> Result<PathBuf, RasterError> {
-    canonical_local_path_with_policy(src, &crate::security::MediaSecurityPolicy::default())
+    canonical_local_path_with_policy(src, &MediaSecurityPolicy::default())
 }
 
 pub(crate) fn canonical_local_path_with_policy(
     src: &str,
-    policy: &crate::security::MediaSecurityPolicy,
+    policy: &MediaSecurityPolicy,
 ) -> Result<PathBuf, RasterError> {
     policy.validate_path(src)
 }
 
-fn probe_path(path: &Path) -> Result<VideoMetadata, RasterError> {
+fn probe_source(source: &SourceKey) -> Result<VideoMetadata, RasterError> {
+    let path = source.path.as_path();
     let output = Command::new("ffprobe")
         .args([
             "-v",
@@ -499,6 +522,7 @@ fn probe_path(path: &Path) -> Result<VideoMetadata, RasterError> {
             "-of",
             "json",
         ])
+        .args(&source.input_options)
         .arg(path)
         .output()
         .map_err(|error| {
@@ -686,7 +710,7 @@ mod tests {
     fn replacing_a_cached_key_does_not_double_count_bytes() {
         let cache = VideoFrameCache::default();
         let key = VideoFrameKey {
-            path: PathBuf::from("clip.mp4"),
+            source: SourceKey::new(PathBuf::from("clip.mp4"), &MediaSecurityPolicy::default()),
             sampling_rate_micros: 30_000_000,
             frame_index: 0,
         };

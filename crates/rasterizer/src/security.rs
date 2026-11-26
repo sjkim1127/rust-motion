@@ -3,6 +3,24 @@
 use crate::backend::RasterError;
 use std::path::{Path, PathBuf};
 
+/// Demuxers FFmpeg and FFprobe may use on a sandboxed input.
+///
+/// Each of these reads only the file it was given. Playlist and sequence
+/// demuxers (`hls`, `concat`, `dash`, `imf`, `image2`, ...) open further files
+/// that the policy never sees, so this is an allowlist: anything not named here
+/// is rejected. Add a demuxer only after checking that it opens nothing else.
+/// `mov` can follow external data references, but only with `-enable_drefs`,
+/// which is off by default and never passed.
+const SANDBOXED_DEMUXERS: &str = concat!(
+    // Video containers and elementary streams.
+    "mov,matroska,avi,flv,live_flv,mpegts,mpeg,mpegvideo,m4v,h264,hevc,vvc,av1,obu,ivf,",
+    "nut,mxf,asf,yuv4mpegpipe,mjpeg,",
+    // Animated and still images.
+    "gif,apng,png_pipe,jpeg_pipe,bmp_pipe,tiff_pipe,webp_pipe,",
+    // Audio.
+    "wav,w64,aiff,au,caf,mp3,aac,ac3,eac3,flac,ogg,tta,wv,amr,dts",
+);
+
 /// Media security sandbox policy controlling file access for video, audio, image, and Lottie assets.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum MediaSecurityPolicy {
@@ -50,6 +68,34 @@ impl MediaSecurityPolicy {
             }
         }
         self
+    }
+
+    /// FFmpeg/FFprobe options that must precede the input `path`.
+    ///
+    /// [`Self::validate_path`] only covers the path itself. These options keep a
+    /// sandboxed FFmpeg from reading other files named inside it.
+    pub(crate) fn ffmpeg_input_options(&self, path: &Path) -> Vec<&'static str> {
+        if matches!(self, Self::Permissive) {
+            return Vec::new();
+        }
+        let mut options = vec![
+            "-protocol_whitelist",
+            "file",
+            "-format_whitelist",
+            SANDBOXED_DEMUXERS,
+        ];
+        // FFmpeg picks the `image2` sequence demuxer for these names; read the
+        // one file instead.
+        let is_jpeg = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("jpg") || extension.eq_ignore_ascii_case("jpeg")
+            });
+        if is_jpeg {
+            options.extend(["-f", "jpeg_pipe"]);
+        }
+        options
     }
 
     /// Validate and canonicalize a source path or `file://` URI.
