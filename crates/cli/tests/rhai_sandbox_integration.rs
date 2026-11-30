@@ -47,6 +47,7 @@ async fn render_with_font(root: &Path, font: &Path) -> anyhow::Result<()> {
         crf: 18,
         preset: "fast".into(),
         hw_accel: rust_motion_rasterizer::HwAccel::Disabled,
+        encoder: rust_motion_rasterizer::EncoderBackend::Auto,
         sandbox_roots: Vec::new(),
         permissive: false,
     })
