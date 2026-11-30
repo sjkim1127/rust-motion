@@ -1,19 +1,67 @@
 //! Thread-safe decoded raster image cache shared by frame renders.
 
 use crate::backend::RasterError;
+use crate::security::MediaSecurityPolicy;
 use base64::Engine as _;
 use image::RgbaImage;
+use resvg::usvg::{ImageHrefResolver, ImageHrefStringResolverFn, Options, Tree};
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
 
-fn rasterize_svg(bytes: &[u8], source: &str) -> Result<RgbaImage, RasterError> {
-    let tree =
-        resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default()).map_err(|error| {
-            RasterError::ImageAsset {
-                path: source.to_string(),
-                reason: format!("invalid SVG: {error}"),
+/// Resolve non-`data:` image references found inside an SVG under `policy`.
+///
+/// usvg's default resolver reads any path it is given, so a sandboxed policy has
+/// to validate the reference first. The first reference that leaves the sandbox
+/// is recorded in `violation`. Other unusable references are skipped, as usvg
+/// does by default.
+fn svg_file_resolver<'a>(
+    policy: &'a MediaSecurityPolicy,
+    violation: &'a OnceLock<RasterError>,
+) -> ImageHrefStringResolverFn<'a> {
+    let read_file = ImageHrefResolver::default_string_resolver();
+    Box::new(move |href, options| {
+        if matches!(policy, MediaSecurityPolicy::Permissive) {
+            return read_file(href, options);
+        }
+        let path = options.get_abs_path(Path::new(href));
+        match policy.validate_path(path.to_str()?) {
+            // Read the canonical path that was checked, not the original href.
+            Ok(canonical) => read_file(canonical.to_str()?, options),
+            Err(error @ RasterError::SecurityViolation { .. }) => {
+                let _ = violation.set(error);
+                None
             }
-        })?;
+            Err(error) => {
+                tracing::warn!(%error, "skipped unresolvable SVG image reference");
+                None
+            }
+        }
+    })
+}
+
+fn rasterize_svg(
+    bytes: &[u8],
+    source: &str,
+    policy: &MediaSecurityPolicy,
+) -> Result<RgbaImage, RasterError> {
+    let violation = OnceLock::new();
+    let options = Options {
+        image_href_resolver: ImageHrefResolver {
+            resolve_data: ImageHrefResolver::default_data_resolver(),
+            resolve_string: svg_file_resolver(policy, &violation),
+        },
+        ..Options::default()
+    };
+    let parsed = Tree::from_data(bytes, &options);
+    drop(options);
+    if let Some(error) = violation.into_inner() {
+        return Err(error);
+    }
+    let tree = parsed.map_err(|error| RasterError::ImageAsset {
+        path: source.to_string(),
+        reason: format!("invalid SVG: {error}"),
+    })?;
     let size = tree.size().to_int_size();
     let mut pixmap =
         resvg::tiny_skia::Pixmap::new(size.width(), size.height()).ok_or_else(|| {
@@ -105,7 +153,7 @@ impl ImageCache {
     ) -> Result<Arc<RgbaImage>, RasterError> {
         let trimmed = src.trim();
         if let Some(data) = trimmed.strip_prefix("data:") {
-            return self.load_data_uri(trimmed, data);
+            return self.load_data_uri(trimmed, data, policy);
         }
 
         let canonical = policy.validate_path(trimmed).map_err(|e| match e {
@@ -134,7 +182,7 @@ impl ImageCache {
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
         {
-            rasterize_svg(&bytes, &canonical.display().to_string())?
+            rasterize_svg(&bytes, &canonical.display().to_string(), policy)?
         } else if canonical
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("dng"))
@@ -177,7 +225,12 @@ impl ImageCache {
         Ok(cache.insert(key, decoded, self.max_bytes))
     }
 
-    fn load_data_uri(&self, src: &str, data: &str) -> Result<Arc<RgbaImage>, RasterError> {
+    fn load_data_uri(
+        &self,
+        src: &str,
+        data: &str,
+        policy: &MediaSecurityPolicy,
+    ) -> Result<Arc<RgbaImage>, RasterError> {
         if let Some(image) = self
             .decoded
             .lock()
@@ -241,7 +294,7 @@ impl ImageCache {
             });
         }
         let decoded = if mime == "image/svg+xml" {
-            rasterize_svg(&bytes, src)?
+            rasterize_svg(&bytes, src, policy)?
         } else {
             image::load_from_memory_with_format(
                 &bytes,
@@ -260,6 +313,14 @@ impl ImageCache {
         let decoded = Arc::new(decoded);
         let mut cache = self.decoded.lock().expect("image cache lock poisoned");
         Ok(cache.insert(src.to_string(), decoded, self.max_bytes))
+    }
+
+    /// Drop all decoded images.
+    ///
+    /// A decoded SVG can embed other files, so it is only valid under the policy
+    /// that was active when it was decoded.
+    pub(crate) fn clear(&self) {
+        *self.decoded.lock().expect("image cache lock poisoned") = ImageCacheState::default();
     }
 
     #[cfg(test)]
@@ -331,5 +392,164 @@ mod tests {
         let image = cache.load(source).unwrap();
         assert_eq!((image.width(), image.height()), (1, 1));
         assert_eq!(image.get_pixel(0, 0).0, [0, 255, 0, 255]);
+    }
+
+    const RED_PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+    const RED_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2" fill="#f00"/></svg>"##;
+
+    /// A temporary directory with a sandbox `root` and an `outside` sibling.
+    struct Sandbox {
+        _dir: tempfile::TempDir,
+        root: std::path::PathBuf,
+        outside: std::path::PathBuf,
+    }
+
+    impl Sandbox {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("root");
+            let outside = dir.path().join("outside");
+            std::fs::create_dir(&root).unwrap();
+            std::fs::create_dir(&outside).unwrap();
+            let root = root.canonicalize().unwrap();
+            let outside = outside.canonicalize().unwrap();
+            std::fs::write(outside.join("secret.svg"), RED_SVG).unwrap();
+            Self {
+                _dir: dir,
+                root,
+                outside,
+            }
+        }
+
+        fn policy(&self) -> crate::security::MediaSecurityPolicy {
+            crate::security::MediaSecurityPolicy::sandboxed([&self.root])
+        }
+    }
+
+    fn svg_with_image(href: &str) -> String {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><image href="{href}" width="2" height="2"/></svg>"#
+        )
+    }
+
+    fn svg_with_filter_image(href: &str) -> String {
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><filter id="f" x="0" y="0" width="1" height="1"><feImage href="{href}"/></filter><rect width="2" height="2" filter="url(#f)"/></svg>"##
+        )
+    }
+
+    fn svg_data_uri(svg: &str) -> String {
+        format!("data:image/svg+xml,{}", urlencoding::encode(svg))
+    }
+
+    fn load_in_sandbox(sandbox: &Sandbox, svg: &str) -> Result<Arc<RgbaImage>, RasterError> {
+        let path = sandbox.root.join("scene.svg");
+        std::fs::write(&path, svg).unwrap();
+        ImageCache::default().load_with_policy(path.to_str().unwrap(), &sandbox.policy())
+    }
+
+    fn assert_violation(result: Result<Arc<RgbaImage>, RasterError>) {
+        match result {
+            Err(RasterError::SecurityViolation { path, .. }) => {
+                assert!(path.contains("secret"), "unexpected path: {path}");
+            }
+            Err(other) => panic!("expected SecurityViolation, got {other:?}"),
+            Ok(image) => panic!(
+                "outside reference was accepted, first pixel: {:?}",
+                image.get_pixel(0, 0).0
+            ),
+        }
+    }
+
+    #[test]
+    fn sandbox_blocks_svg_reference_outside_root() {
+        let sandbox = Sandbox::new();
+        let href = sandbox.outside.join("secret.svg");
+        assert_violation(load_in_sandbox(
+            &sandbox,
+            &svg_with_image(href.to_str().unwrap()),
+        ));
+    }
+
+    #[test]
+    fn sandbox_blocks_svg_reference_traversing_out_of_root() {
+        let sandbox = Sandbox::new();
+        let href = sandbox.root.join("../outside/secret.svg");
+        assert_violation(load_in_sandbox(
+            &sandbox,
+            &svg_with_image(href.to_str().unwrap()),
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sandbox_blocks_svg_reference_through_escaping_symlink() {
+        let sandbox = Sandbox::new();
+        let link = sandbox.root.join("secret-link.svg");
+        std::os::unix::fs::symlink(sandbox.outside.join("secret.svg"), &link).unwrap();
+        assert_violation(load_in_sandbox(
+            &sandbox,
+            &svg_with_image(link.to_str().unwrap()),
+        ));
+    }
+
+    #[test]
+    fn sandbox_blocks_raster_reference_outside_root() {
+        let sandbox = Sandbox::new();
+        let href = sandbox.outside.join("secret.png");
+        std::fs::write(
+            &href,
+            base64::engine::general_purpose::STANDARD
+                .decode(RED_PNG_BASE64)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_violation(load_in_sandbox(
+            &sandbox,
+            &svg_with_image(href.to_str().unwrap()),
+        ));
+    }
+
+    #[test]
+    fn sandbox_blocks_filter_image_reference_outside_root() {
+        let sandbox = Sandbox::new();
+        let href = sandbox.outside.join("secret.svg");
+        assert_violation(load_in_sandbox(
+            &sandbox,
+            &svg_with_filter_image(href.to_str().unwrap()),
+        ));
+    }
+
+    #[test]
+    fn sandbox_blocks_outside_reference_from_svg_data_uri() {
+        let sandbox = Sandbox::new();
+        let href = sandbox.outside.join("secret.svg");
+        let source = svg_data_uri(&svg_with_image(href.to_str().unwrap()));
+        assert_violation(ImageCache::default().load_with_policy(&source, &sandbox.policy()));
+    }
+
+    #[test]
+    fn sandbox_allows_svg_reference_inside_root() {
+        let sandbox = Sandbox::new();
+        let href = sandbox.root.join("inner.svg");
+        std::fs::write(&href, RED_SVG).unwrap();
+        let image = load_in_sandbox(&sandbox, &svg_with_image(href.to_str().unwrap())).unwrap();
+        assert_eq!(image.get_pixel(0, 0).0, [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn sandbox_allows_data_uri_reference() {
+        let sandbox = Sandbox::new();
+        let image = load_in_sandbox(&sandbox, &svg_with_image(&svg_data_uri(RED_SVG))).unwrap();
+        assert_eq!(image.get_pixel(0, 0).0, [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn permissive_policy_allows_svg_reference_to_any_path() {
+        let sandbox = Sandbox::new();
+        let href = sandbox.outside.join("secret.svg");
+        let source = svg_data_uri(&svg_with_image(href.to_str().unwrap()));
+        let image = ImageCache::default().load(&source).unwrap();
+        assert_eq!(image.get_pixel(0, 0).0, [255, 0, 0, 255]);
     }
 }

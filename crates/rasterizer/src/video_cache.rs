@@ -75,11 +75,9 @@ impl VideoFrameCache {
         time: f64,
         sampling_fps: f64,
         looped: bool,
+        policy: &crate::security::MediaSecurityPolicy,
     ) -> Result<u64, RasterError> {
-        let path = canonical_local_path_with_policy(
-            src,
-            &crate::security::MediaSecurityPolicy::default(),
-        )?;
+        let path = canonical_local_path_with_policy(src, policy)?;
         let metadata = self.metadata_for(&path)?;
         Ok(normalize_frame_index(
             time,

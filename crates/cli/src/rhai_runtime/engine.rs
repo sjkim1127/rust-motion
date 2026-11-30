@@ -29,7 +29,7 @@ pub(super) fn register_scene_api(engine: &mut Engine) {
     engine.register_fn("text", SceneBuilder::text);
     engine.register_fn("text_bold", SceneBuilder::text_bold);
     engine.register_fn("text_font", SceneBuilder::text_font);
-    engine.register_fn("text_box", SceneBuilder::text_box);
+    register_text_box(engine, MediaSecurityPolicy::default());
     engine.register_fn("image", SceneBuilder::image);
     engine.register_fn("video", SceneBuilder::video);
     engine.register_fn("video", SceneBuilder::video_looped);
@@ -221,6 +221,42 @@ pub(super) fn register_scene_api(engine: &mut Engine) {
     engine.register_fn("reverse_path", |path: ImmutableString| -> ImmutableString {
         rust_motion_paths::reverse_path(&path).into()
     });
+}
+
+/// Register `text_box`, which reads font files while the script runs.
+///
+/// Registering again replaces the earlier policy.
+pub(super) fn register_text_box(engine: &mut Engine, security: MediaSecurityPolicy) {
+    engine.register_fn(
+        "text_box",
+        move |scene: &mut SceneBuilder,
+              x: FLOAT,
+              y: FLOAT,
+              width: FLOAT,
+              height: FLOAT,
+              content: ImmutableString,
+              font_size: FLOAT,
+              min_font_size: FLOAT,
+              max_lines: INT,
+              color: &str,
+              font_source: ImmutableString,
+              align: &str| {
+            scene.text_box(
+                &security,
+                x,
+                y,
+                width,
+                height,
+                content,
+                font_size,
+                min_font_size,
+                max_lines,
+                color,
+                font_source,
+                align,
+            )
+        },
+    );
 }
 
 pub(super) fn context_map(frame: u32, context: NativeCompositionContext) -> Map {

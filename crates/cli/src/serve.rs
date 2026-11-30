@@ -417,9 +417,9 @@ fn render_frame(config: &ServeConfig, frame: u32) -> anyhow::Result<(Vec<u8>, De
             .unwrap_or(rust_motion_rasterizer::DEFAULT_IMAGE_CACHE_BYTES);
         let backend = TinySkiaBackend::new()
             .with_image_cache_bytes(cache_bytes)
-            .with_security_policy(policy);
+            .with_security_policy(policy.clone());
 
-        let composition = RhaiComposition::from_file(&config.script)?;
+        let composition = RhaiComposition::from_file(&config.script)?.with_security_policy(policy);
         let props = load_props(config)?;
         let context = NativeCompositionContext {
             width: config.width,
@@ -1097,6 +1097,40 @@ mod tests {
                 .to_rgba8()
                 .get_pixel(8, 8)
                 .0
+        }
+
+        #[test]
+        fn script_text_box_cannot_read_a_font_outside_the_script_directory() {
+            let directory = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let font = outside.path().join("secret.ttf");
+            fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../rasterizer/assets/fonts/NotoSans-Regular.ttf"),
+                &font,
+            )
+            .unwrap();
+            let script = directory.path().join("composition.rhai");
+            // The laid-out scene is thrown away, so the rasterizer never sees the font.
+            fs::write(
+                &script,
+                "fn render(ctx, props) { let discarded = scene(); discarded.text_box(0.0, 0.0, 16.0, 16.0, \"Hi\", 8.0, 4.0, 1, \"white\", props.font, \"center\"); scene() }",
+            )
+            .unwrap();
+            let props = directory.path().join("props.json");
+            fs::write(&props, serde_json::json!({ "font": font }).to_string()).unwrap();
+            let cache = Mutex::new(VecDeque::new());
+
+            let result = cached_frame(&config(script, Some(props), 16, 16), 0, &cache);
+
+            let error = format!(
+                "{:#}",
+                result.expect_err("the script laid out text with a font outside the sandbox")
+            );
+            assert!(
+                error.contains("outside allowed sandbox roots"),
+                "unexpected error: {error}"
+            );
         }
 
         #[test]

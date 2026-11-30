@@ -252,3 +252,36 @@ fn test_create_rounded_text_box_svg_generation() {
     let empty_path = create_rounded_text_box(&[], &font, 20.0, &options);
     assert_eq!(empty_path, "");
 }
+
+#[test]
+fn layout_with_policy_only_reads_fonts_inside_the_sandbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let inside = root.join("inside.ttf");
+    let outside = dir.path().join("outside.ttf");
+    std::fs::write(&inside, BUNDLED_FONT).unwrap();
+    std::fs::write(&outside, BUNDLED_FONT).unwrap();
+    let policy = MediaSecurityPolicy::sandboxed([&root]);
+    let request = |source: String| {
+        let mut request = TextBox::new("Hi", 0.0, 0.0, 100.0, 40.0, 20.0);
+        request.font_sources = vec![source];
+        request
+    };
+    let outside = request(outside.display().to_string());
+    // Loading it into the shared cache first must not let the sandbox reuse it.
+    layout_text_box(&outside).unwrap();
+
+    let error = layout_text_box_with_policy(&outside, &policy).unwrap_err();
+
+    assert!(
+        matches!(error, RasterError::SecurityViolation { .. }),
+        "{error:?}"
+    );
+    for allowed in [
+        inside.display().to_string(),
+        "<bundled:NotoSans-Regular>".into(),
+    ] {
+        layout_text_box_with_policy(&request(allowed), &policy).unwrap();
+    }
+}
