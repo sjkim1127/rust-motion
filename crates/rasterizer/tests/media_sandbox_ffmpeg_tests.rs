@@ -212,22 +212,43 @@ fn concat_audio_script_disguised_as_wav_is_rejected() {
     assert_audio_reference_is_sandboxed(&fixture, &script);
 }
 
+/// The scene names an in-root PNG whose name is also an image sequence pattern
+/// matching a symlink to a file outside the root. A sandboxed FFmpeg must read
+/// the named file (red), never the pattern's match (blue).
 #[cfg(unix)]
 #[test]
-fn image_sequence_pattern_is_rejected() {
+fn image_sequence_pattern_reads_only_the_named_file() {
     if !ffmpeg_available() {
         eprintln!("skipping image sequence sandbox test: FFmpeg or FFprobe is unavailable");
         return;
     }
     let fixture = Fixture::new();
-    let secret = fixture.outside.join("secret.png");
-    ffmpeg(&[RED_VIDEO, &["-frames:v", "1"]].concat(), &secret);
-    std::os::unix::fs::symlink(&secret, fixture.root.join("frame0.png")).unwrap();
-    // The file the scene names is an in-root PNG, but FFmpeg reads its name as a
-    // pattern and opens `frame0.png` instead.
+    let plain = fixture.root.join("plain.png");
+    ffmpeg(&[RED_VIDEO, &["-frames:v", "1"]].concat(), &plain);
     let pattern = fixture.root.join("frame%d.png");
-    std::fs::copy(&secret, &pattern).unwrap();
-    assert_video_reference_is_sandboxed(&fixture, &pattern);
+    std::fs::rename(&plain, &pattern).unwrap();
+    let secret = fixture.outside.join("secret.png");
+    ffmpeg(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=16x16",
+            "-frames:v",
+            "1",
+        ],
+        &secret,
+    );
+    std::os::unix::fs::symlink(&secret, fixture.root.join("frame0.png")).unwrap();
+
+    let sandboxed = TinySkiaBackend::headless_with_policy(fixture.sandbox());
+    match render_video(&sandboxed, &pattern) {
+        Ok(frame) => assert_red(&frame),
+        Err(error) => {
+            let error = error.to_string();
+            assert!(error.contains("not on whitelist"), "{error}");
+        }
+    }
 }
 
 #[test]

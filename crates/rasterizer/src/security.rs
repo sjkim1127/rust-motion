@@ -84,16 +84,23 @@ impl MediaSecurityPolicy {
             "-format_whitelist",
             SANDBOXED_DEMUXERS,
         ];
-        // FFmpeg picks the `image2` sequence demuxer for these names; read the
-        // one file instead.
-        let is_jpeg = path
+        // FFmpeg may pick the `image2` sequence demuxer for a still image's name
+        // (it does for `.jpg` everywhere, and for `.png` and `.bmp` on some builds).
+        // That demuxer is not allowed, and it would read every file matching the
+        // name as a pattern; name the single-file demuxer for the extension instead.
+        let still_demuxer = path
             .extension()
             .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| {
-                extension.eq_ignore_ascii_case("jpg") || extension.eq_ignore_ascii_case("jpeg")
+            .and_then(|extension| match extension.to_ascii_lowercase().as_str() {
+                "jpg" | "jpeg" => Some("jpeg_pipe"),
+                "png" => Some("png_pipe"),
+                "bmp" => Some("bmp_pipe"),
+                "tif" | "tiff" => Some("tiff_pipe"),
+                "webp" => Some("webp_pipe"),
+                _ => None,
             });
-        if is_jpeg {
-            options.extend(["-f", "jpeg_pipe"]);
+        if let Some(demuxer) = still_demuxer {
+            options.extend(["-f", demuxer]);
         }
         options
     }
@@ -169,6 +176,29 @@ mod tests {
         assert!(policy
             .validate_path("data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==")
             .is_err());
+    }
+
+    #[test]
+    fn sandboxed_still_images_name_their_single_file_demuxer() {
+        let policy = MediaSecurityPolicy::sandboxed([Path::new(env!("CARGO_MANIFEST_DIR"))]);
+        for (name, demuxer) in [
+            ("a.jpg", "jpeg_pipe"),
+            ("a.JPEG", "jpeg_pipe"),
+            ("a.png", "png_pipe"),
+            ("a.bmp", "bmp_pipe"),
+            ("a.tiff", "tiff_pipe"),
+            ("a.webp", "webp_pipe"),
+        ] {
+            let options = policy.ffmpeg_input_options(Path::new(name));
+            assert_eq!(options[options.len() - 2..], ["-f", demuxer], "{name}");
+        }
+        for name in ["a.mp4", "a.gif", "a.apng", "a"] {
+            let options = policy.ffmpeg_input_options(Path::new(name));
+            assert!(!options.contains(&"-f"), "{name}");
+        }
+        assert!(MediaSecurityPolicy::permissive()
+            .ffmpeg_input_options(Path::new("a.png"))
+            .is_empty());
     }
 
     #[test]
