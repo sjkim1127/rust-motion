@@ -244,7 +244,7 @@ async fn spawn_static_server(
     let serve_dir = ServeDir::new(root_dir).append_index_html_on_directories(true);
     let app = Router::new()
         .route("/health", get(|| async { "OK" }))
-        .nest_service("/", serve_dir)
+        .fallback_service(serve_dir)
         .layer(CorsLayer::permissive());
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();

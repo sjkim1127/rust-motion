@@ -2,6 +2,7 @@
 
 use crate::backend::RasterError;
 use crate::scene::{SceneFilter, SceneShadow};
+use crate::security::MediaSecurityPolicy;
 use rayon::prelude::*;
 use tiny_skia::{Pixmap, PixmapPaint, Transform};
 
@@ -9,7 +10,11 @@ use super::color_blend::{
     apply_adjustment_to_pixmap, composite_custom_psd_blend, tiny_skia_blend_mode,
 };
 
-pub(crate) fn apply_filter(pixmap: &mut Pixmap, filter: &SceneFilter) -> Result<(), RasterError> {
+pub(crate) fn apply_filter(
+    pixmap: &mut Pixmap,
+    filter: &SceneFilter,
+    security: &MediaSecurityPolicy,
+) -> Result<(), RasterError> {
     match filter.clone() {
         SceneFilter::Blur { sigma } => {
             if !sigma.is_finite() || !(0.0..=100.0).contains(&sigma) {
@@ -845,7 +850,13 @@ pub(crate) fn apply_filter(pixmap: &mut Pixmap, filter: &SceneFilter) -> Result<
                 b.clone()
             } else {
                 let candidate_path = std::path::Path::new("plugins").join(&plugin_name);
-                std::fs::read(&candidate_path).map_err(|e| {
+                // `plugin_name` comes from the scene and may be absolute or
+                // contain `..`, so a restrictive policy has to approve it.
+                let readable_path = match security {
+                    MediaSecurityPolicy::Permissive => candidate_path.clone(),
+                    policy => policy.validate_path(&candidate_path.to_string_lossy())?,
+                };
+                std::fs::read(&readable_path).map_err(|e| {
                     RasterError::Scene(format!(
                         "failed to load wasm plugin '{plugin_name}' from {candidate_path:?}: {e}"
                     ))
@@ -1100,18 +1111,6 @@ pub(crate) fn box_blur(pixmap: &mut Pixmap, radius: usize) {
                 let offset = x * 4;
                 for channel in 0..4 {
                     row[offset + channel] = (sums[channel] / kernel) as u8;
-                }
-                if y >= radius {
-                    let remove = ((y - radius) * width + x) * 4;
-                    for channel in 0..4 {
-                        sums[channel] -= u32::from(horizontal[remove + channel]);
-                    }
-                }
-                if y + radius + 1 < height {
-                    let add = (y + radius + 1) * width + x;
-                    for channel in 0..4 {
-                        sums[channel] += u32::from(horizontal[add + channel]);
-                    }
                 }
             }
         });

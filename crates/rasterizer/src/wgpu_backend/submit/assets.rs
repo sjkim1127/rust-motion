@@ -89,8 +89,9 @@ impl WgpuBackend {
     }
 
     pub(crate) fn gpu_image(&self, src: &str) -> Result<Arc<GpuImageResource>, RasterError> {
+        let policy = self.fallback.security_policy();
         let decode_start = Instant::now();
-        let decoded = self.image_cache.load(src)?;
+        let decoded = self.image_cache.load_with_policy(src, policy)?;
         self.video_decode_ns
             .fetch_add(decode_start.elapsed().as_nanos() as u64, Ordering::Relaxed);
         // ImageCache canonicalizes local paths before indexing them. Keep the
@@ -99,7 +100,9 @@ impl WgpuBackend {
         let key = if src.trim_start().starts_with("data:") {
             src.trim().to_string()
         } else {
-            canonical_local_path(src)?.display().to_string()
+            canonical_local_path_with_policy(src, policy)?
+                .display()
+                .to_string()
         };
         self.gpu_pixels(&key, &decoded)
     }
@@ -237,17 +240,20 @@ impl WgpuBackend {
         sampling_fps: f64,
         looped: bool,
     ) -> Result<Arc<GpuImageResource>, RasterError> {
+        let policy = self.fallback.security_policy();
         let decode_start = Instant::now();
-        let frame = self.video_cache.load(src, time, sampling_fps, looped)?;
+        let frame = self
+            .video_cache
+            .load_with_policy(src, time, sampling_fps, looped, policy)?;
         self.video_decode_ns
             .fetch_add(decode_start.elapsed().as_nanos() as u64, Ordering::Relaxed);
-        let frame_index = self
-            .video_cache
-            .frame_index_for(src, time, sampling_fps, looped)?;
+        let frame_index =
+            self.video_cache
+                .frame_index_for(src, time, sampling_fps, looped, policy)?;
         // VideoFrameCache canonicalizes local paths, so the GPU cache must use
         // the same identity. Otherwise `clip.mkv` and `file:///.../clip.mkv`
         // decode to the same frame but upload duplicate GPU textures.
-        let canonical = canonical_local_path(src)?;
+        let canonical = canonical_local_path_with_policy(src, policy)?;
         let key = format!(
             "video:{}:{sampling_fps:.6}:{frame_index}",
             canonical.display()

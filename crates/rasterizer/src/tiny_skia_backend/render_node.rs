@@ -520,7 +520,7 @@ pub(crate) fn render_node(
                     RasterError::Scene("failed to allocate filter validation surface".into())
                 })?;
                 for filter in filters {
-                    apply_filter(&mut validation_surface, filter)?;
+                    apply_filter(&mut validation_surface, filter, resources.security)?;
                 }
                 return Ok(());
             }
@@ -543,7 +543,7 @@ pub(crate) fn render_node(
             render_nodes(&mut layer, children, transform, 1.0, resources)?;
 
             for filter in filters {
-                apply_filter(&mut layer, filter)?;
+                apply_filter(&mut layer, filter, resources.security)?;
             }
             if let Some(clip) = clip {
                 let clip_mask = render_clip_mask(pixmap.width(), pixmap.height(), clip, transform)?;
@@ -645,6 +645,9 @@ pub(crate) fn render_node(
         } => {
             let has_emoji = content.chars().any(crate::emoji::is_emoji_char);
             if has_emoji {
+                // `measure_text_width` below reads through a shared cache that
+                // has no policy, so check the sources against this one first.
+                resources.font.font_chain(font_sources)?;
                 let runs = crate::emoji::split_text_and_emojis(content);
                 let mut pen_x = *x;
                 for run in runs {
@@ -721,10 +724,7 @@ pub(crate) fn render_node(
                     *font_weight,
                     font_sources,
                 )
-                .map_err(|error| RasterError::FontAsset {
-                    path: error.path,
-                    reason: error.reason,
-                })?
+                .map_err(RasterError::from)?
             {
                 if axis_aligned_uniform {
                     // Map the text origin through the transform and blit the

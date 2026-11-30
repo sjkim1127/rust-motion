@@ -81,6 +81,36 @@ pub fn layout_text_box(request: &TextBox) -> Result<TextBoxLayout, RasterError> 
     })
 }
 
+/// [`layout_text_box`] for untrusted requests: every file in `font_sources`
+/// must be allowed by `policy`.
+pub fn layout_text_box_with_policy(
+    request: &TextBox,
+    policy: &MediaSecurityPolicy,
+) -> Result<TextBoxLayout, RasterError> {
+    if matches!(policy, MediaSecurityPolicy::Permissive) {
+        return layout_text_box(request);
+    }
+    // The layout cache is shared and has no policy of its own, so hand it only
+    // paths that passed the check.
+    let mut checked = request.clone();
+    for source in &mut checked.font_sources {
+        let trimmed = source.trim();
+        let name = trimmed.strip_prefix("file://").unwrap_or(trimmed);
+        if name.starts_with("<bundled:") {
+            continue;
+        }
+        let file = permitted_font_file(trimmed, policy)?;
+        *source = file
+            .into_os_string()
+            .into_string()
+            .map_err(|_| RasterError::FontAsset {
+                path: source.clone(),
+                reason: "font path is not valid UTF-8".into(),
+            })?;
+    }
+    layout_text_box(&checked)
+}
+
 /// Measure a shaped single line using the same font chain as native rendering.
 pub fn measure_text_width(
     text: &str,

@@ -13,7 +13,6 @@ pub mod visualizer;
 
 pub use filters::apply_photo_filter;
 pub(crate) use render_node::render_nodes;
-#[cfg(feature = "gpu")]
 pub(crate) use shapes::svgpath_to_tiny_skia;
 #[cfg(feature = "gpu")]
 pub(crate) use visualizer::render_audio_visualizer;
@@ -54,15 +53,20 @@ impl TinySkiaBackend {
 
     /// Create a new backend with a media security sandbox policy.
     pub fn new_with_policy(security: crate::security::MediaSecurityPolicy) -> Self {
+        Self::from_font(FontCache::load(), security)
+    }
+
+    fn from_font(font: FontCache, security: crate::security::MediaSecurityPolicy) -> Self {
         Self {
-            font: FontCache::load(),
+            font,
             images: ImageCache::default(),
             videos: VideoFrameCache::default(),
             gifs: GifFrameCache::new(),
             lotties: crate::lottie_cache::LottieCache::default(),
             audios: crate::audio_cache::AudioCache::default(),
-            security,
+            security: crate::security::MediaSecurityPolicy::Permissive,
         }
+        .with_security_policy(security)
     }
 
     /// Configure the decoded image cache budget in bytes.
@@ -91,21 +95,20 @@ impl TinySkiaBackend {
 
     /// Create without loading a font, with a media security sandbox policy.
     pub fn headless_with_policy(security: crate::security::MediaSecurityPolicy) -> Self {
-        Self {
-            font: FontCache::headless(),
-            images: ImageCache::default(),
-            videos: VideoFrameCache::default(),
-            gifs: GifFrameCache::new(),
-            lotties: crate::lottie_cache::LottieCache::default(),
-            audios: crate::audio_cache::AudioCache::default(),
-            security,
-        }
+        Self::from_font(FontCache::headless(), security)
     }
 
     /// Configure the media security sandbox policy on the backend.
     pub fn with_security_policy(mut self, security: crate::security::MediaSecurityPolicy) -> Self {
+        self.font.set_security_policy(security.clone());
         self.security = security;
+        self.images.clear();
         self
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn security_policy(&self) -> &crate::security::MediaSecurityPolicy {
+        &self.security
     }
 
     /// Stop all idle persistent FFmpeg decoder processes immediately.
@@ -113,6 +116,25 @@ impl TinySkiaBackend {
     /// Decoders are also stopped automatically when the backend is dropped.
     pub fn shutdown_media(&self) {
         self.videos.shutdown();
+    }
+
+    pub(crate) fn render_nodes_into_pixmap(
+        &self,
+        pixmap: &mut Pixmap,
+        nodes: &[crate::scene::SceneNode],
+        fps: f64,
+    ) -> Result<(), RasterError> {
+        let resources = RenderResources {
+            font: &self.font,
+            images: &self.images,
+            videos: &self.videos,
+            gifs: &self.gifs,
+            lotties: &self.lotties,
+            audios: &self.audios,
+            sampling_fps: fps,
+            security: &self.security,
+        };
+        render_nodes(pixmap, nodes, Transform::identity(), 1.0, &resources)
     }
 
     #[cfg(feature = "gpu")]
@@ -154,7 +176,7 @@ impl TinySkiaBackend {
             target_w,
             target_h,
             loop_behavior,
-            &crate::security::MediaSecurityPolicy::default(),
+            &self.security,
         )
     }
 
@@ -165,9 +187,7 @@ impl TinySkiaBackend {
         time_secs: f64,
         loop_behavior: crate::gif_cache::LoopBehavior,
     ) -> Result<Option<(usize, Arc<image::RgbaImage>)>, RasterError> {
-        let frames = self
-            .gifs
-            .load_frames_with_policy(src, &crate::security::MediaSecurityPolicy::default())?;
+        let frames = self.gifs.load_frames_with_policy(src, &self.security)?;
         Ok(crate::gif_cache::GifFrameCache::frame_index_at_time_ms(
             &frames,
             time_secs * 1000.0,
@@ -231,23 +251,7 @@ impl RasterizerBackend for TinySkiaBackend {
 
         // Pixmap::new already allocates zeroed (transparent) pixels.
 
-        let resources = RenderResources {
-            font: &self.font,
-            images: &self.images,
-            videos: &self.videos,
-            gifs: &self.gifs,
-            lotties: &self.lotties,
-            audios: &self.audios,
-            sampling_fps: config.fps,
-            security: &self.security,
-        };
-        render_nodes(
-            &mut pixmap,
-            &scene.nodes,
-            Transform::identity(),
-            1.0,
-            &resources,
-        )?;
+        self.render_nodes_into_pixmap(&mut pixmap, &scene.nodes, config.fps)?;
 
         // Transfer the pixel allocation; copying a full frame here doubles
         // output-buffer traffic and temporarily retains two frame buffers.

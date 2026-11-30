@@ -116,10 +116,7 @@ pub(super) fn measure_text(
 }
 
 pub(super) fn font_asset_error(error: FontLoadError) -> RasterError {
-    RasterError::FontAsset {
-        path: error.path,
-        reason: error.reason,
-    }
+    error.into()
 }
 
 pub(super) fn shape_runs(
@@ -134,10 +131,7 @@ pub(super) fn shape_runs(
     let resolver = crate::text_layout::font_resolver::FontResolver::from_fonts(fonts.to_vec());
     let style = crate::text_layout::style::TextStyle::new(font_size);
     let shaped = crate::text_layout::shaper::shape_bidi_runs(text, &bidi_runs, &resolver, &style)
-        .map_err(|e| FontLoadError {
-        path: "<loaded font>".into(),
-        reason: format!("{e}"),
-    })?;
+        .map_err(|e| FontLoadError::new("<loaded font>", format!("{e}")))?;
 
     let mut output = Vec::new();
     let mut cursor_x = 0.0_f32;
