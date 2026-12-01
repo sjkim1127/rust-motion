@@ -366,7 +366,8 @@ struct FfmpegDecoderSession {
     width: u32,
     height: u32,
     child: Child,
-    stdout: ChildStdout,
+    /// Closed first on drop, so that an FFmpeg blocked on a full pipe can exit.
+    stdout: Option<ChildStdout>,
     stderr: Arc<Mutex<Vec<u8>>>,
     stderr_thread: Option<JoinHandle<()>>,
 }
@@ -822,7 +823,7 @@ impl DecoderSession {
                 width: metadata.display_width,
                 height: metadata.display_height,
                 child,
-                stdout,
+                stdout: Some(stdout),
                 stderr,
                 stderr_thread: Some(stderr_thread),
             })),
@@ -852,7 +853,11 @@ impl FfmpegDecoderSession {
                 )
             })?;
         let mut raw = vec![0; byte_len];
-        if let Err(error) = self.stdout.read_exact(&mut raw) {
+        let read = match self.stdout.as_mut() {
+            Some(stdout) => stdout.read_exact(&mut raw),
+            None => Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
+        };
+        if let Err(error) = read {
             let _ = self.child.wait();
             if let Some(thread) = self.stderr_thread.take() {
                 let _ = thread.join();
@@ -880,6 +885,10 @@ impl FfmpegDecoderSession {
 
 impl Drop for FfmpegDecoderSession {
     fn drop(&mut self) {
+        // FFmpeg is usually blocked writing a frame nobody will read. Closing our end makes that
+        // write fail so it exits on its own; terminating it while it is blocked stalled forever
+        // on Windows.
+        drop(self.stdout.take());
         if self.child.try_wait().ok().flatten().is_none() {
             let _ = self.child.kill();
         }
