@@ -582,52 +582,86 @@ fn preview_reports_placeholders_and_omitted_clips() {
     assert_ne!(pixels.get_pixel(160, 90).0, [200, 0, 0, 255]);
 }
 
+/// Run `body` on its own thread and fail with the last reported step if it stalls, instead of
+/// leaving a hung child process to stall the whole test run.
+fn within(seconds: u64, name: &str, body: impl FnOnce(&dyn Fn(&'static str)) + Send + 'static) {
+    let step = Arc::new(Mutex::new("start"));
+    let reporter = Arc::clone(&step);
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            body(&|label| *reporter.lock().expect("step") = label);
+        }));
+        let _ = done.send(outcome);
+    });
+    match finished.recv_timeout(std::time::Duration::from_secs(seconds)) {
+        Ok(Ok(())) => {}
+        Ok(Err(panic)) => std::panic::resume_unwind(panic),
+        Err(_) => panic!(
+            "{name} made no progress for {seconds}s; last step: {}",
+            step.lock().expect("step")
+        ),
+    }
+}
+
 #[test]
 fn preview_shows_the_source_video_frame_the_clip_points_at() {
-    let (mut server, track, root) = media_project();
-    // One second of red followed by one second of blue.
-    let generated = std::process::Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error"])
-        .args(["-f", "lavfi", "-i", "color=c=red:s=64x36:r=30:d=1"])
-        .args(["-f", "lavfi", "-i", "color=c=blue:s=64x36:r=30:d=1"])
-        .args(["-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0"])
-        .args(["-c:v", "ffv1"])
-        .arg(root.path().join("two.mkv"))
-        .status();
-    let Ok(generated) = generated else {
-        eprintln!("skipping video preview test: FFmpeg is unavailable");
-        return;
-    };
-    assert!(generated.success());
-    import(&mut server, "two.mkv", "video", "two");
-    let clip = insert_media(&mut server, &track, "two", 2.0, 2.0);
+    within(180, "video preview", |step| {
+        let (mut server, track, root) = media_project();
+        step("generate video");
+        // One second of red followed by one second of blue.
+        let generated = std::process::Command::new("ffmpeg")
+            .args(["-nostdin", "-y", "-hide_banner", "-loglevel", "error"])
+            .args(["-f", "lavfi", "-i", "color=c=red:s=64x36:r=30:d=1"])
+            .args(["-f", "lavfi", "-i", "color=c=blue:s=64x36:r=30:d=1"])
+            .args(["-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0"])
+            .args(["-c:v", "ffv1"])
+            .arg(root.path().join("two.mkv"))
+            .stdin(std::process::Stdio::null())
+            .status();
+        let Ok(generated) = generated else {
+            eprintln!("skipping video preview test: FFmpeg is unavailable");
+            return;
+        };
+        assert!(generated.success());
+        step("import");
+        import(&mut server, "two.mkv", "video", "two");
+        let clip = insert_media(&mut server, &track, "two", 2.0, 2.0);
 
-    let center = |server: &mut McpServer, time| {
-        let (report, pixels) = preview_with_report(server, time);
-        assert_eq!(report["preview_kind"], "media");
-        pixels.get_pixel(160, 90).0
-    };
-    let is_red = |p: [u8; 4]| p[0] > 200 && p[2] < 50;
-    let is_blue = |p: [u8; 4]| p[2] > 200 && p[0] < 50;
-    assert!(is_red(center(&mut server, 2.5)));
-    assert!(is_blue(center(&mut server, 3.5)));
+        let center = |server: &mut McpServer, time| {
+            let (report, pixels) = preview_with_report(server, time);
+            assert_eq!(report["preview_kind"], "media");
+            pixels.get_pixel(160, 90).0
+        };
+        let is_red = |p: [u8; 4]| p[0] > 200 && p[2] < 50;
+        let is_blue = |p: [u8; 4]| p[2] > 200 && p[0] < 50;
+        step("preview 2.5s");
+        assert!(is_red(center(&mut server, 2.5)));
+        step("preview 3.5s");
+        assert!(is_blue(center(&mut server, 3.5)));
 
-    // Splitting keeps each part's place in the source.
-    let parts = ok(
-        &mut server,
-        "clip_split",
-        json!({ "clip_id": clip, "split_time_secs": 3.5 }),
-    );
-    assert!(parts["clip2"].is_string());
-    assert!(is_blue(center(&mut server, 3.75)));
-    // Trimming the head moves the source in-point along with it.
-    ok(
-        &mut server,
-        "clip_trim",
-        json!({ "clip_id": clip, "edge_in": true, "new_time_secs": 2.9 }),
-    );
-    assert!(is_blue(center(&mut server, 3.2)));
-    assert!(is_red(center(&mut server, 2.9)));
+        // Splitting keeps each part's place in the source.
+        step("split");
+        let parts = ok(
+            &mut server,
+            "clip_split",
+            json!({ "clip_id": clip, "split_time_secs": 3.5 }),
+        );
+        assert!(parts["clip2"].is_string());
+        step("preview 3.75s");
+        assert!(is_blue(center(&mut server, 3.75)));
+        // Trimming the head moves the source in-point along with it.
+        step("trim");
+        ok(
+            &mut server,
+            "clip_trim",
+            json!({ "clip_id": clip, "edge_in": true, "new_time_secs": 2.9 }),
+        );
+        step("preview 3.2s");
+        assert!(is_blue(center(&mut server, 3.2)));
+        step("preview 2.9s");
+        assert!(is_red(center(&mut server, 2.9)));
+    });
 }
 
 #[test]
