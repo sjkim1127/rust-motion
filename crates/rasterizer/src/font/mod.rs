@@ -23,10 +23,12 @@
 const BUNDLED_FONT: &[u8] = include_bytes!("../../assets/fonts/NotoSans-Regular.ttf");
 
 use crate::backend::RasterError;
+use crate::security::MediaSecurityPolicy;
 use crate::text_atlas::{AtlasEntry, TextAtlas, TextAtlasSnapshot};
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use unicode_linebreak::{linebreaks, BreakOpportunity};
 use unicode_segmentation::UnicodeSegmentation;

@@ -28,7 +28,7 @@ pub fn build_pipe_ffmpeg_args(config: &PipeConfig) -> Vec<String> {
         if track.looped {
             args.extend(["-stream_loop".into(), "-1".into()]);
         }
-        args.extend(["-i".into(), track.src.clone()]);
+        push_audio_input(&mut args, &config.security_policy, &track.src);
     }
 
     if config.codec == VideoCodec::Gif {
@@ -221,6 +221,30 @@ pub fn build_pipe_ffmpeg_args(config: &PipeConfig) -> Vec<String> {
         config.output.to_string_lossy().to_string(),
     ]);
     args
+}
+
+/// Append the `-i` argument for an audio track.
+///
+/// A sandboxed track is passed as the path the policy validated, not as written
+/// in the scene. A track the policy refuses becomes an empty input, which FFmpeg
+/// cannot open.
+fn push_audio_input(args: &mut Vec<String>, policy: &MediaSecurityPolicy, src: &str) {
+    if matches!(policy, MediaSecurityPolicy::Permissive) {
+        args.extend(["-i".into(), src.into()]);
+        return;
+    }
+    let path = policy
+        .validate_path(src)
+        .ok()
+        .and_then(|path| path.into_os_string().into_string().ok())
+        .unwrap_or_default();
+    args.extend(
+        policy
+            .ffmpeg_input_options(Path::new(&path))
+            .into_iter()
+            .map(String::from),
+    );
+    args.extend(["-i".into(), path]);
 }
 
 pub(super) fn ffmpeg_has_encoder(name: &str) -> bool {

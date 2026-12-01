@@ -26,7 +26,7 @@ urlencoding = { workspace = true }
 rayon      = { workspace = true }
 tracing    = { workspace = true }
 tempfile   = { workspace = true }
-rasterlottie = { version = "0.2.2", default-features = false }
+rasterlottie = { version = "0.3.0", default-features = false }
 symphonia  = { workspace = true }
 rust-motion-color = { workspace = true }
 rust-motion-psd   = { workspace = true }
@@ -61,7 +61,7 @@ gpu = ["wgpu", "pollster", "lyon_tessellation"]
 metal = ["dep:metal"]
 
 [dev-dependencies]
-criterion = { version = "0.5", features = ["html_reports"] }
+criterion = { version = "0.8", features = ["html_reports"] }
 rust-motion-lensdb = { workspace = true }
 
 [[bench]]

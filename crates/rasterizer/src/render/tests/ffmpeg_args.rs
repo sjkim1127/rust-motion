@@ -109,3 +109,55 @@ fn frame_step_preserves_sampled_video_duration_for_audio() {
     let filter = build_audio_filter(&config, &[&track]);
     assert!(filter.contains("atrim=duration=0.200000000"));
 }
+
+/// The arguments between the rawvideo pipe input and the first `-map`.
+fn audio_input_args(config: &PipeConfig) -> Vec<String> {
+    let args = build_pipe_ffmpeg_args(config);
+    let start = args.iter().position(|arg| arg == "pipe:0").unwrap() + 1;
+    let end = args.iter().position(|arg| arg == "-map").unwrap();
+    args[start..end].to_vec()
+}
+
+#[test]
+fn permissive_audio_inputs_are_passed_as_written() {
+    let config = PipeConfig::new(64, 64, 30.0, 30, "out.mp4")
+        .with_audio_tracks([AudioTrack::new("relative/track.wav")]);
+    assert_eq!(audio_input_args(&config), ["-i", "relative/track.wav"]);
+}
+
+#[test]
+fn sandboxed_audio_inputs_are_restricted_and_canonical() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let src = manifest_dir.join("src/../Cargo.toml");
+    let config = PipeConfig::new(64, 64, 30.0, 30, "out.mp4")
+        .with_audio_tracks([AudioTrack::new(format!("file://{}", src.display()))])
+        .with_security_policy(MediaSecurityPolicy::sandboxed([manifest_dir]));
+
+    let args = audio_input_args(&config);
+    assert_eq!(
+        args[..3],
+        ["-protocol_whitelist", "file", "-format_whitelist"]
+    );
+    let demuxers: Vec<&str> = args[3].split(',').collect();
+    for playlist in ["hls", "concat", "dash", "imf", "image2"] {
+        assert!(
+            !demuxers.contains(&playlist),
+            "{playlist} must stay blocked"
+        );
+    }
+    let canonical = manifest_dir.join("Cargo.toml").canonicalize().unwrap();
+    assert_eq!(args[4..], ["-i", canonical.to_str().unwrap()]);
+}
+
+#[test]
+fn audio_inputs_outside_the_sandbox_become_unopenable() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let outside = manifest_dir.join("Cargo.toml").display().to_string();
+    let config = PipeConfig::new(64, 64, 30.0, 30, "out.mp4")
+        .with_audio_tracks([AudioTrack::new(&outside)])
+        .with_security_policy(MediaSecurityPolicy::sandboxed([manifest_dir.join("src")]));
+
+    let args = audio_input_args(&config);
+    assert!(!args.contains(&outside));
+    assert_eq!(args[args.len() - 2..], ["-i", ""]);
+}

@@ -3,6 +3,24 @@
 use crate::backend::RasterError;
 use std::path::{Path, PathBuf};
 
+/// Demuxers FFmpeg and FFprobe may use on a sandboxed input.
+///
+/// Each of these reads only the file it was given. Playlist and sequence
+/// demuxers (`hls`, `concat`, `dash`, `imf`, `image2`, ...) open further files
+/// that the policy never sees, so this is an allowlist: anything not named here
+/// is rejected. Add a demuxer only after checking that it opens nothing else.
+/// `mov` can follow external data references, but only with `-enable_drefs`,
+/// which is off by default and never passed.
+const SANDBOXED_DEMUXERS: &str = concat!(
+    // Video containers and elementary streams.
+    "mov,matroska,avi,flv,live_flv,mpegts,mpeg,mpegvideo,m4v,h264,hevc,vvc,av1,obu,ivf,",
+    "nut,mxf,asf,yuv4mpegpipe,mjpeg,",
+    // Animated and still images.
+    "gif,apng,png_pipe,jpeg_pipe,bmp_pipe,tiff_pipe,webp_pipe,",
+    // Audio.
+    "wav,w64,aiff,au,caf,mp3,aac,ac3,eac3,flac,ogg,tta,wv,amr,dts",
+);
+
 /// Media security sandbox policy controlling file access for video, audio, image, and Lottie assets.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum MediaSecurityPolicy {
@@ -50,6 +68,41 @@ impl MediaSecurityPolicy {
             }
         }
         self
+    }
+
+    /// FFmpeg/FFprobe options that must precede the input `path`.
+    ///
+    /// [`Self::validate_path`] only covers the path itself. These options keep a
+    /// sandboxed FFmpeg from reading other files named inside it.
+    pub(crate) fn ffmpeg_input_options(&self, path: &Path) -> Vec<&'static str> {
+        if matches!(self, Self::Permissive) {
+            return Vec::new();
+        }
+        let mut options = vec![
+            "-protocol_whitelist",
+            "file",
+            "-format_whitelist",
+            SANDBOXED_DEMUXERS,
+        ];
+        // FFmpeg may pick the `image2` sequence demuxer for a still image's name
+        // (it does for `.jpg` everywhere, and for `.png` and `.bmp` on some builds).
+        // That demuxer is not allowed, and it would read every file matching the
+        // name as a pattern; name the single-file demuxer for the extension instead.
+        let still_demuxer = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .and_then(|extension| match extension.to_ascii_lowercase().as_str() {
+                "jpg" | "jpeg" => Some("jpeg_pipe"),
+                "png" => Some("png_pipe"),
+                "bmp" => Some("bmp_pipe"),
+                "tif" | "tiff" => Some("tiff_pipe"),
+                "webp" => Some("webp_pipe"),
+                _ => None,
+            });
+        if let Some(demuxer) = still_demuxer {
+            options.extend(["-f", demuxer]);
+        }
+        options
     }
 
     /// Validate and canonicalize a source path or `file://` URI.
@@ -123,6 +176,29 @@ mod tests {
         assert!(policy
             .validate_path("data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==")
             .is_err());
+    }
+
+    #[test]
+    fn sandboxed_still_images_name_their_single_file_demuxer() {
+        let policy = MediaSecurityPolicy::sandboxed([Path::new(env!("CARGO_MANIFEST_DIR"))]);
+        for (name, demuxer) in [
+            ("a.jpg", "jpeg_pipe"),
+            ("a.JPEG", "jpeg_pipe"),
+            ("a.png", "png_pipe"),
+            ("a.bmp", "bmp_pipe"),
+            ("a.tiff", "tiff_pipe"),
+            ("a.webp", "webp_pipe"),
+        ] {
+            let options = policy.ffmpeg_input_options(Path::new(name));
+            assert_eq!(options[options.len() - 2..], ["-f", demuxer], "{name}");
+        }
+        for name in ["a.mp4", "a.gif", "a.apng", "a"] {
+            let options = policy.ffmpeg_input_options(Path::new(name));
+            assert!(!options.contains(&"-f"), "{name}");
+        }
+        assert!(MediaSecurityPolicy::permissive()
+            .ffmpeg_input_options(Path::new("a.png"))
+            .is_empty());
     }
 
     #[test]

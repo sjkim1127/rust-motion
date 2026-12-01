@@ -54,6 +54,7 @@ impl SceneBuilder {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn text_box(
         &mut self,
+        security: &MediaSecurityPolicy,
         x: FLOAT,
         y: FLOAT,
         width: FLOAT,
@@ -96,7 +97,7 @@ impl SceneBuilder {
         };
         request.overflow = TextOverflow::Ellipsis;
         request.font_sources = font_sources.clone();
-        let layout = layout_text_box(&request)
+        let layout = layout_text_box_with_policy(&request, security)
             .map_err(|error| runtime_error(format!("failed to layout text box: {error}")))?;
         let color = parse_color(color)?;
         for line in layout.lines {

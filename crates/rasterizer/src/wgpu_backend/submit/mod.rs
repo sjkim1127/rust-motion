@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::scene::{Color, ImageFit};
-use crate::video_cache::canonical_local_path;
+use crate::video_cache::canonical_local_path_with_policy;
 use wgpu::util::DeviceExt;
 
 mod assets;
