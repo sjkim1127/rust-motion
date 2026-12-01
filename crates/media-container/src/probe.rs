@@ -625,6 +625,7 @@ mod tests {
     use rust_motion_media_core::{
         AudioTrackConfig, ContainerMuxer, EncodedPacket, TrackConfig, VideoTrackConfig,
     };
+    #[cfg(feature = "ffmpeg-cli")]
     use std::process::Command;
 
     #[test]
@@ -775,6 +776,7 @@ mod tests {
         assert!(parse_stts(&stts_payload).is_err());
     }
 
+    #[cfg(feature = "ffmpeg-cli")]
     #[test]
     fn differential_probe_matches_ffprobe_on_ffmpeg_mp4_with_audio() {
         let ffprobe_ok = Command::new("ffprobe")

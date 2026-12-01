@@ -40,7 +40,10 @@ impl NativeRenderConfig {
     }
 }
 
-/// Video codec used by the FFmpeg pipe encoder.
+/// Requested output video codec.
+///
+/// Without the optional `ffmpeg-cli` feature only [`VideoCodec::H264`] (all platforms) and
+/// [`VideoCodec::H265`] (macOS VideoToolbox) can be produced; the other codecs return an error.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum VideoCodec {
     #[default]
@@ -77,13 +80,15 @@ pub enum HwAccel {
 /// Container/codec execution backend selection for video export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EncoderBackend {
-    /// Use external FFmpeg when available (for HW accel, audio mixing, and extra codecs),
-    /// automatically falling back to the built-in pure-Rust H.264/MP4 encoder when FFmpeg is absent.
+    /// Without the `ffmpeg-cli` feature this is the built-in encoder. With the feature it uses an
+    /// external FFmpeg process when one is found on `PATH` and otherwise the built-in encoder.
     #[default]
     Auto,
-    /// Force the built-in pure-Rust H.264 encoder and streaming MP4 muxer (zero FFmpeg dependency).
+    /// Force the built-in encoder: pure-Rust H.264 + streaming MP4 muxer, plus VideoToolbox
+    /// H.264/HEVC on macOS. Needs no external program.
     Native,
-    /// Force external FFmpeg subprocess piping.
+    /// Force an external FFmpeg subprocess. Requires the optional `ffmpeg-cli` feature; without it
+    /// rendering fails with an explanatory error.
     Ffmpeg,
 }
 
@@ -96,7 +101,7 @@ pub struct RenderProgress {
 
 /// Progress reported after a rendered frame has been accepted by the encoder.
 /// This is intentionally separate from [`RenderProgress`]: rendering can run
-/// ahead of the ordered FFmpeg pipe when concurrency is greater than one.
+/// ahead of the ordered video sink when concurrency is greater than one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EncodingProgress {
     pub encoded_frames: u32,
@@ -110,7 +115,7 @@ pub struct RenderDiagnostics {
     pub gpu_frames: u64,
     pub cpu_fallback_frames: u64,
     pub fallback_reason: Option<String>,
-    /// Wall-clock time for the complete render, including FFmpeg encoding.
+    /// Wall-clock time for the complete render, including video encoding.
     pub elapsed_ms: f64,
     pub encoded_frames: u32,
     pub output_width: u32,
@@ -245,7 +250,7 @@ impl RenderControl {
     /// Print one machine-readable completion record from the render engine.
     ///
     /// The record covers the complete native pipeline, including frame
-    /// scheduling, RGBA delivery to FFmpeg, and encoder completion. This is
+    /// scheduling, RGBA delivery to the encoder, and encoder completion. This is
     /// intentionally available through the engine control object so callers do
     /// not need a benchmark harness to observe production render performance.
     pub fn with_stderr_render_stats(self) -> Self {
@@ -350,14 +355,14 @@ pub struct PipeConfig {
     pub output: PathBuf,
     /// Number of parallel render workers. `None` = auto.
     pub concurrency: Option<usize>,
-    /// FFmpeg CRF quality (0–51, lower = better).
+    /// Constant-rate-factor quality (0–51, lower = better).
     pub crf: u32,
-    /// FFmpeg preset: "ultrafast", "fast", "medium", etc.
+    /// Encoder preset: "ultrafast", "fast", "medium", etc.
     pub preset: String,
     pub codec: VideoCodec,
     /// Hardware acceleration mode for video encoding.
     pub hw_accel: HwAccel,
-    /// Encoder backend selection (`Auto`, `Native` pure-Rust H.264/MP4, or `Ffmpeg`).
+    /// Encoder backend selection (`Auto`, `Native` built-in encoder, or `Ffmpeg` with the `ffmpeg-cli` feature).
     pub encoder_backend: EncoderBackend,
     /// Audio tracks mixed and trimmed to the rendered video duration.
     pub audio_tracks: Vec<AudioTrack>,

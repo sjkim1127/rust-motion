@@ -307,6 +307,7 @@ fn unified_3d_procedural_sim_compositing_audio_mp4_e2e() {
         let metal_demux = Mp4Demuxer::open(std::fs::File::open(&metal_mp4_path).unwrap()).unwrap();
         assert_eq!(metal_demux.video_tracks()[0].samples.len(), FRAMES as usize);
 
+        #[cfg(feature = "ffmpeg-cli")]
         if std::process::Command::new("ffprobe")
             .arg("-version")
             .output()

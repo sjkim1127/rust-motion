@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+#[cfg(feature = "ffmpeg-cli")]
 use std::process::Command;
 
 /// Error during media inspection or asset resolution.
@@ -9,10 +10,17 @@ use std::process::Command;
 pub enum MediaMetadataError {
     #[error("File not found: {0}")]
     FileNotFound(String),
+    /// `ffprobe` could not be run (only produced with the `ffmpeg-cli` feature).
     #[error("Failed to execute ffprobe: {0}")]
     FfprobeExecution(String),
+    /// `ffprobe` output could not be understood (only produced with the `ffmpeg-cli` feature).
     #[error("Failed to parse ffprobe output: {0}")]
     FfprobeParse(String),
+    /// The built-in probes do not understand this container or codec.
+    #[error("Unsupported media format: {0}")]
+    UnsupportedFormat(String),
+    #[error("I/O error: {0}")]
+    Io(String),
     #[error("Audio decode error: {0}")]
     AudioDecode(String),
     #[error("Image decode error: {0}")]
@@ -116,7 +124,7 @@ pub fn read_media_range(
     })?;
     use std::io::{Read, Seek, SeekFrom};
     file.seek(SeekFrom::Start(start))
-        .map_err(|error| MediaMetadataError::FfprobeExecution(error.to_string()))?;
+        .map_err(|error| MediaMetadataError::Io(error.to_string()))?;
     let mut bytes = vec![0; length as usize];
     file.read_exact(&mut bytes)
         .map_err(|error| MediaMetadataError::InvalidRange(error.to_string()))?;
@@ -160,7 +168,7 @@ pub fn parse_media(
     let video = get_video_metadata(path_ref).ok();
     let audio = get_audio_metadata(path_ref, fps).ok();
     if video.is_none() && audio.is_none() {
-        return Err(MediaMetadataError::FfprobeParse(format!(
+        return Err(MediaMetadataError::UnsupportedFormat(format!(
             "unsupported media source: {}",
             path_ref.display()
         )));
@@ -261,8 +269,9 @@ fn audio_metadata_from_container(
     })
 }
 
-/// Probe container/stream metadata natively first, falling back to `ffprobe` for formats
-/// not yet supported by native container parsers (e.g. WebM/MKV).
+/// Probe container/stream metadata with the built-in ISO-BMFF parser. Other containers (e.g.
+/// WebM/MKV) are only supported with the optional `ffmpeg-cli` feature (via `ffprobe`) and are
+/// otherwise rejected with [`MediaMetadataError::UnsupportedFormat`].
 pub fn get_video_metadata(path: impl AsRef<Path>) -> Result<VideoMetadata, MediaMetadataError> {
     let path_ref = path.as_ref();
     if !path_ref.exists() {
@@ -277,6 +286,138 @@ pub fn get_video_metadata(path: impl AsRef<Path>) -> Result<VideoMetadata, Media
         }
     }
 
+    #[cfg(feature = "ffmpeg-cli")]
+    {
+        ffprobe_video_metadata(path_ref)
+    }
+    #[cfg(not(feature = "ffmpeg-cli"))]
+    {
+        Err(MediaMetadataError::UnsupportedFormat(format!(
+            "{}: the built-in probe reads MP4/MOV (ISO-BMFF) video only; other containers need a build with the optional `ffmpeg-cli` feature and FFprobe on PATH",
+            path_ref.display()
+        )))
+    }
+}
+
+/// Probe an audio file natively (`hound`, ISO-BMFF container, or `symphonia`). With the optional
+/// `ffmpeg-cli` feature unknown formats fall back to `ffprobe`.
+pub fn get_audio_metadata(
+    path: impl AsRef<Path>,
+    fps: f64,
+) -> Result<AudioMetadata, MediaMetadataError> {
+    let path_ref = path.as_ref();
+    if !path_ref.exists() {
+        return Err(MediaMetadataError::FileNotFound(
+            path_ref.display().to_string(),
+        ));
+    }
+
+    // Try hound for WAV first
+    if let Ok(reader) = hound::WavReader::open(path_ref) {
+        let spec = reader.spec();
+        let samples = reader.duration();
+        let duration_secs = if spec.sample_rate > 0 {
+            samples as f64 / spec.sample_rate as f64
+        } else {
+            0.0
+        };
+        return Ok(AudioMetadata {
+            channels: spec.channels,
+            sample_rate: spec.sample_rate,
+            duration_in_seconds: duration_secs,
+            duration_in_frames: (duration_secs * fps).round() as u32,
+        });
+    }
+
+    // Try native ISO-BMFF (MP4 / M4A / MOV) container probe next
+    if let Ok(meta) = rust_motion_media_container::probe_isobmff_path(path_ref) {
+        if let Some(audio) = audio_metadata_from_container(&meta, fps) {
+            return Ok(audio);
+        }
+        return Err(MediaMetadataError::AudioDecode(
+            "ISO-BMFF container has no audio stream".into(),
+        ));
+    }
+
+    // Try Symphonia for MP3 / AAC / ISO-MP4 / PCM streams
+    if let Some((channels, sample_rate, duration_secs)) = probe_audio_with_symphonia(path_ref) {
+        return Ok(AudioMetadata {
+            channels,
+            sample_rate,
+            duration_in_seconds: duration_secs,
+            duration_in_frames: (duration_secs * fps).round() as u32,
+        });
+    }
+
+    #[cfg(feature = "ffmpeg-cli")]
+    {
+        ffprobe_audio_metadata(path_ref, fps)
+    }
+    #[cfg(not(feature = "ffmpeg-cli"))]
+    {
+        Err(MediaMetadataError::UnsupportedFormat(format!(
+            "{}: the built-in probes read WAV, MP3, AAC and MP4/M4A/MOV audio only; other formats need a build with the optional `ffmpeg-cli` feature and FFprobe on PATH",
+            path_ref.display()
+        )))
+    }
+}
+
+fn probe_audio_with_symphonia(path: &Path) -> Option<(u16, u32, f64)> {
+    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+    use symphonia::core::probe::Hint;
+
+    let file = std::fs::File::open(path).ok()?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+    let probed = symphonia::default::get_probe()
+        .format(
+            &hint,
+            mss,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
+        .ok()?;
+    let track = probed
+        .format
+        .tracks()
+        .iter()
+        .find(|t| t.codec_params.channels.is_some() && t.codec_params.sample_rate.is_some())?;
+    let channels = track.codec_params.channels?.count() as u16;
+    let sample_rate = track.codec_params.sample_rate?;
+    let duration_secs = match (track.codec_params.n_frames, track.codec_params.time_base) {
+        (Some(n_frames), Some(tb)) => {
+            let t = tb.calc_time(n_frames);
+            t.seconds as f64 + t.frac
+        }
+        (Some(n_frames), None) if sample_rate > 0 => n_frames as f64 / f64::from(sample_rate),
+        _ => return None,
+    };
+    Some((channels, sample_rate, duration_secs))
+}
+
+#[cfg(any(feature = "ffmpeg-cli", test))]
+fn parse_frame_rate(s: &str) -> Option<f64> {
+    let rate = if let Some((num, den)) = s.split_once('/') {
+        let n: f64 = num.parse().ok()?;
+        let d: f64 = den.parse().ok()?;
+        if d <= 0.0 {
+            return None;
+        }
+        n / d
+    } else {
+        s.parse().ok()?
+    };
+    (rate.is_finite() && rate > 0.0).then_some(rate)
+}
+
+/// Probe a video with `ffprobe` (`ffmpeg-cli` feature).
+#[cfg(feature = "ffmpeg-cli")]
+fn ffprobe_video_metadata(path_ref: &Path) -> Result<VideoMetadata, MediaMetadataError> {
     let output = Command::new("ffprobe")
         .args([
             "-v",
@@ -359,56 +500,9 @@ pub fn get_video_metadata(path: impl AsRef<Path>) -> Result<VideoMetadata, Media
     })
 }
 
-/// Probe an audio file natively (`hound`, ISO-BMFF container, or `symphonia`), falling back to `ffprobe`.
-pub fn get_audio_metadata(
-    path: impl AsRef<Path>,
-    fps: f64,
-) -> Result<AudioMetadata, MediaMetadataError> {
-    let path_ref = path.as_ref();
-    if !path_ref.exists() {
-        return Err(MediaMetadataError::FileNotFound(
-            path_ref.display().to_string(),
-        ));
-    }
-
-    // Try hound for WAV first
-    if let Ok(reader) = hound::WavReader::open(path_ref) {
-        let spec = reader.spec();
-        let samples = reader.duration();
-        let duration_secs = if spec.sample_rate > 0 {
-            samples as f64 / spec.sample_rate as f64
-        } else {
-            0.0
-        };
-        return Ok(AudioMetadata {
-            channels: spec.channels,
-            sample_rate: spec.sample_rate,
-            duration_in_seconds: duration_secs,
-            duration_in_frames: (duration_secs * fps).round() as u32,
-        });
-    }
-
-    // Try native ISO-BMFF (MP4 / M4A / MOV) container probe next
-    if let Ok(meta) = rust_motion_media_container::probe_isobmff_path(path_ref) {
-        if let Some(audio) = audio_metadata_from_container(&meta, fps) {
-            return Ok(audio);
-        }
-        return Err(MediaMetadataError::AudioDecode(
-            "ISO-BMFF container has no audio stream".into(),
-        ));
-    }
-
-    // Try Symphonia for MP3 / AAC / ISO-MP4 / PCM streams
-    if let Some((channels, sample_rate, duration_secs)) = probe_audio_with_symphonia(path_ref) {
-        return Ok(AudioMetadata {
-            channels,
-            sample_rate,
-            duration_in_seconds: duration_secs,
-            duration_in_frames: (duration_secs * fps).round() as u32,
-        });
-    }
-
-    // Fallback to ffprobe
+/// Probe an audio file with `ffprobe` (`ffmpeg-cli` feature).
+#[cfg(feature = "ffmpeg-cli")]
+fn ffprobe_audio_metadata(path_ref: &Path, fps: f64) -> Result<AudioMetadata, MediaMetadataError> {
     let output = Command::new("ffprobe")
         .args([
             "-v",
@@ -468,58 +562,6 @@ pub fn get_audio_metadata(
         duration_in_seconds,
         duration_in_frames: (duration_in_seconds * fps).round() as u32,
     })
-}
-
-fn probe_audio_with_symphonia(path: &Path) -> Option<(u16, u32, f64)> {
-    use symphonia::core::formats::FormatOptions;
-    use symphonia::core::io::MediaSourceStream;
-    use symphonia::core::meta::MetadataOptions;
-    use symphonia::core::probe::Hint;
-
-    let file = std::fs::File::open(path).ok()?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
-    let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(ext);
-    }
-    let probed = symphonia::default::get_probe()
-        .format(
-            &hint,
-            mss,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
-        )
-        .ok()?;
-    let track = probed
-        .format
-        .tracks()
-        .iter()
-        .find(|t| t.codec_params.channels.is_some() && t.codec_params.sample_rate.is_some())?;
-    let channels = track.codec_params.channels?.count() as u16;
-    let sample_rate = track.codec_params.sample_rate?;
-    let duration_secs = match (track.codec_params.n_frames, track.codec_params.time_base) {
-        (Some(n_frames), Some(tb)) => {
-            let t = tb.calc_time(n_frames);
-            t.seconds as f64 + t.frac
-        }
-        (Some(n_frames), None) if sample_rate > 0 => n_frames as f64 / f64::from(sample_rate),
-        _ => return None,
-    };
-    Some((channels, sample_rate, duration_secs))
-}
-
-fn parse_frame_rate(s: &str) -> Option<f64> {
-    let rate = if let Some((num, den)) = s.split_once('/') {
-        let n: f64 = num.parse().ok()?;
-        let d: f64 = den.parse().ok()?;
-        if d <= 0.0 {
-            return None;
-        }
-        n / d
-    } else {
-        s.parse().ok()?
-    };
-    (rate.is_finite() && rate > 0.0).then_some(rate)
 }
 
 #[cfg(test)]
@@ -597,6 +639,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "ffmpeg-cli")]
     #[test]
     fn test_get_video_metadata_matches_rasterizer_for_vfr_input() {
         if Command::new("ffmpeg").arg("-version").output().is_err()

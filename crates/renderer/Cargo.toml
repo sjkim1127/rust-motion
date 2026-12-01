@@ -29,5 +29,10 @@ image              = { workspace = true }
 image              = "0.25"
 
 
+[features]
+default = []
+# Try an external FFmpeg first when stitching frames (other codecs, pixel formats).
+ffmpeg-cli = []
+
 [lints]
 workspace = true

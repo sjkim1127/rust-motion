@@ -6,17 +6,6 @@ use std::path::PathBuf;
 
 #[tokio::test]
 async fn rhai_example_renders_a_real_mp4() {
-    if std::process::Command::new("ffmpeg")
-        .arg("-version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_err()
-    {
-        eprintln!("Skipping Rhai render integration test: ffmpeg is not installed");
-        return;
-    }
-
     let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let temp_dir = std::env::temp_dir().join(format!(
         "rust_motion_rhai_render_{}",

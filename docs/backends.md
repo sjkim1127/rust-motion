@@ -24,10 +24,10 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
 | **Linear & Radial Gradients** | Supported | Supported | Supported | Normalized UV space |
 | **Text Layout & Shaping** | Supported | Via Glyph Atlas | Supported | Native uses Cosmyic/Fontdue; GPU uses texture atlas |
 | **Image Decoding (PNG, JPG, WebP)**| Supported | Supported | Supported | Native image cache; GPU texture cache |
-| **Video Decoding (MP4, WebM)** | Supported | Supported | Supported | Demuxed via FFmpeg pipe |
+| **Video Decoding** | HEVC in MP4/MOV; H.264 on macOS | Same | Same | Built-in decoders; other codecs and containers (WebM, MKV, VP9, AV1) need the optional `ffmpeg-cli` feature, see [media support](media-support.md) |
 | **Lottie Vector Animations** | Supported | CPU Pre-raster | Supported | Headless vector rasterizer |
 | **GIF Animations** | Supported | Supported | Supported | Frame-indexed playback |
-| **Audio Keyframes & Mixing** | Supported | N/A (Audio passed to FFmpeg) | Supported | Audio timeline inference |
+| **Audio Keyframes & Mixing** | Supported | Supported (mixed on the CPU) | Supported | Mixed in Rust, encoded as AAC-LC into MP4 |
 | **Filter Effects (Blur, Opacity)** | Supported | Supported | Supported | Native gaussian kernel; GPU post-pass |
 | **Transforms (Rotate, Scale, 3D)** | Supported | Supported | Supported | 4x4 affine transform matrix |
 
@@ -39,7 +39,7 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
 
 - **Engine**: Pure Rust CPU rasterizer powered by `tiny-skia`, `cosmic-text`, and software encoders.
 - **Determinism**: Fully deterministic across sequential, reverse, random-seek, repeated, and concurrent rendering. The same logical frame index always produces identical pixel output.
-- **Dependencies**: FFmpeg on `$PATH` for container encoding/audio muxing. Zero GPU or display server required (runs seamlessly in headless Docker containers, GitHub Actions, AWS Lambda).
+- **Dependencies**: None external for H.264 MP4 output with AAC audio; FFmpeg only in `ffmpeg-cli` builds for extra codecs. Zero GPU or display server required (runs seamlessly in headless Docker containers, GitHub Actions, AWS Lambda).
 - **Concurrency**: Parallel worker pool with work-stealing frame dispatch.
 - **Recommended for**: All production programmatic video generation workflows.
 

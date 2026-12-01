@@ -1,58 +1,14 @@
-//! Video streaming coordinator: dispatches ordered RGBA frames to either the built-in
-//! pure-Rust H.264/MP4 pipeline or external FFmpeg stdin piping.
+//! Video streaming coordinator: dispatches ordered RGBA frames to the built-in native encoder
+//! (pure-Rust H.264/MP4, VideoToolbox H.264/HEVC on macOS) or, with the optional `ffmpeg-cli`
+//! feature, to an external FFmpeg process.
 
 use super::*;
 
-pub(super) struct FfmpegFrameSink<'a, W: Write> {
-    pub(super) control: &'a RenderControl,
-    pub(super) started: Instant,
-    pub(super) input_width: u32,
-    pub(super) input_height: u32,
-    pub(super) output_width: u32,
-    pub(super) output_height: u32,
-    pub(super) total: u32,
-    pub(super) start_frame: u32,
-    pub(super) frame_step: u32,
-    pub(super) stdin: &'a mut W,
-}
-
-impl<W: Write> FrameSink for FfmpegFrameSink<'_, W> {
-    fn consume(&mut self, frame: u32, rgba: &[u8]) -> Result<(), RasterError> {
-        self.control.check(self.started)?;
-        let scaled = scale_rgba_frame(
-            rgba,
-            self.input_width,
-            self.input_height,
-            self.output_width,
-            self.output_height,
-        )?;
-        self.stdin
-            .write_all(&scaled)
-            .map_err(|e| RasterError::ImageEncode(format!("FFmpeg pipe write error: {e}")))?;
-        tracing::debug!(
-            frame = self.start_frame + frame * self.frame_step,
-            bytes = scaled.len(),
-            "frame written to FFmpeg pipe"
-        );
-        if let Some(callback) = &self.control.progress {
-            callback(RenderProgress {
-                completed_frames: frame + 1,
-                total_frames: self.total,
-                frame: self.start_frame + frame * self.frame_step,
-            });
-        }
-        self.control.report_encoding_progress(EncodingProgress {
-            encoded_frames: frame + 1,
-            total_frames: self.total,
-        });
-        Ok(())
-    }
-}
-
 /// Render a bounded window of parallel frames and stream them into the selected video encoder.
 ///
-/// Uses external FFmpeg when configured/available, or automatically falls back to the built-in
-/// pure-Rust H.264 + streaming MP4 muxer when FFmpeg is absent.
+/// Uses the built-in encoder. Builds with the optional `ffmpeg-cli` feature may instead use an
+/// external FFmpeg process, see [`EncoderBackend`]. Codecs the selected backend cannot produce are
+/// rejected with an error rather than substituted.
 pub fn render_to_video<F, B>(
     backend: &B,
     config: &PipeConfig,
@@ -67,26 +23,7 @@ where
     })
 }
 
-/// Fallible variant of [`render_to_video`].
-pub fn render_to_video_fallible<F, B, E>(
-    backend: &B,
-    config: &PipeConfig,
-    scene_fn: F,
-) -> Result<(), RasterError>
-where
-    B: RasterizerBackend + Send + Sync,
-    F: Fn(u32) -> Result<Scene, E> + Send + Sync,
-    E: std::fmt::Display + Send,
-{
-    render_to_ffmpeg_pipe_fallible(backend, config, scene_fn)
-}
-
-/// Render a bounded window of parallel frames while streaming ordered RGBA to a video encoder.
-///
-/// # Pipeline
-/// ```text
-/// bounded render window → ordered RGBA frames → FrameSink (Native H.264/MP4 or FFmpeg stdin)
-/// ```
+/// Legacy name of [`render_to_video`], kept for source compatibility.
 pub fn render_to_ffmpeg_pipe<F, B>(
     backend: &B,
     config: &PipeConfig,
@@ -96,17 +33,34 @@ where
     B: RasterizerBackend + Send + Sync,
     F: Fn(u32) -> Scene + Send + Sync,
 {
-    render_to_ffmpeg_pipe_fallible(backend, config, |frame| {
-        Ok::<Scene, std::convert::Infallible>(scene_fn(frame))
-    })
+    render_to_video(backend, config, scene_fn)
 }
 
-/// Fallible variant of [`render_to_ffmpeg_pipe`].
+/// Legacy name of [`render_to_video_fallible`], kept for source compatibility.
+pub fn render_to_ffmpeg_pipe_fallible<F, B, E>(
+    backend: &B,
+    config: &PipeConfig,
+    scene_fn: F,
+) -> Result<(), RasterError>
+where
+    B: RasterizerBackend + Send + Sync,
+    F: Fn(u32) -> Result<Scene, E> + Send + Sync,
+    E: std::fmt::Display + Send,
+{
+    render_to_video_fallible(backend, config, scene_fn)
+}
+
+/// Render a bounded window of parallel frames while streaming ordered RGBA to a video encoder.
+///
+/// # Pipeline
+/// ```text
+/// bounded render window → ordered RGBA frames → FrameSink (native encoder, or FFmpeg stdin with `ffmpeg-cli`)
+/// ```
 ///
 /// Scene generation errors are annotated with the frame number and propagated
 /// before rasterization. This is intended for script-backed compositions and
 /// other dynamic scene sources that can fail while evaluating a frame.
-pub fn render_to_ffmpeg_pipe_fallible<F, B, E>(
+pub fn render_to_video_fallible<F, B, E>(
     backend: &B,
     config: &PipeConfig,
     scene_fn: F,
@@ -198,45 +152,30 @@ where
         ));
     }
 
+    let render_native = || {
+        render_with_native_h264(
+            backend,
+            config,
+            &scene_fn,
+            concurrency,
+            width,
+            height,
+            output_width,
+            output_height,
+            fps,
+            total,
+            started,
+            output_preexisted,
+        )
+    };
     match config.encoder_backend {
-        EncoderBackend::Native => {
-            render_with_native_h264(
-                backend,
-                config,
-                &scene_fn,
-                concurrency,
-                width,
-                height,
-                output_width,
-                output_height,
-                fps,
-                total,
-                started,
-                output_preexisted,
-            )?;
-        }
+        EncoderBackend::Native => render_native()?,
         EncoderBackend::Ffmpeg => {
-            let ffmpeg = spawn_ffmpeg(config).map_err(|e| {
-                RasterError::Init(format!("Failed to spawn FFmpeg: {e}\nIs ffmpeg installed?"))
-            })?;
-            render_with_ffmpeg(
-                ffmpeg,
-                backend,
-                config,
-                &scene_fn,
-                concurrency,
-                width,
-                height,
-                output_width,
-                output_height,
-                fps,
-                total,
-                started,
-                output_preexisted,
-            )?;
-        }
-        EncoderBackend::Auto => match spawn_ffmpeg(config) {
-            Ok(ffmpeg) => {
+            #[cfg(feature = "ffmpeg-cli")]
+            {
+                let ffmpeg = spawn_ffmpeg(config).map_err(|e| {
+                    RasterError::Init(format!("Failed to spawn FFmpeg: {e}\nIs ffmpeg installed?"))
+                })?;
                 render_with_ffmpeg(
                     ffmpeg,
                     backend,
@@ -253,17 +192,20 @@ where
                     output_preexisted,
                 )?;
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let native_audio_ok = active_audio_tracks(config).is_empty()
-                    || rust_motion_media_hwaccel::is_audiotoolbox_available();
-                let native_hevc_ok = config.codec == VideoCodec::H265
-                    && rust_motion_media_hwaccel::is_videotoolbox_available();
-                if native_audio_ok && (config.codec == VideoCodec::H264 || native_hevc_ok) {
-                    tracing::info!(
-                        codec = ?config.codec,
-                        "FFmpeg not found; falling back to built-in native MP4 encoder"
-                    );
-                    render_with_native_h264(
+            #[cfg(not(feature = "ffmpeg-cli"))]
+            return Err(RasterError::Init(
+                "the FFmpeg encoder backend is not available: this build of rust-motion was \
+                 compiled without the optional `ffmpeg-cli` feature. Use the built-in encoder \
+                 (`--encoder native`) or rebuild with `--features ffmpeg-cli`."
+                    .into(),
+            ));
+        }
+        EncoderBackend::Auto => {
+            #[cfg(feature = "ffmpeg-cli")]
+            match spawn_ffmpeg(config) {
+                Ok(ffmpeg) => {
+                    render_with_ffmpeg(
+                        ffmpeg,
                         backend,
                         config,
                         &scene_fn,
@@ -277,19 +219,23 @@ where
                         started,
                         output_preexisted,
                     )?;
-                } else {
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    tracing::info!(
+                        codec = ?config.codec,
+                        "FFmpeg not found; using the built-in native encoder"
+                    );
+                    render_native()?;
+                }
+                Err(e) => {
                     return Err(RasterError::Init(format!(
-                        "Failed to spawn FFmpeg: {e}\nFFmpeg is required for {:?} or audio mixing when built-in H.264 fallback cannot be used.",
-                        config.codec
+                        "Failed to spawn FFmpeg: {e}\nIs ffmpeg installed?"
                     )));
                 }
             }
-            Err(e) => {
-                return Err(RasterError::Init(format!(
-                    "Failed to spawn FFmpeg: {e}\nIs ffmpeg installed?"
-                )));
-            }
-        },
+            #[cfg(not(feature = "ffmpeg-cli"))]
+            render_native()?;
+        }
     }
 
     let capabilities = backend.capabilities();
@@ -321,17 +267,7 @@ where
     Ok(())
 }
 
-fn spawn_ffmpeg(config: &PipeConfig) -> std::io::Result<std::process::Child> {
-    let ffmpeg_args = build_pipe_ffmpeg_args(config);
-    Command::new("ffmpeg")
-        .args(&ffmpeg_args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-}
-
-fn render_frames_into_sink<F, B, E, S>(
+pub(super) fn render_frames_into_sink<F, B, E, S>(
     backend: &B,
     config: &PipeConfig,
     scene_fn: &F,
@@ -452,106 +388,23 @@ where
     Ok(())
 }
 
-fn render_with_ffmpeg<F, B, E>(
-    mut ffmpeg: std::process::Child,
-    backend: &B,
-    config: &PipeConfig,
-    scene_fn: &F,
-    concurrency: usize,
-    width: u32,
-    height: u32,
-    output_width: u32,
-    output_height: u32,
-    fps: f64,
-    total: u32,
-    started: Instant,
-    output_preexisted: bool,
-) -> Result<(), RasterError>
-where
-    B: RasterizerBackend + Send + Sync,
-    F: Fn(u32) -> Result<Scene, E> + Send + Sync,
-    E: std::fmt::Display + Send,
-{
-    let mut stdin = match ffmpeg.stdin.take() {
-        Some(stdin) => stdin,
-        None => {
-            let _ = ffmpeg.kill();
-            let _ = ffmpeg.wait();
-            return Err(RasterError::Init("Failed to open FFmpeg stdin".into()));
-        }
-    };
-
-    let render_result = {
-        let mut sink = FfmpegFrameSink {
-            control: &config.control,
-            started,
-            input_width: width,
-            input_height: height,
-            output_width,
-            output_height,
-            total,
-            start_frame: config.start_frame,
-            frame_step: config.frame_step,
-            stdin: &mut stdin,
-        };
-        render_frames_into_sink(
-            backend,
-            config,
-            scene_fn,
-            concurrency,
-            width,
-            height,
-            fps,
-            total,
-            started,
-            &mut sink,
-        )
-    };
-
-    if render_result.is_ok() {
-        tracing::debug!("flushing FFmpeg stdin after render");
-        let _ = stdin.flush();
-        tracing::debug!("FFmpeg stdin flush completed");
-    }
-    tracing::debug!("closing FFmpeg stdin to signal EOF");
-    drop(stdin); // EOF for FFmpeg
-
-    if let Err(error) = render_result {
-        let _ = ffmpeg.kill();
-        let _ = ffmpeg.wait();
-        remove_failed_output(&config.output, output_preexisted);
-        return Err(error);
-    }
-
-    tracing::debug!("waiting for FFmpeg process to exit");
-    let output = match wait_for_ffmpeg(ffmpeg, &config.control, started) {
-        Ok(output) => output,
-        Err(error) => {
-            remove_failed_output(&config.output, output_preexisted);
-            return Err(error);
-        }
-    };
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        remove_failed_output(&config.output, output_preexisted);
-        return Err(RasterError::ImageEncode(format!(
-            "FFmpeg exited with non-zero status {:?}: {}",
-            output.status.code(),
-            stderr.trim()
-        )));
-    }
-    Ok(())
-}
-
-fn remove_failed_output(path: &Path, preexisted: bool) {
+pub(super) fn remove_failed_output(path: &Path, preexisted: bool) {
     if !preexisted && path.exists() {
         let _ = std::fs::remove_file(path);
     }
 }
 
-/// Export browser-rendered frames through the shared video pipeline.
+/// Legacy name of [`render_web_to_video_fallible`], kept for source compatibility.
 pub fn render_web_to_ffmpeg_pipe_fallible(
+    backend: &crate::web_backend::BrowserFrameBackend,
+    config: &PipeConfig,
+    props: serde_json::Value,
+) -> Result<(), RasterError> {
+    render_web_to_video_fallible(backend, config, props)
+}
+
+/// Export browser-rendered frames through the shared video pipeline.
+pub fn render_web_to_video_fallible(
     backend: &crate::web_backend::BrowserFrameBackend,
     config: &PipeConfig,
     props: serde_json::Value,
@@ -567,7 +420,7 @@ pub fn render_web_to_ffmpeg_pipe_fallible(
     } else {
         config
     };
-    render_to_ffmpeg_pipe_fallible(backend, config, |_| {
+    render_to_video_fallible(backend, config, |_| {
         Ok::<Scene, std::convert::Infallible>(Scene::new())
     })
 }

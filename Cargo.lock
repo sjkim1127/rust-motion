@@ -3125,6 +3125,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rust-motion-aacenc"
+version = "1.1.0"
+dependencies = [
+ "rust-motion-media-core",
+ "symphonia",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "rust-motion-affinity"
 version = "1.1.0"
 dependencies = [
@@ -3290,6 +3299,15 @@ name = "rust-motion-geom"
 version = "1.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "rust-motion-h264dec"
+version = "1.1.0"
+dependencies = [
+ "rust-motion-bitstream",
+ "rust-motion-h264enc",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -3501,12 +3519,14 @@ dependencies = [
  "rasterlottie",
  "rayon",
  "resvg",
+ "rust-motion-aacenc",
  "rust-motion-affinity",
  "rust-motion-algo",
  "rust-motion-color",
  "rust-motion-dng",
  "rust-motion-doc",
  "rust-motion-geom",
+ "rust-motion-h264dec",
  "rust-motion-h264enc",
  "rust-motion-hevc",
  "rust-motion-inpaint",

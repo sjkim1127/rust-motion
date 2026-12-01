@@ -2811,6 +2811,7 @@ fn gpu_audio_visualizer_uses_texture_path() {
     assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
 }
 
+#[cfg(feature = "ffmpeg-cli")]
 #[test]
 fn gpu_native_video_stream_delivers_ordered_frames_without_readback() {
     if std::process::Command::new("ffmpeg")
@@ -2880,6 +2881,7 @@ fn gpu_native_video_stream_delivers_ordered_frames_without_readback() {
     assert_eq!(gpu.gpu_texture_uploads(), frames as u64);
 }
 
+#[cfg(feature = "ffmpeg-cli")]
 #[test]
 fn gpu_video_frame_uses_decoded_texture_path() {
     if std::process::Command::new("ffmpeg")
@@ -3003,6 +3005,7 @@ fn gpu_video_frame_uses_decoded_texture_path() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(feature = "ffmpeg-cli")]
 #[test]
 fn gpu_video_fits_match_cpu_for_all_modes() {
     if std::process::Command::new("ffmpeg")
@@ -3086,6 +3089,7 @@ fn gpu_video_fits_match_cpu_for_all_modes() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(feature = "ffmpeg-cli")]
 #[test]
 fn gpu_video_rotation_matches_cpu_display_orientation() {
     if std::process::Command::new("ffmpeg")
@@ -3162,6 +3166,7 @@ fn gpu_video_rotation_matches_cpu_display_orientation() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(feature = "ffmpeg-cli")]
 #[test]
 fn gpu_vfr_video_rotation_matches_cpu_across_timeline() {
     if std::process::Command::new("ffmpeg")

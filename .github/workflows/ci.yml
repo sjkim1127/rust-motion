@@ -76,8 +76,12 @@ jobs:
       - name: Setup Rust toolchain
         uses: ./.github/actions/setup-rust
 
-      - name: Install FFmpeg
-        uses: ./.github/actions/install-ffmpeg
+      # No FFmpeg is installed on purpose: the default build never runs it.
+      - name: Install system dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev
 
       - name: Cargo Check Workspace
         run: cargo check --locked --workspace --all-targets --all-features
@@ -111,6 +115,30 @@ jobs:
 
       - name: Test GPU scene compilation without device initialization
         run: 'cargo test --locked -p rust-motion-rasterizer --features gpu support_tests::'
+
+  # ── 2b. Optional FFmpeg backend (`ffmpeg-cli` feature) ────────────────────
+  # The default build and the jobs above never run FFmpeg. This job installs it and runs the
+  # tests that exercise the optional backend and cross-check the built-in codecs against it.
+  ffmpeg_cli:
+    name: Optional FFmpeg backend (ffmpeg-cli)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust toolchain
+        uses: ./.github/actions/setup-rust
+
+      - name: Install FFmpeg
+        uses: ./.github/actions/install-ffmpeg
+
+      - name: Test with the ffmpeg-cli feature
+        run: >
+          cargo test --locked
+          -p rust-motion-cli -p rust-motion-rasterizer -p rust-motion-media -p rust-motion-renderer
+          -p rust-motion-media-container -p rust-motion-media-hwaccel -p rust-motion-hevc
+          --features rust-motion-cli/ffmpeg-cli,rust-motion-rasterizer/ffmpeg-cli,rust-motion-media/ffmpeg-cli,rust-motion-renderer/ffmpeg-cli,rust-motion-media-container/ffmpeg-cli,rust-motion-media-hwaccel/ffmpeg-cli,rust-motion-hevc/ffmpeg-cli
 
   # ── 3. TypeScript SDK and Remotion Bridge tests ───────────────────────────
   typescript_sdk:

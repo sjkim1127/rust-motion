@@ -43,9 +43,11 @@ rust-motion-dng      = { workspace = true }
 rust-motion-inpaint  = { workspace = true }
 rust-motion-h264enc  = { workspace = true }
 rust-motion-hevc     = { workspace = true }
+rust-motion-h264dec  = { workspace = true }
 rust-motion-media-core = { workspace = true }
 rust-motion-media-container = { workspace = true }
 rust-motion-media-hwaccel = { workspace = true }
+rust-motion-aacenc   = { workspace = true }
 wgpu       = { version = "22", optional = true }
 pollster   = { version = "0.4", optional = true }
 lyon_tessellation = { workspace = true, optional = true }
@@ -59,6 +61,10 @@ default = []
 gpu = ["wgpu", "pollster", "lyon_tessellation"]
 # Enable direct Apple Silicon Metal compute RenderExecutor & zero-copy IOSurface VideoToolbox encode
 metal = ["dep:metal"]
+# Optional FFmpeg/FFprobe subprocess backend: extra codecs (VP9, AV1, ProRes, GIF, H.265 outside
+# macOS), WebM/MKV/GIF containers and decoding of codecs without a built-in decoder. Off by
+# default; the default build never starts an external media program.
+ffmpeg-cli = []
 
 [dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports"] }

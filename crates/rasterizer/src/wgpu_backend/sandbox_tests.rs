@@ -47,6 +47,7 @@ fn gpu() -> Option<WgpuBackend> {
     }
 }
 
+#[cfg(feature = "ffmpeg-cli")]
 fn ffmpeg_available() -> bool {
     let available = ["ffmpeg", "ffprobe"].iter().all(|tool| {
         std::process::Command::new(tool)
@@ -123,6 +124,7 @@ fn write_wav(path: &Path) {
     std::fs::write(path, wav).unwrap();
 }
 
+#[cfg(feature = "ffmpeg-cli")]
 fn write_video(path: &Path) {
     let status = std::process::Command::new("ffmpeg")
         .args([
@@ -296,6 +298,7 @@ fn gpu_sandbox_blocks_svg_reference_outside_root() {
     assert_blocked(render(&gpu, image_node(&scene_svg)));
 }
 
+#[cfg(feature = "ffmpeg-cli")]
 #[test]
 fn gpu_sandbox_blocks_video_outside_root() {
     if !ffmpeg_available() {
@@ -395,6 +398,7 @@ fn gpu_sandbox_blocks_image_outside_root_in_stream() {
     assert_eq!(delivered, 0);
 }
 
+#[cfg(feature = "ffmpeg-cli")]
 #[test]
 fn gpu_sandbox_allows_files_inside_root() {
     let Some(gpu) = gpu() else { return };

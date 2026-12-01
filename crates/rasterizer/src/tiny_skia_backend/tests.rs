@@ -615,6 +615,7 @@ fn missing_image_returns_an_asset_error() {
     assert!(error.to_string().contains("rust-motion-missing-image"));
 }
 
+#[cfg(feature = "ffmpeg-cli")]
 #[test]
 fn video_frame_is_decoded_and_cached() {
     if std::process::Command::new("ffmpeg")

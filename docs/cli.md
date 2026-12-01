@@ -37,7 +37,7 @@ All invocations return stable, predictable exit codes:
 | **0** | `EXIT_SUCCESS` | Command completed successfully. | Proceed to next task. |
 | **1** | `EXIT_GENERAL_ERROR` | Unhandled error during execution. | Inspect error message in log/JSON. |
 | **2** | `EXIT_INVALID_ARGUMENTS`| Flag, option, or argument parse failure. | Correct command flags according to `--help`. |
-| **3** | `EXIT_MISSING_DEPENDENCY`| External dependency missing (e.g. FFmpeg, Node). | Install FFmpeg or verify `$PATH`. |
+| **3** | `EXIT_MISSING_DEPENDENCY`| A required capability is missing (an optional tool such as Node, or a codec or container that needs a build with the `ffmpeg-cli` feature and FFmpeg). | Use a supported codec (see [media support](media-support.md)), install the tool, or rebuild with `--features ffmpeg-cli`. |
 | **4** | `EXIT_VALIDATION_ERROR` | Preflight schema, script, or asset validation error. | Fix asset paths or schema errors reported in JSON details. |
 | **5** | `EXIT_TIMEOUT_OR_CANCELLED`| Execution exceeded `--timeout-seconds` or was cancelled. | Increase timeout or adjust complexity. |
 
@@ -56,7 +56,7 @@ All structured outputs and error payloads conform to valid JSON schemas.
 ## 3. Subcommands
 
 ### 3.1 `doctor`
-Inspects host environment, external tools (`ffmpeg`, `ffprobe`, `node`), temp directory permissions, hardware acceleration, and supported codecs.
+Inspects the host environment, optional tools (`node`; `ffmpeg` and `ffprobe` only in builds with the `ffmpeg-cli` feature, otherwise they are never run), temp directory permissions, hardware acceleration, and supported codecs. The JSON report has an `ffmpeg_cli` boolean that says whether the build includes that feature.
 
 ```bash
 rust-motion doctor [--json]
@@ -133,7 +133,8 @@ rust-motion render [OPTIONS]
 - **Performance & Encoding**:
   - `--concurrency <N>`: Worker thread count (default: CPU cores)
   - `--crf <U32>`: Quality CRF (default: 18)
-  - `--preset <NAME>`: FFmpeg preset (default: "fast")
+  - `--preset <NAME>`: Encoder preset (default: "fast")
+  - `--encoder <MODE>`: `auto`, `native` (built-in encoder) or `ffmpeg` (needs the `ffmpeg-cli` feature)
   - `--hw-accel <MODE>`: `auto`, `none`, `videotoolbox`, `vaapi`, `nvenc`, `qsv`, `d3d11va`
   - `--timeout-seconds <SECS>`: Abort render after timeout
   - `--profile`: Output telemetry and pipeline stage timings table

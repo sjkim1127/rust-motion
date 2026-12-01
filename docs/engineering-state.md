@@ -267,6 +267,27 @@ This document tracks verified repository audits, architecture decisions, impleme
 
 ---
 
+## FFmpeg Dependency Removal — FFmpeg/FFprobe Moved Behind the Optional `ffmpeg-cli` Feature + Pure-Rust AAC-LC Encoder
+
+- **Scope decision**: FFmpeg is no longer required. The subprocess backends stay, but only behind an off-by-default `ffmpeg-cli` cargo feature (`rasterizer`, `media`, `renderer`, `composition`, `cli`; test-only in `media-container`, `media-hwaccel`, `hevc`). Everything the built-in code cannot do fails with an error naming the feature instead of falling back silently. The per-codec/container table is in [`media-support.md`](media-support.md).
+- **Code layout**: FFmpeg encode pipe, argument builder, audio filter graph and process handling live in `crates/rasterizer/src/render/ffmpeg_cli.rs`; the FFmpeg decoder session and `ffprobe` probe in `crates/rasterizer/src/video_cache/ffmpeg_cli.rs`; `MediaSecurityPolicy::ffmpeg_input_options` (#228) is compiled only with the feature. `EncoderBackend::{Auto,Native,Ffmpeg}` is unchanged; `Ffmpeg` errors without the feature and `Auto` is the built-in encoder.
+- **New crate `rust-motion-aacenc`**: AAC-LC encoder (long blocks, sine window, per-band M/S, one scalefactor per frame chosen against the bitrate budget, no TNS/PNS/LTP/SBR/psychoacoustic model). Its Huffman and band tables (`src/tables.rs`) are transcribed from `symphonia-codec-aac` and stay MPL-2.0; the rest of the crate is MIT OR Apache-2.0. Used for MP4 audio wherever AudioToolbox is unavailable, so audio muxing no longer needs macOS or FFmpeg.
+- **Tests**: default suite has no FFmpeg dependency (a committed HEVC fixture in `crates/rasterizer/tests/fixtures/` replaces the generated clip); FFmpeg-generated or FFmpeg-cross-checked tests are compiled only with `ffmpeg-cli` and run in the `Optional FFmpeg backend (ffmpeg-cli)` CI job. `doctor`/`inspect` never execute `ffmpeg`/`ffprobe` in default builds.
+- **Known gaps (unchanged by this cycle)**: ~~no pure-Rust H.264 decoder~~ (added afterwards, see the next section); no native VP9/AV1/ProRes/GIF/WebM/MKV; no native H.265 encoder off macOS; the AAC output carries the 1024-sample priming delay without an edit list.
+- **Benchmarks**: the Remotion comparison builds the native example with `ffmpeg-cli` so it still encodes through FFmpeg like before; numbers there do not describe the built-in encoder.
+
+---
+
+## Pure-Rust H.264 Decoder (`rust-motion-h264dec`)
+
+- **New crate `crates/h264dec`**: clean-room H.264/AVC decoder written from ITU-T H.264 (no FFmpeg, libavcodec or other decoder source consulted; the `ffmpeg` executable is only a test oracle). It reuses the normative tables, intra predictors and inverse transforms that `rust-motion-h264enc` already carries (`tables`, `intra`, `transform` are now `pub`, `#[doc(hidden)]`) and `rust-motion-bitstream`.
+- **Scope**: progressive 4:2:0 8-bit Baseline/Main/High; CAVLC and CABAC (`cabac_init_idc` 0); I/P/B; 4x4/8x8 transform, scaling matrices; all partition sizes; multi-reference with list modification and MMCO; explicit and implicit weighted prediction; spatial/temporal direct; I_PCM; multi-slice; deblocking. Unsupported (explicit `Error::Unsupported`): PAFF/MBAFF, FMO/ASO, data partitioning, SP/SI, non-4:2:0, >8-bit, lossless, `cabac_init_idc` 1/2.
+- **Rasterizer**: `DecoderSession::spawn` tries VideoToolbox, then the built-in decoder, then FFmpeg (`ffmpeg-cli`) for H.264; `NativeHevcDecoder` now drives either built-in codec (keyframe seek, rotation and sampling-rate mapping are shared). H.264 input no longer needs `ffmpeg-cli` on any platform.
+- **Tests**: 11 committed x264 fixtures (CAVLC/CABAC, B-frames with spatial/temporal/implicit modes, 8x8 transform, JVT scaling matrices, multi-slice + constrained intra, weighted P, cropping, 18x18) compared by CRC-32 with the FFmpeg-decoded YUV through Annex-B and `avcC` paths; a committed H.264 MP4 decoded through the rasterizer with seeking; truncation / corruption / random-input tests; a hand-built I_PCM stream checked against FFmpeg; and an `ffmpeg-cli` differential test over 16 x264 configurations.
+- **Known gaps**: see `crates/h264dec/README.md` (explicit weighted bi-prediction and CABAC I_PCM are implemented but unchecked against an encoder that emits them; single-threaded).
+
+---
+
 ## Remaining Roadmap & Next Priorities
 
 - **Next Immediate Priority — Cycle 11**:
