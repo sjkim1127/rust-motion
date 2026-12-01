@@ -160,6 +160,41 @@ impl TimeRemapCurve {
 
 // ─── Optical Flow & Frame Interpolation Engine ───────────────────────────────
 
+/// Returned when two frames that must be combined pixel by pixel differ in size.
+///
+/// Frame interpolation never resamples implicitly: the caller decides whether to
+/// scale one frame, or to fall back to showing the nearest source frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameSizeMismatch {
+    /// `(width, height)` of the previous frame.
+    pub prev: (u32, u32),
+    /// `(width, height)` of the next frame.
+    pub next: (u32, u32),
+}
+
+impl std::fmt::Display for FrameSizeMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "frame size mismatch: previous frame is {}x{}, next frame is {}x{}",
+            self.prev.0, self.prev.1, self.next.0, self.next.1
+        )
+    }
+}
+
+impl std::error::Error for FrameSizeMismatch {}
+
+fn require_same_size(prev: &Pixmap, next: &Pixmap) -> Result<(), FrameSizeMismatch> {
+    if prev.width() == next.width() && prev.height() == next.height() {
+        Ok(())
+    } else {
+        Err(FrameSizeMismatch {
+            prev: (prev.width(), prev.height()),
+            next: (next.width(), next.height()),
+        })
+    }
+}
+
 /// Dense 2D Block-Matching Optical Flow estimator and image warper.
 pub struct OpticalFlowEngine;
 
@@ -167,12 +202,16 @@ impl OpticalFlowEngine {
     /// Estimates bidirectional 2D motion vector fields between `prev` and `next` frames.
     ///
     /// Returns a grid of $(\Delta x, \Delta y)$ displacement vectors for each block.
+    ///
+    /// Both frames must have the same dimensions; otherwise [`FrameSizeMismatch`]
+    /// is returned before any pixel is read.
     pub fn estimate_flow(
         prev: &Pixmap,
         next: &Pixmap,
         block_size: usize,
         search_radius: usize,
-    ) -> (Vec<(f32, f32)>, usize, usize) {
+    ) -> Result<(Vec<(f32, f32)>, usize, usize), FrameSizeMismatch> {
+        require_same_size(prev, next)?;
         let width = prev.width() as usize;
         let height = prev.height() as usize;
         let b = block_size.max(4);
@@ -251,7 +290,7 @@ impl OpticalFlowEngine {
                 }
             });
 
-        (flow, grid_w, grid_h)
+        Ok((flow, grid_w, grid_h))
     }
 
     /// Warps a pixmap along a flow vector field scaled by `scale_factor`.
@@ -318,8 +357,14 @@ impl OpticalFlowEngine {
     }
 
     /// Synthesizes an intermediate optical-flow frame between `prev` and `next` at sub-frame fraction `alpha`.
-    pub fn blend_pixel_motion(prev: &Pixmap, next: &Pixmap, alpha: f32) -> Pixmap {
-        let (flow, gw, gh) = Self::estimate_flow(prev, next, 8, 12);
+    ///
+    /// Returns [`FrameSizeMismatch`] when the frames differ in size.
+    pub fn blend_pixel_motion(
+        prev: &Pixmap,
+        next: &Pixmap,
+        alpha: f32,
+    ) -> Result<Pixmap, FrameSizeMismatch> {
+        let (flow, gw, gh) = Self::estimate_flow(prev, next, 8, 12)?;
 
         // Forward warp prev by alpha
         let warped_prev = Self::warp_image(prev, &flow, gw, gh, 8, alpha);
@@ -346,25 +391,28 @@ impl OpticalFlowEngine {
                 }
             });
 
-        out
+        Ok(out)
     }
 
     /// Interpolates between `prev` and `next` frames based on the requested [`FrameInterpolationMode`].
+    ///
+    /// `FrameRepeat` returns one of the inputs unchanged and accepts any sizes.
+    /// `FrameBlend` and `PixelMotion` combine the frames pixel by pixel and return
+    /// [`FrameSizeMismatch`] when their dimensions differ (no implicit resampling).
     pub fn interpolate_frames(
         prev: &Pixmap,
         next: &Pixmap,
         alpha: f32,
         mode: FrameInterpolationMode,
-    ) -> Pixmap {
+    ) -> Result<Pixmap, FrameSizeMismatch> {
         match mode {
-            FrameInterpolationMode::FrameRepeat => {
-                if alpha < 0.5 {
-                    prev.clone()
-                } else {
-                    next.clone()
-                }
-            }
+            FrameInterpolationMode::FrameRepeat => Ok(if alpha < 0.5 {
+                prev.clone()
+            } else {
+                next.clone()
+            }),
             FrameInterpolationMode::FrameBlend => {
+                require_same_size(prev, next)?;
                 let width = prev.width();
                 let height = prev.height();
                 let mut out = Pixmap::new(width, height).unwrap();
@@ -384,7 +432,7 @@ impl OpticalFlowEngine {
                             pixel[c] = v.round().clamp(0.0, 255.0) as u8;
                         }
                     });
-                out
+                Ok(out)
             }
             FrameInterpolationMode::PixelMotion => Self::blend_pixel_motion(prev, next, alpha),
         }
@@ -455,7 +503,8 @@ mod tests {
             &next,
             0.5,
             FrameInterpolationMode::PixelMotion,
-        );
+        )
+        .unwrap();
 
         // At alpha = 0.5, the square should be centered around x = 20..28
         let center_px = interpolated.pixel(20, 32).unwrap();
@@ -478,7 +527,8 @@ mod tests {
             &next,
             0.2,
             FrameInterpolationMode::FrameRepeat,
-        );
+        )
+        .unwrap();
         assert_eq!(repeat_02.data()[0], 200);
 
         // Frame blend at alpha 0.5 should be equal mix (100, 100, 0)
@@ -487,8 +537,78 @@ mod tests {
             &next,
             0.5,
             FrameInterpolationMode::FrameBlend,
-        );
+        )
+        .unwrap();
         assert_eq!(blend_05.data()[0], 100);
         assert_eq!(blend_05.data()[1], 100);
+    }
+
+    #[test]
+    fn mismatched_frame_sizes_are_rejected_without_panicking() {
+        // smaller, larger, and equal-area frames with a different aspect ratio
+        let shapes = [(8, 8), (32, 32), (32, 8), (8, 32)];
+        let prev = Pixmap::new(16, 16).unwrap();
+        for (w, h) in shapes {
+            let next = Pixmap::new(w, h).unwrap();
+            let expected = FrameSizeMismatch {
+                prev: (16, 16),
+                next: (w, h),
+            };
+            for mode in [
+                FrameInterpolationMode::FrameBlend,
+                FrameInterpolationMode::PixelMotion,
+            ] {
+                assert_eq!(
+                    OpticalFlowEngine::interpolate_frames(&prev, &next, 0.5, mode).unwrap_err(),
+                    expected
+                );
+                // and in the other direction
+                assert!(OpticalFlowEngine::interpolate_frames(&next, &prev, 0.5, mode).is_err());
+            }
+            assert_eq!(
+                OpticalFlowEngine::estimate_flow(&prev, &next, 8, 4).unwrap_err(),
+                expected
+            );
+            assert_eq!(
+                OpticalFlowEngine::blend_pixel_motion(&prev, &next, 0.5).unwrap_err(),
+                expected
+            );
+        }
+        // equal area, different aspect ratio
+        let wide = Pixmap::new(32, 8).unwrap();
+        let tall = Pixmap::new(8, 32).unwrap();
+        assert!(OpticalFlowEngine::interpolate_frames(
+            &wide,
+            &tall,
+            0.5,
+            FrameInterpolationMode::FrameBlend
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn frame_repeat_accepts_any_sizes() {
+        let prev = Pixmap::new(16, 16).unwrap();
+        let next = Pixmap::new(8, 4).unwrap();
+        let out = OpticalFlowEngine::interpolate_frames(
+            &prev,
+            &next,
+            0.9,
+            FrameInterpolationMode::FrameRepeat,
+        )
+        .unwrap();
+        assert_eq!((out.width(), out.height()), (8, 4));
+    }
+
+    #[test]
+    fn mismatch_error_names_both_sizes() {
+        let err = FrameSizeMismatch {
+            prev: (16, 16),
+            next: (8, 4),
+        };
+        assert_eq!(
+            err.to_string(),
+            "frame size mismatch: previous frame is 16x16, next frame is 8x4"
+        );
     }
 }

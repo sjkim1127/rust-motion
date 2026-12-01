@@ -26,27 +26,32 @@ pub enum InterpolationType {
 pub struct KeyframeEase {
     /// Speed in units per second (e.g. pixels/sec, degrees/sec).
     pub speed: f64,
-    /// Influence percentage in (0.0, 100.0] (default 33.333333%).
+    /// Influence as a percentage in [`MIN_INFLUENCE_PERCENT`, 100.0]
+    /// (default 33.333333%). Always a percentage: `1.0` means 1%, never 100%.
     pub influence: f64,
 }
+
+/// Smallest influence, in percent, that is kept so that the temporal Bézier
+/// control points never collapse onto their keyframes.
+pub const MIN_INFLUENCE_PERCENT: f64 = 0.01;
 
 impl KeyframeEase {
     /// Creates a new keyframe ease with the specified speed and influence.
     pub fn new(speed: f64, influence: f64) -> Self {
         Self {
             speed,
-            influence: influence.clamp(0.0001, 100.0),
+            influence: influence.clamp(MIN_INFLUENCE_PERCENT, 100.0),
         }
     }
 
-    /// Normalized influence in (0.0, 1.0].
+    /// Influence as a fraction in `[MIN_INFLUENCE_PERCENT / 100, 1.0]`.
+    ///
+    /// `influence` is documented as a percentage, so the conversion is the same
+    /// for every value: 0.5% -> 0.005, 1% -> 0.01, 100% -> 1.0. Fields set
+    /// directly (bypassing [`KeyframeEase::new`]) are clamped to the same range.
     #[inline]
     pub fn normalized_influence(&self) -> f64 {
-        if self.influence > 1.0 {
-            (self.influence / 100.0).clamp(0.0001, 1.0)
-        } else {
-            self.influence.clamp(0.0001, 1.0)
-        }
+        (self.influence / 100.0).clamp(MIN_INFLUENCE_PERCENT / 100.0, 1.0)
     }
 
     /// Standard After Effects Easy Ease preset: speed = 0, influence = 33.333%.
@@ -752,5 +757,60 @@ mod tests {
         let mid = track.evaluate(15.0);
         assert!((mid[0] - 300.0).abs() < 1.0);
         assert!((mid[1] - 500.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn influence_is_always_a_percentage() {
+        let cases = [
+            (0.1, 0.001),
+            (0.5, 0.005),
+            (1.0, 0.01),
+            (1.0001, 0.010001),
+            (33.333333333333336, 0.33333333333333337),
+            (100.0, 1.0),
+        ];
+        for (percent, fraction) in cases {
+            let ease = KeyframeEase::new(0.0, percent);
+            assert!(
+                (ease.normalized_influence() - fraction).abs() < 1e-12,
+                "{percent}% -> {}",
+                ease.normalized_influence()
+            );
+        }
+    }
+
+    #[test]
+    fn influence_below_the_minimum_is_clamped_not_reinterpreted() {
+        let tiny = KeyframeEase {
+            speed: 0.0,
+            influence: 0.0,
+        };
+        assert!((tiny.normalized_influence() - MIN_INFLUENCE_PERCENT / 100.0).abs() < 1e-15);
+        let huge = KeyframeEase {
+            speed: 0.0,
+            influence: 250.0,
+        };
+        assert_eq!(huge.normalized_influence(), 1.0);
+    }
+
+    #[test]
+    fn low_influence_changes_value_and_velocity_continuously() {
+        // 1% and 1.0001% influence must produce almost the same curve; before the
+        // fix 1% was read as 100%.
+        let value = |p: f64| {
+            let e = KeyframeEase::new(0.0, p);
+            solve_ae_bezier_1d(0.0, 10.0, Some(e), Some(e), 0.25, 1.0)
+        };
+        let velocity = |p: f64| {
+            let e = KeyframeEase::new(0.0, p);
+            solve_ae_bezier_derivative_1d(0.0, 10.0, Some(e), Some(e), 0.25, 1.0)
+        };
+        assert!((value(1.0) - value(1.0001)).abs() < 1e-3);
+        assert!((velocity(1.0) - velocity(1.0001)).abs() < 1e-1);
+        // The value stays inside the keyframe range for every influence.
+        for p in [0.1, 0.5, 1.0, 1.0001, 50.0, 100.0] {
+            let v = value(p);
+            assert!((0.0..=10.0).contains(&v), "{p}% -> {v}");
+        }
     }
 }

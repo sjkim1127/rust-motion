@@ -25,6 +25,8 @@ pub enum BitError {
     Eof,
     /// An Exp-Golomb code longer than 32 leading zeros.
     InvalidExpGolomb,
+    /// A read asked for more bits than the result type holds (33+ for `u32`, 65+ for `u64`).
+    InvalidWidth,
 }
 
 impl fmt::Display for BitError {
@@ -32,6 +34,7 @@ impl fmt::Display for BitError {
         match self {
             BitError::Eof => f.write_str("unexpected end of bitstream"),
             BitError::InvalidExpGolomb => f.write_str("invalid Exp-Golomb code"),
+            BitError::InvalidWidth => f.write_str("bit width exceeds the result type"),
         }
     }
 }
@@ -76,6 +79,9 @@ impl<'a> BitReader<'a> {
     }
 
     /// Peek up to 32 bits without consuming (zero-padded past the end).
+    ///
+    /// `n` must be at most 32; wider peeks are a caller bug (checked in debug builds).
+    /// The fallible readers below reject such widths with [`BitError::InvalidWidth`].
     #[inline]
     pub fn peek(&self, n: u32) -> u32 {
         debug_assert!(n <= 32);
@@ -94,6 +100,9 @@ impl<'a> BitReader<'a> {
 
     #[inline]
     pub fn read_bits(&mut self, n: u32) -> Result<u32> {
+        if n > 32 {
+            return Err(BitError::InvalidWidth);
+        }
         if n as usize > self.bits_left() {
             return Err(BitError::Eof);
         }
@@ -103,8 +112,15 @@ impl<'a> BitReader<'a> {
     }
 
     pub fn read_bits_u64(&mut self, n: u32) -> Result<u64> {
+        if n > 64 {
+            return Err(BitError::InvalidWidth);
+        }
         if n <= 32 {
             return self.read_bits(n).map(u64::from);
+        }
+        // Check the whole width first so a short buffer does not consume the high half.
+        if n as usize > self.bits_left() {
+            return Err(BitError::Eof);
         }
         let hi = self.read_bits(n - 32)? as u64;
         let lo = self.read_bits(32)? as u64;
@@ -373,6 +389,59 @@ pub fn crc32(data: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_bits_rejects_widths_beyond_u32_without_consuming() {
+        let data = [0xff; 16];
+        for start in [0usize, 3, 7] {
+            let mut reader = BitReader::new(&data);
+            reader.seek_bits(start);
+            assert_eq!(reader.read_bits(33), Err(BitError::InvalidWidth));
+            assert_eq!(reader.read_bits(u32::MAX), Err(BitError::InvalidWidth));
+            assert_eq!(reader.position(), start);
+            assert_eq!(reader.read_bits(32), Ok(u32::MAX));
+            assert_eq!(reader.position(), start + 32);
+        }
+    }
+
+    #[test]
+    fn read_bits_u64_rejects_widths_beyond_u64_without_consuming() {
+        let data = [0xff; 16];
+        for start in [0usize, 5] {
+            let mut reader = BitReader::new(&data);
+            reader.seek_bits(start);
+            assert_eq!(reader.read_bits_u64(65), Err(BitError::InvalidWidth));
+            assert_eq!(reader.position(), start);
+            assert_eq!(reader.read_bits_u64(64), Ok(u64::MAX));
+            assert_eq!(reader.position(), start + 64);
+        }
+    }
+
+    #[test]
+    fn width_boundaries_read_exact_values() {
+        let data = [0xA5; 16];
+        for n in [0u32, 1, 31, 32] {
+            let mut reader = BitReader::new(&data);
+            reader.seek_bits(3);
+            assert!(reader.read_bits(n).is_ok(), "{n}");
+            assert_eq!(reader.position(), 3 + n as usize);
+        }
+        for n in [0u32, 33, 63, 64] {
+            let mut reader = BitReader::new(&data);
+            reader.seek_bits(3);
+            assert!(reader.read_bits_u64(n).is_ok(), "{n}");
+            assert_eq!(reader.position(), 3 + n as usize);
+        }
+    }
+
+    #[test]
+    fn short_buffer_wide_read_consumes_nothing() {
+        let data = [0xff; 5]; // 40 bits
+        let mut reader = BitReader::new(&data);
+        assert_eq!(reader.read_bits_u64(48), Err(BitError::Eof));
+        assert_eq!(reader.position(), 0);
+        assert_eq!(reader.read_bits_u64(40), Ok((1u64 << 40) - 1));
+    }
     use proptest::prelude::*;
 
     #[test]
