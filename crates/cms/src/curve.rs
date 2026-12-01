@@ -109,10 +109,14 @@ impl Curve {
         }
     }
 
-    /// Samples `n` evenly spaced points over `[0, 1]`.
+    /// Samples `n` evenly spaced points over `[0, 1]`, including both endpoints.
+    ///
+    /// `n == 0` gives an empty vector and `n == 1` a single sample at `x = 0`.
     pub fn sample(&self, n: usize) -> Vec<f32> {
+        // For n <= 1 the divisor would be 0; a singleton sits at x = 0.
+        let last = n.saturating_sub(1).max(1) as f64;
         (0..n)
-            .map(|i| self.eval64(i as f64 / (n - 1) as f64) as f32)
+            .map(|i| self.eval64(i as f64 / last) as f32)
             .collect()
     }
 
@@ -339,6 +343,43 @@ fn edge_index(t: &[f32], start: bool) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_curves() -> Vec<Curve> {
+        vec![
+            Curve::Identity,
+            Curve::Gamma(2.2),
+            srgb_trc(),
+            Curve::Table(vec![0.0, 0.25, 1.0]),
+        ]
+    }
+
+    #[test]
+    fn sampling_handles_zero_one_and_two_points() {
+        for c in sample_curves() {
+            assert!(c.sample(0).is_empty());
+            let one = c.sample(1);
+            assert_eq!(one.len(), 1);
+            assert!(one[0].is_finite(), "{c:?}");
+            assert_eq!(one[0], c.eval64(0.0) as f32);
+            let two = c.sample(2);
+            assert_eq!(two, vec![c.eval64(0.0) as f32, c.eval64(1.0) as f32]);
+        }
+        assert_eq!(Curve::Identity.sample(1), vec![0.0]);
+    }
+
+    #[test]
+    fn sampling_covers_both_endpoints_for_ordinary_counts() {
+        for c in sample_curves() {
+            for n in [3usize, 5, 256] {
+                let s = c.sample(n);
+                assert_eq!(s.len(), n);
+                assert!(s.iter().all(|v| v.is_finite()), "{c:?} n={n}");
+                assert_eq!(s[0], c.eval64(0.0) as f32);
+                assert_eq!(s[n - 1], c.eval64(1.0) as f32);
+            }
+        }
+        assert_eq!(Curve::Identity.sample(3), vec![0.0, 0.5, 1.0]);
+    }
 
     #[test]
     fn srgb_matches_formula() {

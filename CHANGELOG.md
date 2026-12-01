@@ -8,6 +8,17 @@
 - **MCP, breaking**: `clip_insert` rejects an `asset_id` that has not been registered with `asset_import`.
 - **MCP**: preview results list `preview_kind` (`media`, `mixed` or `schematic`), the media, placeholder and omitted clips, and the preview's limitations. The preview is still not a final render.
 
+### Fixed
+
+- **Animation**: `KeyframeEase::influence` is always a percentage. 1% (and 0.5%) used to be read as 100% (50%); the minimum influence is now `MIN_INFLUENCE_PERCENT` (0.01%) (#235). `interpolate` no longer collapses strictly increasing ranges narrower than `f64::EPSILON` (#237).
+- **Captions**: the SRT parser keeps numeric-only text and text that contains `-->` (#236).
+- **Audio DSP**: `find_offset` keeps `lag` and `lag_fine` inside `SyncOptions::max_lag`, including for extreme bounds (#238).
+- **Composition**: `TimeRange::overlaps` is false for empty (zero or negative duration) ranges, matching `intersect` (#239).
+- **Rasterizer, breaking**: `OpticalFlowEngine::estimate_flow`, `blend_pixel_motion` and `interpolate_frames` return `Result<_, FrameSizeMismatch>` instead of indexing out of bounds when the two frames differ in size. `FrameRepeat` still accepts any sizes. Video frame interpolation falls back to the nearer source frame (#240).
+- **Bitstream**: `BitReader::read_bits` and `read_bits_u64` return the new `BitError::InvalidWidth` for widths above 32 / 64 without consuming input, in `rust-motion-bitstream`, `rust-motion-apv` and `rust-motion-h264enc` (#241).
+- **Raster, breaking**: `Rgba8Image::new` is replaced by the checked `Rgba8Image::try_new`, which returns `AllocationError` instead of wrapping the byte count (#242).
+- **CMS**: `Curve::sample(1)` returns one sample at `x = 0` instead of NaN (#243).
+
 ## 1.1.0 - 2026-11-23
 
 ### Added
