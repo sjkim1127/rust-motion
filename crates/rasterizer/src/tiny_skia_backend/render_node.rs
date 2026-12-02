@@ -236,23 +236,34 @@ pub(crate) fn render_node(
                             tiny_skia::IntSize::from_wh(img1.width(), img1.height()).unwrap(),
                         );
 
-                        if let (Some(px0), Some(px1)) = (p0, p1) {
-                            let interpolated =
-                                crate::time_remap::OpticalFlowEngine::interpolate_frames(
+                        // Frames of one video share a size; if they ever do not, show the
+                        // nearer source frame instead of mixing unrelated pixel coordinates.
+                        let nearest = if alpha < 0.5 {
+                            img0.clone()
+                        } else {
+                            img1.clone()
+                        };
+                        match (p0, p1) {
+                            (Some(px0), Some(px1)) => {
+                                match crate::time_remap::OpticalFlowEngine::interpolate_frames(
                                     &px0,
                                     &px1,
                                     alpha,
                                     *interpolation,
-                                );
-                            let rgba = image::RgbaImage::from_raw(
-                                interpolated.width(),
-                                interpolated.height(),
-                                interpolated.take(),
-                            )
-                            .unwrap();
-                            std::sync::Arc::new(rgba)
-                        } else {
-                            img0
+                                ) {
+                                    Ok(interpolated) => {
+                                        let rgba = image::RgbaImage::from_raw(
+                                            interpolated.width(),
+                                            interpolated.height(),
+                                            interpolated.take(),
+                                        )
+                                        .unwrap();
+                                        std::sync::Arc::new(rgba)
+                                    }
+                                    Err(_) => nearest,
+                                }
+                            }
+                            _ => img0,
                         }
                     }
                 }

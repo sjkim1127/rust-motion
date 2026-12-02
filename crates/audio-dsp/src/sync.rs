@@ -221,7 +221,12 @@ pub fn find_offset(
     let r = gcc(&ca, &cb, n, opts.phat_beta, band);
     // valid lags: b[0..lb) against a[L..L+lb) must overlap by a minimum amount
     let min_overlap = ((rate_c as i64) / 2).min(la.min(lb) / 4).max(8);
-    let max_lag_c = opts.max_lag.map(|m| m.abs() / d as i64 + 1);
+    // `max_lag` is a hard bound on the final answer; the coarse search is allowed one extra
+    // coarse sample of slack because refinement narrows the result back inside the bound.
+    let max_abs_lag = opts
+        .max_lag
+        .map(|m| i64::try_from(m.unsigned_abs()).unwrap_or(i64::MAX));
+    let max_lag_c = max_abs_lag.map(|m| (m / d as i64).saturating_add(1));
     let lo = -(lb - min_overlap);
     let hi = la - min_overlap;
     if hi < lo {
@@ -266,10 +271,22 @@ pub fn find_offset(
     let (fa, fb) = (a.len() as i64, b.len() as i64);
     let ov0 = (-coarse).max(0);
     let ov1 = fb.min(fa - coarse);
-    if ov1 - ov0 < 16 {
+    // Refinement may only pick lags inside the caller's window: delta = lag - coarse.
+    let (delta_min, delta_max) = match max_abs_lag {
+        Some(m) => (
+            (-m).saturating_sub(coarse).max(-margin),
+            m.saturating_sub(coarse).min(margin),
+        ),
+        None => (-margin, margin),
+    };
+    if ov1 - ov0 < 16 || delta_min > delta_max {
+        let lag = match max_abs_lag {
+            Some(m) => coarse.clamp(-m, m),
+            None => coarse,
+        };
         return Some(SyncResult {
-            lag: coarse,
-            lag_fine: coarse as f64,
+            lag,
+            lag_fine: lag as f64,
             confidence,
             distinct,
             inverted,
@@ -319,7 +336,7 @@ pub fn find_offset(
     let sign = if inverted { -1.0 } else { 1.0 };
     let mut bl = 0i64;
     let mut bv = f32::MIN;
-    for l in 0..=2 * margin {
+    for l in margin + delta_min..=margin + delta_max {
         let v = corr_at(&r2, l) * sign;
         if v > bv {
             bv = v;
@@ -335,9 +352,13 @@ pub fn find_offset(
     };
     let delta = bl - margin;
     let lag = coarse + delta;
+    let mut lag_fine = lag as f64 + frac as f64;
+    if let Some(m) = max_abs_lag {
+        lag_fine = lag_fine.clamp(-(m as f64), m as f64);
+    }
     Some(SyncResult {
         lag,
-        lag_fine: lag as f64 + frac as f64,
+        lag_fine,
         confidence,
         distinct,
         inverted,
@@ -612,5 +633,87 @@ mod tests {
         )
         .unwrap();
         assert!(!r.reliable() || r.lag != 48_000);
+    }
+
+    fn within(r: &SyncResult, max: i64) {
+        assert!(r.lag.abs() <= max, "lag {} outside ±{max}: {r:?}", r.lag);
+        assert!(
+            r.lag_fine.abs() <= max as f64,
+            "lag_fine {} outside ±{max}: {r:?}",
+            r.lag_fine
+        );
+    }
+
+    #[test]
+    fn zero_max_lag_returns_zero() {
+        let sr = 8_000;
+        let a = speechy(sr as f64, 4.0, 21);
+        let b: Vec<f32> = a[1..].to_vec();
+        let opts = SyncOptions {
+            max_lag: Some(0),
+            ..Default::default()
+        };
+        let r = find_offset(&a, &b, sr, &opts).unwrap();
+        assert_eq!(r.lag, 0, "{r:?}");
+        assert_eq!(r.lag_fine, 0.0, "{r:?}");
+    }
+
+    #[test]
+    fn small_max_lag_bounds_both_signs_and_the_fractional_estimate() {
+        for sr in [8_000u32, 48_000] {
+            let a = speechy(sr as f64, 4.0, 22);
+            for shift in [1usize, 3, 20] {
+                for max in [0i64, 2] {
+                    let opts = SyncOptions {
+                        max_lag: Some(max),
+                        ..Default::default()
+                    };
+                    // b is a advanced by `shift` samples: a true lag of +shift.
+                    let b: Vec<f32> = a[shift..].to_vec();
+                    if let Some(r) = find_offset(&a, &b, sr, &opts) {
+                        within(&r, max);
+                    }
+                    // and the mirrored case: a true lag of -shift.
+                    if let Some(r) = find_offset(&b, &a, sr, &opts) {
+                        within(&r, max);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_that_contains_the_true_lag_still_finds_it() {
+        let sr = 8_000;
+        let a = speechy(sr as f64, 4.0, 23);
+        let b: Vec<f32> = a[5..].to_vec();
+        let opts = SyncOptions {
+            max_lag: Some(6),
+            ..Default::default()
+        };
+        let r = find_offset(&a, &b, sr, &opts).unwrap();
+        assert_eq!(r.lag, 5, "{r:?}");
+        within(&r, 6);
+        let negative = find_offset(&b, &a, sr, &opts).unwrap();
+        assert_eq!(negative.lag, -5, "{negative:?}");
+    }
+
+    #[test]
+    fn extreme_max_lag_values_do_not_overflow() {
+        let sr = 8_000;
+        let a = speechy(sr as f64, 4.0, 24);
+        let b: Vec<f32> = a[3..].to_vec();
+        for max in [i64::MAX, i64::MIN, -4] {
+            let opts = SyncOptions {
+                max_lag: Some(max),
+                ..Default::default()
+            };
+            let r = find_offset(&a, &b, sr, &opts);
+            if max == -4 {
+                within(&r.unwrap(), 4);
+            } else if let Some(r) = r {
+                assert_eq!(r.lag, 3, "{r:?}");
+            }
+        }
     }
 }

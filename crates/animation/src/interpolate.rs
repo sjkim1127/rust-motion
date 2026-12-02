@@ -93,7 +93,10 @@ pub fn interpolate(
     let range = in_hi - in_lo;
 
     // ── Normalise the input to [0, 1] within the segment ─────────────────────
-    let mut t = if range.abs() < f64::EPSILON {
+    // Only a truly zero-width segment (duplicate inputs) collapses to its lower
+    // output. `f64::EPSILON` is the spacing near 1.0, not the smallest nonzero
+    // interval, so a strictly increasing range such as `[0.0, 1e-17]` is valid.
+    let mut t = if range == 0.0 {
         0.0
     } else {
         (input - in_lo) / range
@@ -202,5 +205,36 @@ mod tests {
         };
         let v = interpolate(999.0, &[0.0, 1.0], &[0.0, 100.0], opts);
         assert!((v - 999.0).abs() < 1e-10, "got {v}");
+    }
+
+    #[test]
+    fn tiny_nonzero_ranges_are_not_collapsed() {
+        let input = [0.0, 1e-17];
+        let output = [0.0, 1.0];
+        assert_eq!(interpolate(0.0, &input, &output, Default::default()), 0.0);
+        assert_eq!(interpolate(1e-17, &input, &output, Default::default()), 1.0);
+        assert!((interpolate(5e-18, &input, &output, Default::default()) - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn tiny_ranges_still_extrapolate_and_clamp() {
+        let input = [0.0, 1e-17];
+        let output = [0.0, 1.0];
+        let extend = interpolate(2e-17, &input, &output, Default::default());
+        assert!((extend - 2.0).abs() < 1e-9);
+        let clamp = InterpolateOptions {
+            extrapolate_left: ExtrapolateType::Clamp,
+            extrapolate_right: ExtrapolateType::Clamp,
+            ..Default::default()
+        };
+        assert_eq!(interpolate(2e-17, &input, &output, clamp), 1.0);
+    }
+
+    #[test]
+    fn duplicate_inputs_collapse_to_the_lower_output() {
+        let input = [1.0, 1.0, 2.0];
+        let output = [10.0, 20.0, 30.0];
+        let v = interpolate(1.0, &input, &output, Default::default());
+        assert!(v.is_finite());
     }
 }

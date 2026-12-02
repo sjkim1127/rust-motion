@@ -201,8 +201,12 @@ impl TimeRange {
         t >= self.start && t < self.end()
     }
 
+    /// True when the two half-open ranges share at least one tick.
+    ///
+    /// Empty ranges (zero or negative duration) contain no ticks and therefore
+    /// never overlap anything. This is exactly `self.intersect(o).is_some()`.
     pub fn overlaps(&self, o: &TimeRange) -> bool {
-        self.start < o.end() && o.start < self.end()
+        !self.is_empty() && !o.is_empty() && self.start < o.end() && o.start < self.end()
     }
 
     pub fn intersect(&self, o: &TimeRange) -> Option<TimeRange> {
@@ -774,5 +778,48 @@ mod tests {
         assert!(tr1.contains(Tick(0)));
         assert!(tr1.contains(Tick(99)));
         assert!(!tr1.contains(Tick(100)));
+    }
+
+    #[test]
+    fn overlaps_ignores_empty_ranges() {
+        let outer = TimeRange::new(Tick(0), Tick(10));
+        let zero = TimeRange::new(Tick(5), Tick(0));
+        let negative = TimeRange::new(Tick(5), Tick(-3));
+        for empty in [zero, negative] {
+            assert!(empty.is_empty());
+            assert_eq!(outer.intersect(&empty), None);
+            assert!(!outer.overlaps(&empty));
+            assert!(!empty.overlaps(&outer));
+            assert!(!empty.overlaps(&empty));
+        }
+    }
+
+    #[test]
+    fn overlaps_handles_adjacent_nested_and_partial_ranges() {
+        let a = TimeRange::new(Tick(0), Tick(10));
+        let adjacent = TimeRange::new(Tick(10), Tick(5));
+        let nested = TimeRange::new(Tick(2), Tick(3));
+        let partial = TimeRange::new(Tick(9), Tick(5));
+        assert!(!a.overlaps(&adjacent) && !adjacent.overlaps(&a));
+        assert!(a.overlaps(&nested) && nested.overlaps(&a));
+        assert!(a.overlaps(&partial) && partial.overlaps(&a));
+        assert!(a.overlaps(&a));
+    }
+
+    #[test]
+    fn overlaps_matches_nonempty_intersection_exhaustively() {
+        let values = [-4i64, -1, 0, 1, 3, 5, 8];
+        for &s1 in &values {
+            for &d1 in &values {
+                for &s2 in &values {
+                    for &d2 in &values {
+                        let a = TimeRange::new(Tick(s1), Tick(d1));
+                        let b = TimeRange::new(Tick(s2), Tick(d2));
+                        assert_eq!(a.overlaps(&b), a.intersect(&b).is_some(), "{a:?} vs {b:?}");
+                        assert_eq!(a.overlaps(&b), b.overlaps(&a), "{a:?} vs {b:?}");
+                    }
+                }
+            }
+        }
     }
 }

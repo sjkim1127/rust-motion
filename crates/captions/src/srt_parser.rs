@@ -31,13 +31,14 @@ pub fn parse_srt(srt_content: &str) -> Result<Vec<CaptionToken>, CaptionParseErr
         }
 
         // Line 0 is sequence index (optional/ignored), Line 1 is timestamp range
-        let time_line = if lines[0].contains("-->") {
-            lines[0]
-        } else if lines.len() >= 2 && lines[1].contains("-->") {
-            lines[1]
+        let time_idx = if lines[0].contains("-->") {
+            0
+        } else if lines[1].contains("-->") {
+            1
         } else {
             continue;
         };
+        let time_line = lines[time_idx];
 
         let time_parts = time_line.split("-->").map(|s| s.trim()).collect::<Vec<_>>();
         if time_parts.len() != 2 {
@@ -47,13 +48,10 @@ pub fn parse_srt(srt_content: &str) -> Result<Vec<CaptionToken>, CaptionParseErr
         let start_ms = parse_srt_timestamp(time_parts[0])?;
         let end_ms = parse_srt_timestamp(time_parts[1])?;
 
-        // Text lines (skip index and timestamp line)
-        let text_lines: Vec<&str> = lines
-            .iter()
-            .copied()
-            .filter(|l| !l.contains("-->") && !l.parse::<usize>().is_ok())
-            .collect();
-        let full_text = text_lines.join(" ");
+        // Everything after the timestamp line is payload. Its content is never
+        // re-classified, so numeric-only text ("42") and literal arrows ("A --> B")
+        // are kept.
+        let full_text = lines[time_idx + 1..].join(" ");
 
         if full_text.trim().is_empty() {
             continue;
@@ -165,5 +163,47 @@ Fast video rendering"#;
 
         let serialized = serialize_srt(&tokens[0..2]);
         assert!(serialized.contains("00:00:01,000 --> 00:00:02,000\nHello"));
+    }
+
+    #[test]
+    fn numeric_only_payload_is_kept() {
+        let tokens = parse_srt("1\n00:00:01,000 --> 00:00:02,000\n42").unwrap();
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0].text, "42");
+    }
+
+    #[test]
+    fn payload_containing_an_arrow_is_kept() {
+        let tokens = parse_srt("1\n00:00:01,000 --> 00:00:02,000\nA --> B").unwrap();
+        let words: Vec<&str> = tokens.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(words, ["A", "-->", "B"]);
+    }
+
+    #[test]
+    fn payload_is_kept_without_a_sequence_index() {
+        let tokens = parse_srt("00:00:01,000 --> 00:00:02,000\n3\nA --> B").unwrap();
+        let words: Vec<&str> = tokens.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(words, ["3", "A", "-->", "B"]);
+    }
+
+    #[test]
+    fn crlf_input_keeps_numeric_and_arrow_payload() {
+        let srt = "7\r\n00:00:01,000 --> 00:00:02,000\r\n10\r\nGo --> now\r\n\r\n8\r\n00:00:03,000 --> 00:00:04,000\r\n9";
+        let tokens = parse_srt(srt).unwrap();
+        let words: Vec<&str> = tokens.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(words, ["10", "Go", "-->", "now", "9"]);
+        assert_eq!(tokens[0].start_ms, 1000);
+        assert_eq!(tokens[4].start_ms, 3000);
+    }
+
+    #[test]
+    fn numeric_and_arrow_tokens_round_trip() {
+        let tokens = parse_srt(
+            "1\n00:00:01,000 --> 00:00:02,000\n42\n\n2\n00:00:03,000 --> 00:00:04,000\n-->",
+        )
+        .unwrap();
+        assert_eq!(tokens.len(), 2);
+        let again = parse_srt(&serialize_srt(&tokens)).unwrap();
+        assert_eq!(again, tokens);
     }
 }

@@ -8,12 +8,26 @@
 - `rust-motion doctor --json` gains an `ffmpeg_cli` field. Without the feature `ffmpeg` and `ffprobe` are always reported unavailable and are never executed.
 - The built-in encoder only writes MP4 (`.mp4`, `.m4v`, `.mov`); other output extensions are rejected instead of getting MP4 bytes.
 - `render_to_video`, `render_to_video_fallible` and `render_web_to_video_fallible` are the canonical names; `render_to_ffmpeg_pipe*` remain as aliases.
+- **MCP (`rust-motion-mcp`)**: `preview_frame` decodes image and video assets instead of drawing every clip as a block. Register files with the new `asset_import` tool; only files inside the server's media root (its working directory by default, unless that is the file system root) can be read.
+- **MCP, breaking**: `clip_insert` rejects an `asset_id` that has not been registered with `asset_import`.
+- **MCP**: preview results list `preview_kind` (`media`, `mixed` or `schematic`), the media, placeholder and omitted clips, and the preview's limitations. The preview is still not a final render.
 
 ### Added
 
 - `rust-motion-h264dec`: a clean-room pure-Rust H.264/AVC decoder (progressive 4:2:0 8-bit Baseline/Main/High: CAVLC and CABAC, I/P/B slices, 8x8 transform, scaling matrices, weighted prediction, direct prediction). The rasterizer uses it for H.264 MP4/MOV input on every platform (VideoToolbox is still tried first on macOS), so H.264 sources no longer need `ffmpeg-cli`. Interlaced, 4:2:2/4:4:4, high bit depth, lossless, FMO/ASO and `cabac_init_idc` 1/2 streams are reported as unsupported.
 - `rust-motion-aacenc`: a pure-Rust AAC-LC encoder (long blocks, stereo/mono, no psychoacoustic model). Audio mixed into MP4 no longer needs macOS AudioToolbox or FFmpeg; AudioToolbox is still preferred on macOS.
 - A committed HEVC MP4 fixture lets the default tests exercise the built-in HEVC decoder without FFmpeg. A separate CI job runs the `ffmpeg-cli` tests.
+
+### Fixed
+
+- **Animation**: `KeyframeEase::influence` is always a percentage. 1% (and 0.5%) used to be read as 100% (50%); the minimum influence is now `MIN_INFLUENCE_PERCENT` (0.01%) (#235). `interpolate` no longer collapses strictly increasing ranges narrower than `f64::EPSILON` (#237).
+- **Captions**: the SRT parser keeps numeric-only text and text that contains `-->` (#236).
+- **Audio DSP**: `find_offset` keeps `lag` and `lag_fine` inside `SyncOptions::max_lag`, including for extreme bounds (#238).
+- **Composition**: `TimeRange::overlaps` is false for empty (zero or negative duration) ranges, matching `intersect` (#239).
+- **Rasterizer, breaking**: `OpticalFlowEngine::estimate_flow`, `blend_pixel_motion` and `interpolate_frames` return `Result<_, FrameSizeMismatch>` instead of indexing out of bounds when the two frames differ in size. `FrameRepeat` still accepts any sizes. Video frame interpolation falls back to the nearer source frame (#240).
+- **Bitstream**: `BitReader::read_bits` and `read_bits_u64` return the new `BitError::InvalidWidth` for widths above 32 / 64 without consuming input, in `rust-motion-bitstream`, `rust-motion-apv` and `rust-motion-h264enc` (#241).
+- **Raster, breaking**: `Rgba8Image::new` is replaced by the checked `Rgba8Image::try_new`, which returns `AllocationError` instead of wrapping the byte count (#242).
+- **CMS**: `Curve::sample(1)` returns one sample at `x = 0` instead of NaN (#243).
 
 ## 1.1.0 - 2026-11-23
 
