@@ -151,3 +151,76 @@ fn test_software_rasterizer_draws_pixels() {
         "Center pixel should have red rendered cube"
     );
 }
+
+/// Every non-degenerate face of the built-in primitives must face away from the solid, or the
+/// renderer culls the near side and draws the far side instead.
+#[test]
+fn primitive_faces_point_outward() {
+    let shapes = [
+        (Geometry3D::Cube { size: 2.0 }, 0.0),
+        (
+            Geometry3D::Sphere {
+                radius: 1.0,
+                rings: 8,
+                sectors: 12,
+            },
+            0.0,
+        ),
+        (
+            Geometry3D::Cylinder {
+                radius: 1.0,
+                height: 2.0,
+                segments: 12,
+            },
+            0.0,
+        ),
+        (
+            Geometry3D::Torus {
+                r_major: 2.0,
+                r_minor: 0.5,
+                segs_major: 16,
+                segs_minor: 8,
+            },
+            2.0,
+        ),
+    ];
+    for (geometry, ring_radius) in shapes {
+        let mesh = geometry.to_mesh();
+        for face in &mesh.faces {
+            let [a, b, c] = [face[0], face[1], face[2]].map(|i| mesh.vertices[i]);
+            let normal = Vec3::new(b.x - a.x, b.y - a.y, b.z - a.z).cross(Vec3::new(
+                c.x - a.x,
+                c.y - a.y,
+                c.z - a.z,
+            ));
+            if normal.length() < 1e-6 {
+                continue; // collapsed pole quads
+            }
+            let n = face.len() as f32;
+            let centroid = face.iter().fold(Vec3::default(), |acc, &i| {
+                let v = mesh.vertices[i];
+                Vec3::new(acc.x + v.x / n, acc.y + v.y / n, acc.z + v.z / n)
+            });
+            // The solid's interior near this face: the origin, or the torus' tube center line.
+            let horizontal = (centroid.x * centroid.x + centroid.z * centroid.z).sqrt();
+            let inner = if ring_radius > 0.0 && horizontal > 1e-6 {
+                Vec3::new(
+                    centroid.x / horizontal * ring_radius,
+                    0.0,
+                    centroid.z / horizontal * ring_radius,
+                )
+            } else {
+                Vec3::default()
+            };
+            let away = Vec3::new(
+                centroid.x - inner.x,
+                centroid.y - inner.y,
+                centroid.z - inner.z,
+            );
+            assert!(
+                normal.dot(away) > 0.0,
+                "{geometry:?}: face {face:?} points inward"
+            );
+        }
+    }
+}

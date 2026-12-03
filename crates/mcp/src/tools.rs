@@ -148,6 +148,41 @@ pub fn get_tools() -> Vec<ToolDef> {
             }),
         },
         ToolDef {
+            name: "scene3d_create",
+            description: "Create (or replace) the session's 3D scene from a declarative JSON document and return facts about it. Units are meters, +Y is up, front views look from +Z. Give nodes ids and shapes (box size [w,h,d], sphere radius, cylinder radius+height, torus major_radius+minor_radius, plane width+depth, gltf path inside the media root) and position them by relation instead of coordinates: place {\"on\": id} rests a node on another, place {\"next_to\": id, \"side\": left|right|front|back, \"gap\": meters} stands it beside one. Without a camera, the camera frames every node with a 10% margin; camera.frame {targets, margin, view: front|back|left|right|top|three_quarter} frames chosen nodes. The result reports each node's world bounds, screen box and whether it is in frame, plus bounding-box interpenetrations. Errors start with a code such as [missing_id], [relation_cycle] or [empty_bounds]. Does not render an image.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "document": {
+                        "type": "object",
+                        "description": "Scene document: {version?: 1, viewport?: {width, height}, background?: css color, camera?: {fov_y_deg?, near?, far?, frame?: {targets?, margin?, view?} | position+target}, lights?: [{type: ambient|directional|point, ...}], nodes: [{id, shape: {type, ...}, material?: {color?, metallic?, roughness?}, position?: [x,y,z], rotation_deg?: [x,y,z], scale?: number|[x,y,z], place?: {on, offset?: [dx,dz]} | {next_to, side, gap?}}]}. Unknown fields are rejected."
+                    }
+                },
+                "required": ["document"]
+            }),
+        },
+        ToolDef {
+            name: "scene3d_apply",
+            description: "Apply edits to the 3D scene as one transaction: either every operation applies and the result resolves, or nothing changes and the error names the failing operation. Operations: {op: add, node}, {op: remove, id}, {op: set, id, path: dotted field such as material.color or shape.radius, value (null clears)}, {op: place, id, on, offset?}, {op: next_to, id, target, side, gap?}, {op: frame_camera, targets?, margin?, view?}, {op: set_camera, position, target, fov_y_deg?}. Returns the new facts and the ids that were added, moved or resized, or removed.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "ops": { "type": "array", "items": { "type": "object" }, "description": "Operations, applied in order" }
+                },
+                "required": ["ops"]
+            }),
+        },
+        ToolDef {
+            name: "scene3d_inspect",
+            description: "Report facts about the current 3D scene: camera, each node's world bounds, size, screen box, frame coverage and clipping, the ids not fully in frame, and bounding-box interpenetrations. Occlusion is not computed.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "include_document": { "type": "boolean", "default": false, "description": "Also return the current document" }
+                }
+            }),
+        },
+        ToolDef {
             name: "render_composition",
             description: "NOT IMPLEMENTED: always returns an error without rendering or writing any file.",
             input_schema: json!({
@@ -284,6 +319,20 @@ pub fn execute_tool(
                 "frame_number": preview.frame,
                 "image_data_url": preview.data_url
             }))
+        }
+        "scene3d_create" => {
+            let document = args.value("document").ok_or("missing 'document'")?.clone();
+            let report = sess.scene3d_create(document)?;
+            Ok(json!({ "status": "ok", "report": report }))
+        }
+        "scene3d_apply" => {
+            let ops = args.value("ops").ok_or("missing 'ops'")?.clone();
+            let (report, changed, removed) = sess.scene3d_apply(ops)?;
+            Ok(json!({ "status": "ok", "changed": changed, "removed": removed, "report": report }))
+        }
+        "scene3d_inspect" => {
+            let include_document = args.opt_bool("include_document")?.unwrap_or(false);
+            sess.scene3d_inspect(include_document)
         }
         "render_composition" => {
             // Validate the request anyway, so that callers learn about bad input first.

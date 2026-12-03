@@ -33,6 +33,15 @@ impl Scene3DEmitter {
         }
     }
 
+    /// An emitter for an existing scene, such as the `scene` of a resolved
+    /// [`rust_motion_rasterizer::scene3d::document`] document.
+    pub fn from_scene(x: f32, y: f32, width: f32, height: f32, scene: Scene3D) -> Self {
+        Self {
+            scene,
+            ..Self::new(x, y, width, height)
+        }
+    }
+
     pub fn with_camera(mut self, camera: Scene3DCamera) -> Self {
         self.scene.camera = camera;
         self
@@ -150,5 +159,35 @@ mod tests {
         assert_eq!(*w, 1920.0);
         assert_eq!(*h, 1080.0);
         assert_eq!(s3d.nodes.len(), 1);
+    }
+
+    #[test]
+    fn emits_a_resolved_scene_document() {
+        use rust_motion_rasterizer::scene3d::document::{no_assets, resolve, Scene3DDocument};
+
+        let document = Scene3DDocument::from_json(
+            r#"{ "nodes": [
+                { "id": "table", "shape": { "type": "box", "size": [1.2, 0.75, 0.8] } },
+                { "id": "cup", "shape": { "type": "sphere", "radius": 0.05 }, "place": { "on": "table" } }
+            ] }"#,
+        )
+        .expect("document");
+        let resolved = resolve(&document, &mut no_assets).expect("resolves");
+        let emitter = Scene3DEmitter::from_scene(0.0, 0.0, 1920.0, 1080.0, resolved.scene);
+        let context = NativeCompositionContext {
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            duration_in_frames: 1,
+        };
+        let mut scene = Scene::new();
+        emitter
+            .emit(SceneFrameContext::new(0, context), &Value::Null, &mut scene)
+            .expect("emit");
+        let SceneNode::Scene3D { scene: s3d, .. } = &scene.nodes[0] else {
+            panic!("Expected SceneNode::Scene3D");
+        };
+        let ids: Vec<_> = s3d.nodes.iter().filter_map(|n| n.id.as_deref()).collect();
+        assert_eq!(ids, ["table", "cup"]);
     }
 }
