@@ -104,7 +104,7 @@ def render(
         frame_start: Starting frame number
         frame_end: Ending frame number (inclusive, None for full duration)
         crf: Encoding quality factor (lower is higher quality, default: 18)
-        preset: FFmpeg x264 preset ('fast', 'medium', 'slow', etc.)
+        preset: H.264 encoder preset ('fast', 'medium', 'slow', etc.)
         hw_accel: Hardware acceleration mode ('auto', 'disabled', 'videotoolbox', 'nvenc')
         sandbox_roots: List of allowed root paths for media security isolation
         permissive: Run in permissive mode without media sandbox jail

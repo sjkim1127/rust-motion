@@ -30,7 +30,7 @@
 
 ## Why Rust Motion
 
-Rust Motion turns a function of a frame number into video. It does not drive a web browser: each frame is built as a typed scene graph and rasterized natively, then streamed to FFmpeg.
+Rust Motion turns a function of a frame number into video. It does not drive a web browser: each frame is built as a typed scene graph and rasterized natively, then encoded by a built-in encoder. H.264 MP4 output needs no external program.
 
 - **No browser.** No Chromium, Puppeteer, or Electron. Start-up is a process launch, and a render is a single native process.
 - **Deterministic.** The CPU rasterizer (`tiny-skia`) is the reference implementation: the same frame index always produces the same pixels, whether rendered sequentially, in reverse, or at random. See [Backend Capabilities](docs/backends.md).
@@ -48,7 +48,7 @@ Rust Motion is not a drop-in replacement for Remotion. The two make different tr
 | Rendering | React renders DOM; headless Chromium captures frames | Scene graph rasterized natively (CPU, optional GPU) |
 | What you can draw | Anything a browser can: full CSS, SVG, Canvas, web fonts, React libraries | What the Scene IR supports: shapes, paths, text, images, video, layers, filters, blend modes, Flexbox/Grid layout |
 | Authoring | TSX / React components | Rust, Rhai, Python, or the TypeScript SDK (plain objects, **not** JSX/React) |
-| Runtime footprint | Node + Chromium | One native binary + FFmpeg |
+| Runtime footprint | Node + Chromium | One native binary (FFmpeg only for optional extra formats) |
 | Ecosystem | Large (Studio, Lambda, templates, community) | Young and small |
 
 Choose Remotion when you need arbitrary web content or the React ecosystem. Choose Rust Motion when scenes can be expressed in its scene graph and you care about memory, start-up time, determinism, or running many renders per machine. See [Benchmarks](#benchmarks) for what has and has not been measured.
@@ -70,7 +70,7 @@ Rust Motion follows [SemVer 1.x](docs/stability.md).
 
 ## Installation
 
-FFmpeg and FFprobe on `PATH` are needed to encode video. If FFmpeg is missing or fails, an H.264 request falls back to a built-in pure-Rust encoder (H.264 only). Run `rust-motion doctor` to check your setup.
+No FFmpeg or FFprobe is needed. H.264 video (with AAC audio) is encoded by built-in code, and H.264 and HEVC MP4 files are decoded by built-in code (progressive 8-bit 4:2:0 H.264; see the limits in [Codec and container support](docs/media-support.md)). VP9, AV1, ProRes, GIF, WebM/MKV and H.265 output outside macOS need a build with the optional `ffmpeg-cli` feature and FFmpeg on `PATH`; without it they fail with an error that says so. See [Codec and container support](docs/media-support.md). Run `rust-motion doctor` to check your setup.
 
 ### CLI
 
@@ -327,8 +327,8 @@ See [`crates/wasm/README.md`](crates/wasm/README.md) for the full `WasmPlayer` A
                   └──────────────────┬──────────────────┘
                                      ▼  ordered frames
  ┌────────────────────────────────────────────────────────────────────────┐
- │ Encoder: FFmpeg pipe (libx264/x265, VP9, AV1, ProRes, GIF; VideoToolbox │
- │ / NVENC when available) — or built-in pure-Rust H.264 fallback          │
+ │ Encoder: built-in pure-Rust H.264 + MP4 (VideoToolbox H.264/HEVC on    │
+ │ macOS); optional `ffmpeg-cli` feature: FFmpeg for VP9/AV1/ProRes/GIF   │
  │ Stills: PNG, JPEG, WebP                                                │
  └────────────────────────────────────────────────────────────────────────┘
 ```
@@ -352,8 +352,9 @@ The workspace has many crates; the ones most users touch are:
 | [`rust-motion-media`](crates/media) | Media probing, sample extraction, audio visualization |
 | [`rust-motion-audio-dsp`](crates/audio-dsp) | Audio effects and dynamics |
 | [`rust-motion-charts`](crates/charts) | Animated bar, line, and pie charts |
-| [`rust-motion-renderer`](crates/renderer) | Frame-to-video encoding (FFmpeg and pure-Rust fallback), static server |
-| [`rust-motion-h264enc`](crates/h264enc) / [`hevc`](crates/hevc) | Pure-Rust H.264 encoder; HEVC support |
+| [`rust-motion-renderer`](crates/renderer) | Frame-to-video encoding (pure-Rust H.264; optional FFmpeg), static server |
+| [`rust-motion-h264enc`](crates/h264enc) / [`h264dec`](crates/h264dec) / [`hevc`](crates/hevc) | Pure-Rust H.264 encoder; H.264 and HEVC decoders |
+| [`rust-motion-aacenc`](crates/aacenc) | Pure-Rust AAC-LC encoder for MP4 audio |
 | [`rust-motion-project`](crates/project) | `.rust_motion.json` project schema ([format](docs/project-format.md)) |
 | [`rust-motion-ts`](crates/ts) | TypeScript SDK (`@rust-motion/remotion`) and its native bridge |
 | [`rust-motion-python`](crates/python) | Python SDK (PyO3) |

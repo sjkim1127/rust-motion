@@ -43,6 +43,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
 
+      # The benchmark encodes both engines through the same system FFmpeg, so it needs `ffmpeg-cli`.
       - name: Install FFmpeg and system dependencies
         run: |
           sudo apt-get update
@@ -54,7 +55,7 @@ jobs:
           node-version: 24
 
       - name: Build the native renderer
-        run: cargo build --release --locked -p rust-motion-composition --example render_bench
+        run: cargo build --release --locked -p rust-motion-composition --example render_bench --features ffmpeg-cli
 
       # `npm ci` rejects this lockfile on Linux: Remotion's optional @rspack/binding-wasm32-wasi
       # needs @emnapi/*, which npm does not record when the lockfile is generated on macOS.

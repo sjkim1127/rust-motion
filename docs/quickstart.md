@@ -7,7 +7,7 @@ Get up and running with Rust Motion in under 5 minutes.
 ## 1. System Requirements
 
 - **Rust**: 1.80 or newer (for building from source or Rust development).
-- **FFmpeg & FFprobe**: Available on `$PATH` for video and container encoding.
+- **FFmpeg & FFprobe**: Not required. H.264 MP4 output and HEVC/MP4 input are built in. Only the optional `ffmpeg-cli` build uses them, for VP9, AV1, ProRes, GIF and WebM/MKV (see [Codec and container support](media-support.md)).
 - **Node.js**: (Optional) 18+ only if using the experimental `--backend browser`.
 
 ---
@@ -50,18 +50,17 @@ Example output:
 ```json
 {
   "ok": true,
-  "ffmpeg": {
-    "available": true,
-    "path": "ffmpeg",
-    "version": "ffmpeg version 7.1",
-    "encoders": ["libx264", "libx265", "libvpx-vp9", "prores"]
-  },
+  "ffmpeg_cli": false,
+  "ffmpeg": { "available": false, "path": null, "version": null },
+  "ffprobe": { "available": false, "path": null, "version": null },
+  "node": { "available": false, "path": null, "version": null },
   "temp_dir": {
     "path": "/tmp",
     "writable": true
   },
-  "hw_accel": "videotoolbox (hardware acceleration available)",
-  "supported_codecs": ["h264", "vp9", "prores", "gif", "png", "jpeg", "webp"]
+  "hw_accel": "none (cpu rasterizer and encoder)",
+  "native_encoders": ["h264 (pure-rust)", "mp4 (streaming)", "png", "jpeg", "webp", "aac (pure-rust)"],
+  "supported_codecs": ["h264", "png", "jpeg", "webp"]
 }
 ```
 

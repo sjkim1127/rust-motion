@@ -1,6 +1,7 @@
 name: Install FFmpeg
 description: >
-  Install FFmpeg on the runner, retrying because package mirrors are flaky, and fail the step if
+  Install FFmpeg on the runner (only the optional `ffmpeg-cli` CI job needs it; the default build never runs
+  FFmpeg), retrying because package mirrors are flaky, and fail the step if
   it is still missing. Chocolatey in particular can report "0/0 packages installed" and exit
   successfully, which used to surface much later as "program not found" inside a test.
 

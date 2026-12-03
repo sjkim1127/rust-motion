@@ -321,7 +321,7 @@ pub enum Commands {
         #[arg(long, default_value_t = 18)]
         crf: u32,
 
-        /// FFmpeg encoder preset for H.264 and H.265.
+        /// Encoder preset for H.264 and H.265 (ultrafast … veryslow).
         #[arg(long, default_value = "fast")]
         preset: String,
 
@@ -329,7 +329,8 @@ pub enum Commands {
         #[arg(long, value_enum, default_value_t = HwAccelArg::Auto)]
         hw_accel: HwAccelArg,
 
-        /// Video encoder backend ('auto' uses FFmpeg when available with pure-Rust H.264/MP4 fallback).
+        /// Video encoder backend. 'native' is the built-in encoder; 'ffmpeg' needs a build with the
+        /// `ffmpeg-cli` feature; 'auto' is 'native' unless that feature and FFmpeg are present.
         #[arg(long, value_enum, default_value_t = EncoderArg::Auto)]
         encoder: EncoderArg,
 
@@ -512,7 +513,7 @@ pub enum Commands {
         codecs: bool,
     },
 
-    /// Verify local environment, external dependencies (FFmpeg, FFprobe, Node), and hardware encoding capabilities.
+    /// Verify the local environment, optional tools (Node, FFmpeg in `ffmpeg-cli` builds), and hardware encoding capabilities.
     Doctor,
 
     /// Launch the lightweight web studio in your default browser.

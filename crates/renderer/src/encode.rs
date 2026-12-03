@@ -1,4 +1,5 @@
-//! Video encoding — stitches rendered frame PNGs into a video file via FFmpeg.
+//! Video encoding — stitches rendered frame PNGs into a video file with the built-in pure-Rust
+//! H.264 encoder. With the optional `ffmpeg-cli` feature an external FFmpeg is tried first.
 
 use crate::render_frames::RenderError;
 use std::path::{Path, PathBuf};
@@ -14,11 +15,11 @@ pub struct EncodeConfig {
     pub fps: f64,
     /// CRF quality (lower = better; 0–51 for H.264).
     pub crf: u32,
-    /// FFmpeg preset (e.g., `"fast"`, `"medium"`, `"ultrafast"`).
+    /// Encoder preset (e.g., `"fast"`, `"medium"`, `"ultrafast"`).
     pub preset: String,
-    /// Video codec string for FFmpeg (e.g., `"libx264"`).
+    /// Video codec name (e.g., `"libx264"`). The built-in encoder only produces H.264.
     pub codec: String,
-    /// Pixel format string for FFmpeg (e.g., `"yuv420p"`).
+    /// Pixel format (e.g., `"yuv420p"`); only used with the `ffmpeg-cli` feature.
     pub pixel_format: String,
     /// Video width in pixels (optional).
     pub width: Option<u32>,
@@ -68,7 +69,8 @@ impl EncodeConfig {
     }
 }
 
-/// Constructs FFmpeg CLI argument list from an [`EncodeConfig`].
+/// Constructs FFmpeg CLI argument list from an [`EncodeConfig`] (`ffmpeg-cli` feature).
+#[cfg(feature = "ffmpeg-cli")]
 pub fn build_ffmpeg_args(config: &EncodeConfig) -> Vec<String> {
     let pattern_file = if config.frames_dir.join("frame-000000.png").exists() {
         "frame-%06d.png"
@@ -130,18 +132,34 @@ pub fn build_ffmpeg_args(config: &EncodeConfig) -> Vec<String> {
     args
 }
 
-/// Encode rendered PNG frames into an MP4 video file using FFmpeg.
+/// Encode rendered PNG frames into a video file.
 ///
-/// Executes the command:
-/// `ffmpeg -y -framerate <fps> -i <frames_dir>/frame_%06d.png -c:v libx264 -crf 18 -preset fast -pix_fmt yuv420p -s <width>x<height> -movflags +faststart <output_mp4>`
-///
-/// Logs invocation details and captures stderr output using `tracing`.
+/// Without the `ffmpeg-cli` feature this always uses the built-in pure-Rust H.264 encoder and
+/// rejects any other codec with an error. With the feature it first runs
+/// `ffmpeg -y -framerate <fps> -i <frames_dir>/frame_%06d.png -c:v <codec> ...` and falls back to
+/// the built-in encoder (H.264 only) when FFmpeg is missing or fails.
 pub async fn encode_mp4(config: &EncodeConfig) -> Result<(), RenderError> {
     if config.codec == "pure-rust" || config.codec == "h264enc" {
-        tracing::info!("Using zero-dependency pure-Rust H.264 encoder");
+        tracing::info!("Using the built-in pure-Rust H.264 encoder");
         return encode_h264_pure_rust(config);
     }
 
+    #[cfg(not(feature = "ffmpeg-cli"))]
+    {
+        fallback_encode(
+            config,
+            "this build has no FFmpeg support (optional `ffmpeg-cli` feature)",
+        )
+    }
+
+    #[cfg(feature = "ffmpeg-cli")]
+    {
+        encode_mp4_with_ffmpeg(config).await
+    }
+}
+
+#[cfg(feature = "ffmpeg-cli")]
+async fn encode_mp4_with_ffmpeg(config: &EncodeConfig) -> Result<(), RenderError> {
     let args = build_ffmpeg_args(config);
     let cmd_line = format!("ffmpeg {}", args.join(" "));
 
@@ -193,12 +211,12 @@ fn fallback_supports_codec(codec: &str) -> bool {
     )
 }
 
-/// Run the pure-Rust encoder after FFmpeg was unavailable or failed, refusing to silently
+/// Run the pure-Rust encoder after FFmpeg was unavailable, failed or not compiled in, refusing to silently
 /// produce a different codec than the one requested.
 fn fallback_encode(config: &EncodeConfig, reason: &str) -> Result<(), RenderError> {
     if !fallback_supports_codec(&config.codec) {
         return Err(RenderError::Encode(format!(
-            "{reason}; the pure-Rust fallback only supports H.264 but codec '{}' was requested",
+            "{reason}; the built-in encoder only supports H.264 but codec '{}' was requested",
             config.codec
         )));
     }
@@ -290,7 +308,7 @@ fn rgba_to_yuv420(
     }
 }
 
-/// Pure-Rust standalone H.264 encoder implementation (zero external FFmpeg dependencies).
+/// Pure-Rust standalone H.264 encoder implementation (no external program required).
 /// Converts rendered PNG frames to BT.709 limited-range YUV 4:2:0 and encodes them via
 /// `rust_motion_h264enc`.
 ///
@@ -450,7 +468,7 @@ pub fn encode_h264_pure_rust(config: &EncodeConfig) -> Result<(), RenderError> {
     Ok(())
 }
 
-/// Encode rendered frames into a video file using FFmpeg.
+/// Encode rendered frames into a video file (see [`encode_mp4`]).
 pub async fn encode_frames(config: &EncodeConfig) -> Result<(), RenderError> {
     encode_mp4(config).await
 }
@@ -478,6 +496,7 @@ mod tests {
         0xec, 0xdf, 0x61, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
     ];
 
+    #[cfg(feature = "ffmpeg-cli")]
     #[test]
     fn test_build_ffmpeg_args_default() {
         let frames_dir = PathBuf::from("/tmp/frames");
@@ -512,6 +531,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "ffmpeg-cli")]
     #[test]
     fn test_build_ffmpeg_args_with_resolution() {
         let frames_dir = PathBuf::from("/tmp/frames");
@@ -736,6 +756,7 @@ mod tests {
         assert!(v[0] > 200 && u[0] < 128);
     }
 
+    #[cfg(feature = "ffmpeg-cli")]
     #[test]
     fn test_build_ffmpeg_args_color_tagging_only_for_limited_range_yuv() {
         let mk = |fmt: &str| {

@@ -1,0 +1,21 @@
+[package]
+name        = "rust-motion-aacenc"
+description = "Pure-Rust AAC-LC audio encoder (long blocks, Huffman-coded, mono/stereo with M/S) producing raw MP4-ready access units"
+version.workspace     = true
+edition.workspace     = true
+authors.workspace     = true
+# Own code: MIT OR Apache-2.0. `src/tables.rs` holds ISO/IEC 14496-3 Huffman/sfb data
+# transcribed from symphonia-codec-aac and is MPL-2.0 (see the header of that file).
+license               = "(MIT OR Apache-2.0) AND MPL-2.0"
+repository.workspace  = true
+readme                = "README.md"
+
+[dependencies]
+rust-motion-media-core = { workspace = true }
+thiserror              = { workspace = true }
+
+[dev-dependencies]
+symphonia = { workspace = true }
+
+[lints]
+workspace = true

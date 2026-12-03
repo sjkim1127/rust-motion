@@ -70,7 +70,7 @@ Before any stable API is removed or replaced in future major versions:
 - **Windows**: `x86_64-pc-windows-msvc` (Windows 10+).
 
 ### 4.4 External Runtime Dependencies
-- **FFmpeg 4.4+** or newer (with `ffprobe`) is required for muxing video containers (`.mp4`, `.webm`, `.mov`, `.gif`) and extracting audio/video frame streams. Pure still-image rendering (`.png`, `.jpg`, `.webp`) and native pure-Rust codecs (`rust-motion-h264enc`, `rust-motion-hevc`, `rust-motion-apv`, `rust-motion-dng`, `rust-motion-mxf`) do not require FFmpeg.
+- No external program is required. H.264 MP4 output (with AAC audio), HEVC MP4 input, still images and the pure-Rust codec crates (`rust-motion-h264enc`, `rust-motion-hevc`, `rust-motion-aacenc`, `rust-motion-apv`, `rust-motion-dng`, `rust-motion-mxf`) work without FFmpeg. The optional `ffmpeg-cli` cargo feature adds FFmpeg-backed VP9, AV1, ProRes, GIF and WebM/MKV support and needs **FFmpeg 4.4+** with `ffprobe` on `PATH`; it is not part of the stable default build. See [Codec and container support](media-support.md).
 
 ## 5. Compatibility & Reference Matrix
 - See [`docs/compatibility_matrix.md`](./compatibility_matrix.md) for the complete Remotion 4.0.495 / 4.0.535 package compatibility table, Motion Canvas / Manim / MoviePy / Blender VSE gap closure inventory, and the native pure-Rust creative suite module directory.

@@ -42,6 +42,11 @@ __pycache__/
 *.webm
 *.mov
 frame_*.png
+# Small committed test fixtures
+!crates/*/tests/fixtures/*.mp4
 
 # AI agent swarm scratchpads and logs
 .agents/
+
+# Reference clone of FFmpeg (LGPL/GPL). Never commit or port from it without a license decision.
+/vendor/

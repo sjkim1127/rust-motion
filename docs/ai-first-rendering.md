@@ -121,7 +121,7 @@ relative paths when saving the project.
 2. Start a browser job with `start_render_job(id, output)`.
 3. Poll `get_render_job(id)` or `list_render_jobs()`.
 4. Cancel active work with `cancel_render_job(id)`; cancellation reaches the
-   FFmpeg/Chromium render control.
+   render control (including the Chromium worker).
 5. Retry a failed or cancelled job with `retry_render_job(id)`.
 
 Valid progress states are `queued`, `preparing`, `rendering`, `encoding`,
@@ -299,7 +299,7 @@ pool slower.
 
 PNG remains the default and is recommended for transparent or pixel-sensitive
 stills. JPEG capture reduces browser-to-Rust payload size for opaque video
-frames; FFmpeg still performs the final codec encoding.
+frames; the built-in encoder (or FFmpeg in `ffmpeg-cli` builds) still performs the final codec encoding.
 
 For headless automation, `rust-motion serve` exposes `GET /health` and
 `GET /frame?frame=N` as JSON. The latter returns the rendered PNG as

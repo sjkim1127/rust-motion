@@ -17,5 +17,9 @@ rust-motion-media-container = { workspace = true }
 rust-motion-hevc            = { workspace = true }
 tempfile                    = { workspace = true }
 
+[features]
+# Test-only: also cross-check against the `ffmpeg`/`ffprobe` command-line tools (must be on PATH).
+ffmpeg-cli = []
+
 [lints]
 workspace = true

@@ -1,0 +1,23 @@
+[package]
+name = "rust-motion-h264dec"
+publish = false
+description = "Clean-room pure-Rust H.264/AVC decoder (ITU-T H.264): Baseline/Main/High, 4:2:0 8-bit, progressive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Test-only: also cross-check against the `ffmpeg`/`ffprobe` command-line tools (must be on PATH).
+ffmpeg-cli = []
+
+[dependencies]
+rust-motion-bitstream = { workspace = true }
+# Only the normative constant tables, intra predictors and inverse transforms are shared.
+rust-motion-h264enc = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+rust-motion-bitstream = { workspace = true }

@@ -83,7 +83,7 @@ bumping), `cabac`, `slicedec` (CTU syntax + reconstruction), `mvpred` (merge / A
 ## Tests
 
 `cargo test -p filmcraft-hevc` (fixtures are generated on first use into `target/fixtures/hevc/`
-with ffmpeg; tests print a message and skip when ffmpeg is absent).
+with ffmpeg; those tests are compiled only with the test-only `ffmpeg-cli` feature, so a plain `cargo test` needs no ffmpeg).
 
 - Unit tests: CABAC engine round trip against an encoder model and context initialisation, scan
   orders, DCT matrix properties, QpC, intra predictors, transform DC / bounded-region shortcuts,

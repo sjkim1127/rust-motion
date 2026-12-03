@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/aacenc",
     "crates/animation",
     "crates/apv",
     "crates/audio-dsp",
@@ -24,6 +25,7 @@ members = [
     "crates/project",
     "crates/bitstream",
     "crates/hevc",
+    "crates/h264dec",
     "crates/dng",
     "crates/cfb",
     "crates/cms",
@@ -112,6 +114,7 @@ tower-http        = { version = "0.5", features = ["fs", "trace", "cors"] }
 reqwest           = { version = "0.12", features = ["json", "blocking"] }
 
 # Internal crates
+rust-motion-aacenc      = { version = "1.1.0", path = "crates/aacenc" }
 rust-motion-animation   = { version = "1.1.0", path = "crates/animation" }
 rust-motion-audio-dsp   = { version = "1.1.0", path = "crates/audio-dsp" }
 rust-motion-cli         = { version = "1.1.0", path = "crates/cli" }
@@ -131,6 +134,7 @@ rust-motion-h264enc     = { version = "1.1.0", path = "crates/h264enc" }
 rust-motion-project     = { version = "1.1.0", path = "crates/project" }
 rust-motion-bitstream   = { version = "1.1.0", path = "crates/bitstream" }
 rust-motion-hevc        = { version = "1.1.0", path = "crates/hevc" }
+rust-motion-h264dec     = { version = "1.1.0", path = "crates/h264dec" }
 rust-motion-dng         = { version = "1.1.0", path = "crates/dng" }
 rust-motion-cfb         = { version = "1.1.0", path = "crates/cfb" }
 rust-motion-cms         = { version = "1.1.0", path = "crates/cms" }

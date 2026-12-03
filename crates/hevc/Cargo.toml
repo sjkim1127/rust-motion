@@ -7,6 +7,8 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+# Test-only: also cross-check against the `ffmpeg`/`ffprobe` command-line tools (must be on PATH).
+ffmpeg-cli = []
 default = ["threads"]
 threads = ["dep:rayon"]
 

@@ -4,9 +4,6 @@ use super::*;
 
 #[test]
 fn browser_runtime_pipe_uses_sequential_frames_and_reports_both_progresses() {
-    if !ffmpeg_available() {
-        return;
-    }
     let temp = unique_temp_dir("browser_runtime_pipe");
     std::fs::create_dir_all(&temp).unwrap();
     let output = temp.join("browser.mp4");
@@ -27,8 +24,9 @@ fn browser_runtime_pipe_uses_sequential_frames_and_reports_both_progresses() {
     let config = PipeConfig::new(16, 16, 30.0, 3, &output)
         .with_codec(VideoCodec::H264)
         .with_hw_accel(HwAccel::Disabled)
+        .with_encoder_backend(EncoderBackend::Native)
         .with_control(control);
-    render_to_ffmpeg_pipe(&BrowserLikeBackend, &config, |frame| {
+    render_to_video(&BrowserLikeBackend, &config, |frame| {
         solid_scene(Color::rgb((frame * 40) as u8, 20, 200))(frame)
     })
     .unwrap();
@@ -196,38 +194,7 @@ fn streaming_worker_panic_reaches_caller_instead_of_waiting_forever() {
 }
 
 #[test]
-fn streaming_progress_reports_the_sampled_source_frame() {
-    let frames = Arc::new(Mutex::new(Vec::new()));
-    let captured_frames = Arc::clone(&frames);
-    let control = RenderControl::new().with_progress(move |progress| {
-        captured_frames.lock().unwrap().push(progress.frame);
-    });
-    let mut output = Vec::new();
-    let mut sink = FfmpegFrameSink {
-        control: &control,
-        started: Instant::now(),
-        input_width: 1,
-        input_height: 1,
-        output_width: 1,
-        output_height: 1,
-        total: 2,
-        start_frame: 10,
-        frame_step: 3,
-        stdin: &mut output,
-    };
-
-    sink.consume(1, &[0, 0, 0, 255]).unwrap();
-
-    assert_eq!(*frames.lock().unwrap(), vec![13]);
-    assert_eq!(output, vec![0, 0, 0, 255]);
-}
-
-#[test]
 fn test_frame_range_streams_absolute_frames_in_order() {
-    if !ffmpeg_available() {
-        eprintln!("Skipping frame-range pipe test: FFmpeg is unavailable");
-        return;
-    }
     let temp = unique_temp_dir("frame_range");
     std::fs::create_dir_all(&temp).unwrap();
     let output = temp.join("range.mp4");
@@ -242,9 +209,10 @@ fn test_frame_range_streams_absolute_frames_in_order() {
         .with_frame_start(10)
         .with_frame_step(2)
         .with_concurrency(2)
+        .with_encoder_backend(EncoderBackend::Native)
         .with_control(control);
 
-    render_to_ffmpeg_pipe(&TinySkiaBackend::headless(), &config, move |frame| {
+    render_to_video(&TinySkiaBackend::headless(), &config, move |frame| {
         rendered_capture.lock().unwrap().push(frame);
         solid_scene(Color::rgb(frame as u8, 20, 30))(frame)
     })
