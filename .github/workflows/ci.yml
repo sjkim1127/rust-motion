@@ -141,6 +141,55 @@ jobs:
           -p rust-motion-h264dec -p rust-motion-mcp
           --features rust-motion-cli/ffmpeg-cli,rust-motion-rasterizer/ffmpeg-cli,rust-motion-media/ffmpeg-cli,rust-motion-renderer/ffmpeg-cli,rust-motion-media-container/ffmpeg-cli,rust-motion-media-hwaccel/ffmpeg-cli,rust-motion-hevc/ffmpeg-cli,rust-motion-h264dec/ffmpeg-cli,rust-motion-mcp/ffmpeg-cli
 
+  # ── 2b. GPU backend on real wgpu adapters ──────────────────────────────────
+  # Hosted runners have no GPU, so Linux uses lavapipe (software Vulkan) and Windows uses
+  # WARP (software Direct3D 12). They run the GPU code paths for real - shaders, pipelines,
+  # readback, CPU/GPU parity - but say nothing about hardware speed or hardware rounding.
+  # RUST_MOTION_REQUIRE_GPU=1 turns "no adapter" into a failure (empty or 0 means optional), so a missing driver cannot
+  # pass as a skipped test. macOS runs the same tests when the runner exposes a Metal device
+  # and skips them (visibly, in the log) when it does not.
+  gpu:
+    name: GPU backend (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-lavapipe
+            os: ubuntu-24.04
+            require_gpu: "1"
+          - label: windows-warp
+            os: windows-2025
+            require_gpu: "1"
+          - label: macos-metal
+            os: macos-15
+            require_gpu: ""
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      RUST_MOTION_REQUIRE_GPU: ${{ matrix.require_gpu }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust toolchain
+        uses: ./.github/actions/setup-rust
+
+      - name: Install software Vulkan driver (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
+          vulkaninfo --summary
+
+      - name: GPU backend unit tests
+        run: 'cargo test --locked -p rust-motion-rasterizer --features gpu --lib -- wgpu_backend:: render_ir::'
+
+      - name: CPU/GPU parity and differential tests
+        run: cargo test --locked -p rust-motion-rasterizer --features gpu --test gpu_cpu_parity --test differential_backends -- --nocapture
+
+      - name: Report the adapter
+        run: cargo run --locked -p rust-motion-cli --features gpu -- doctor
+
   # ── 3. TypeScript SDK and Remotion Bridge tests ───────────────────────────
   typescript_sdk:
     name: TypeScript SDK & Remotion Bridge

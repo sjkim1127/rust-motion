@@ -99,7 +99,8 @@ def render(
         height: Video height in pixels (must be even for video codecs)
         fps: Frames per second (default: 30.0)
         duration: Total length in frames (default: 180)
-        backend: 'native' (tiny-skia CPU) or 'gpu' (wgpu)
+        backend: 'native' (tiny-skia CPU), 'gpu' (wgpu), or 'auto' (GPU when a
+            hardware adapter works, otherwise native)
         codec: Output codec ('h264', 'h265', 'vp9', 'av1', 'prores', 'gif', 'png', etc.)
         frame_start: Starting frame number
         frame_end: Ending frame number (inclusive, None for full duration)

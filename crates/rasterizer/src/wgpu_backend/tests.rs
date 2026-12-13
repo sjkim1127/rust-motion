@@ -17,7 +17,12 @@ fn test_wgpu_backend_init() {
             assert_eq!(img.height(), 64);
         }
         Err(e) => {
-            // In CI / headless without GPU this is expected
+            // In CI / headless without GPU this is expected, unless the job
+            // declares that it has an adapter.
+            assert!(
+                !std::env::var("RUST_MOTION_REQUIRE_GPU").is_ok_and(|v| !v.is_empty() && v != "0"),
+                "RUST_MOTION_REQUIRE_GPU is set but no GPU adapter works: {e}"
+            );
             println!("GPU backend unavailable (expected in headless CI): {e}");
         }
     }
@@ -248,7 +253,14 @@ fn gpu_overlapping_texture_layer_composites_on_gpu() {
     let gpu_image = gpu
         .render_frame(&scene, &config)
         .expect("GPU render failed");
-    assert_eq!(gpu_image.as_raw(), cpu.as_raw());
+    // Apple GPUs match the CPU exactly; lavapipe rounds the 8-bit blend one level differently.
+    let max_diff = gpu_image
+        .as_raw()
+        .iter()
+        .zip(cpu.as_raw())
+        .map(|(a, b)| a.abs_diff(*b))
+        .max();
+    assert!(max_diff <= Some(1), "max channel difference: {max_diff:?}");
     let stats = gpu.render_stats();
     assert_eq!(stats.gpu_frames, 1);
     assert_eq!(stats.cpu_fallback_frames, 0);
@@ -4640,4 +4652,57 @@ fn gpu_render_stream_executes_blur_layer_without_full_frame_fallback() {
             .unwrap_or(0);
         assert!(max_diff <= 2, "stream blur frame {f} diff: {max_diff}");
     }
+}
+
+fn many_unique_text_scene(frame: u32) -> Scene {
+    Scene {
+        nodes: (0..80u32)
+            .map(|index| SceneNode::Text {
+                x: 40.0 + (index % 8) as f32 * 230.0,
+                y: 70.0 + (index / 8) as f32 * 92.0,
+                content: format!("Atlas text {frame:04} {index:02} Remotion parity"),
+                font_size: 28.0,
+                color: Color::WHITE,
+                font_weight: 400,
+                font_sources: Vec::new(),
+            })
+            .collect(),
+    }
+}
+
+/// Text that changes every frame (captions, counters) must not push a long
+/// render onto the CPU once the 2048x2048 glyph atlas has filled up. This
+/// needs no GPU adapter: it only exercises scene compilation.
+#[test]
+fn text_atlas_exhaustion_does_not_cause_permanent_cpu_fallback() {
+    let font = TinySkiaBackend::new();
+    // Enough unique strings to fill the atlas several times over.
+    for frame in 0..120 {
+        let scene = many_unique_text_scene(frame);
+        assert!(
+            compile_scene_with_path_mask(&scene, &font).is_some(),
+            "frame {frame} fell back to the CPU after the text atlas filled up"
+        );
+    }
+}
+
+#[test]
+fn gpu_keeps_rendering_text_after_atlas_exhaustion() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping atlas exhaustion test");
+        return;
+    };
+    let config = |frame| FrameConfig::new(1920, 1080, frame, 30.0);
+    for frame in 0..60 {
+        gpu.render_frame(&many_unique_text_scene(frame), &config(frame))
+            .unwrap();
+    }
+    let stats = gpu.render_stats();
+    assert_eq!(
+        stats.cpu_fallback_frames,
+        0,
+        "{:?}",
+        gpu.last_cpu_fallback_reason()
+    );
+    assert_eq!(stats.gpu_frames, 60);
 }

@@ -16,6 +16,11 @@
 - `rust-motion-h264dec`: a clean-room pure-Rust H.264/AVC decoder (progressive 4:2:0 8-bit Baseline/Main/High: CAVLC and CABAC, I/P/B slices, 8x8 transform, scaling matrices, weighted prediction, direct prediction). The rasterizer uses it for H.264 MP4/MOV input on every platform (VideoToolbox is still tried first on macOS), so H.264 sources no longer need `ffmpeg-cli`. Interlaced, 4:2:2/4:4:4, high bit depth, lossless, FMO/ASO and `cabac_init_idc` 1/2 streams are reported as unsupported.
 - `rust-motion-aacenc`: a pure-Rust AAC-LC encoder (long blocks, stereo/mono, no psychoacoustic model). Audio mixed into MP4 no longer needs macOS AudioToolbox or FFmpeg; AudioToolbox is still preferred on macOS.
 - Committed H.264 and HEVC MP4 fixtures let the default tests exercise the built-in decoders without FFmpeg. A separate CI job runs the `ffmpeg-cli` tests.
+- **GPU backend**: `--backend auto` uses the GPU when a hardware adapter initializes and falls back to the native CPU backend, printing the reason and reporting it as `backend_fallback_reason` in the `--json` render result. `--backend gpu` still fails if no adapter works. Software adapters (lavapipe, WARP, SwiftShader) do not count for `auto`. The default backend stays `native`.
+- `rust-motion doctor` and `inspect --backends` report the GPU adapter, graphics API, device type and driver, and whether the binary was built with the `gpu` feature.
+- Python: `backend="auto"`.
+- `WgpuBackend::adapter_info`, `probe_gpu_adapter` and `GpuAdapterInfo`; the example `gpu_profile` prints per-stage GPU timings next to the CPU render of the same scene.
+- CI job `GPU backend`: runs the GPU tests and the new CPU/GPU parity tests (`tests/gpu_cpu_parity.rs`) on Linux with lavapipe and on Windows with WARP, and on macOS when the runner has a Metal device. `RUST_MOTION_REQUIRE_GPU=1` makes a missing adapter fail instead of skip.
 
 ### Changed
 
@@ -23,6 +28,10 @@
 - `rust-motion doctor --json` gains an `ffmpeg_cli` field. Without the feature `ffmpeg` and `ffprobe` are always reported unavailable and are never executed.
 - The built-in encoder only writes MP4 (`.mp4`, `.m4v`, `.mov`); other output extensions are rejected instead of getting MP4 bytes.
 - `render_to_video`, `render_to_video_fallible` and `render_web_to_video_fallible` are the canonical names; `render_to_ffmpeg_pipe*` remain as aliases.
+- Release CLI binaries and Python wheels are built with the `gpu` feature. The default backend is unchanged.
+- The GPU backend only considers Metal, Vulkan and Direct3D 12 (not OpenGL), honors `WGPU_BACKEND` and `WGPU_POWER_PREF`, and reports an adapter that cannot run the renderer as an initialization error instead of a panic.
+- GPU `render_stream` renders frames the GPU path cannot handle on CPU worker threads while later frames continue, instead of one at a time on the calling thread. Output order is unchanged.
+- GPU layer-effect passes no longer wait for the GPU between passes; the host waits once, at readback.
 - **MCP (`rust-motion-mcp`)**: `preview_frame` decodes image and video assets instead of drawing every clip as a block. Register files with the new `asset_import` tool; only files inside the server's media root (its working directory by default, unless that is the file system root) can be read.
 - **MCP, breaking**: `clip_insert` rejects an `asset_id` that has not been registered with `asset_import`.
 - **MCP**: preview results list `preview_kind` (`media`, `mixed` or `schematic`), the media, placeholder and omitted clips, and the preview's limitations. The preview is still not a final render.
@@ -38,6 +47,10 @@
 - **Raster, breaking**: `Rgba8Image::new` is replaced by the checked `Rgba8Image::try_new`, which returns `AllocationError` instead of wrapping the byte count (#242).
 - **CMS**: `Curve::sample(1)` returns one sample at `x = 0` instead of NaN (#243).
 - **Rasterizer**: `Geometry3D::to_mesh` winds cube, cylinder and torus faces outward. The Scene3D software renderer used to cull their near faces and draw the far ones, so overlapping objects were layered wrongly and lit from the inside. `Mesh3D::cube` and `Mesh3D::torus` keep their winding for the legacy screen-space renderer.
+- GPU: gradients interpolated stop colors in linear light, so mid-gradient colors were brighter than the CPU render (mean difference of about 9-10 levels on a two-stop gradient). They now interpolate in sRGB like the CPU backend.
+- GPU: a radial gradient filled its whole bounding square; it now fills the disc like the CPU backend.
+- GPU: once the 2048x2048 text atlas filled up, every later frame with new text rendered on the CPU. The atlas is now reset and the frame retried.
+- GPU profiling counted frames rendered through the mixed GPU/CPU plan twice.
 
 ## 1.1.0 - 2026-11-23
 

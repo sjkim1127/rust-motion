@@ -234,7 +234,19 @@ fn cpu_sequential_reverse_and_random_frame_order_are_bit_exact() {
 #[test]
 fn wgpu_matches_cpu_and_is_order_deterministic() {
     let cpu = TinySkiaBackend::headless();
-    let wgpu = rust_motion_rasterizer::WgpuBackend::new().expect("WGPU adapter required");
+    let wgpu = match rust_motion_rasterizer::WgpuBackend::new() {
+        Ok(wgpu) => wgpu,
+        Err(error) => {
+            // Machines without a GPU adapter still run the default test suite.
+            // RUST_MOTION_REQUIRE_GPU makes the GPU CI jobs fail instead.
+            assert!(
+                !std::env::var("RUST_MOTION_REQUIRE_GPU").is_ok_and(|v| !v.is_empty() && v != "0"),
+                "RUST_MOTION_REQUIRE_GPU is set but no GPU adapter works: {error}"
+            );
+            eprintln!("skipped: no GPU adapter ({error})");
+            return;
+        }
+    };
     let cpu_outputs = render_order_corpus(&cpu);
     let wgpu_outputs = render_order_corpus(&wgpu);
 

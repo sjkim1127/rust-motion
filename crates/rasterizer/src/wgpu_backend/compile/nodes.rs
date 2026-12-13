@@ -11,6 +11,22 @@ pub(crate) fn compile_scene_with_path_mask(
     scene: &Scene,
     font: &TinySkiaBackend,
 ) -> Option<(Vec<DrawCommand>, Option<GpuPathMask>, u64)> {
+    let compiled = compile_scene_once(scene, font);
+    // A text atlas that ran out of packing space never frees it by itself, so
+    // every later frame with new text would fall back to the CPU. Frames
+    // compile one at a time per backend, so resetting between attempts cannot
+    // invalidate entries of another compiled frame; retry once on a clean
+    // atlas. A single frame larger than the atlas still falls back.
+    if compiled.is_none() && font.reset_exhausted_text_atlas() {
+        return compile_scene_once(scene, font);
+    }
+    compiled
+}
+
+fn compile_scene_once(
+    scene: &Scene,
+    font: &TinySkiaBackend,
+) -> Option<(Vec<DrawCommand>, Option<GpuPathMask>, u64)> {
     let mut commands = Vec::new();
     let mut path_mask = None;
     let mut asset_decode_ns = 0u64;

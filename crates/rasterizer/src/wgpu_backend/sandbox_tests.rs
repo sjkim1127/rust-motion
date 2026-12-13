@@ -165,6 +165,7 @@ fn image_node(src: &Path) -> SceneNode {
     }
 }
 
+#[cfg(feature = "ffmpeg-cli")]
 fn video_node(src: &Path) -> SceneNode {
     SceneNode::Video {
         src: src.display().to_string(),

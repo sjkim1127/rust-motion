@@ -122,6 +122,22 @@ fn vs_mesh(
     return VertexOutput(to_clip_position(transformed), vertex.position, iid, transformed);
 }
 
+// Stop colors are stored in linear light, but the CPU reference (and CSS)
+// interpolate gradients between the sRGB values the author wrote. Mixing in
+// linear light makes mid-gradient colors visibly brighter, so mix in sRGB and
+// convert back.
+fn mix_gradient_stops(a: vec4<f32>, b: vec4<f32>, amount: f32) -> vec4<f32> {
+    let a_srgb = vec3<f32>(linear_to_srgb(a.r), linear_to_srgb(a.g), linear_to_srgb(a.b));
+    let b_srgb = vec3<f32>(linear_to_srgb(b.r), linear_to_srgb(b.g), linear_to_srgb(b.b));
+    let mixed = mix(a_srgb, b_srgb, amount);
+    return vec4<f32>(
+        srgb_to_linear(mixed.r),
+        srgb_to_linear(mixed.g),
+        srgb_to_linear(mixed.b),
+        mix(a.a, b.a, amount),
+    );
+}
+
 fn gradient_color(instance_idx: u32, t: f32) -> vec4<f32> {
     let count = max(instances[instance_idx].kind_data.y, 1u);
     if t <= instances[instance_idx].stop_positions[0].x {
@@ -139,7 +155,7 @@ fn gradient_color(instance_idx: u32, t: f32) -> vec4<f32> {
         if t <= next_position {
             let span = max(next_position - previous_position, 0.000001);
             let amount = clamp((t - previous_position) / span, 0.0, 1.0);
-            return mix(previous_color, next_color, amount);
+            return mix_gradient_stops(previous_color, next_color, amount);
         }
         previous_position = next_position;
         previous_color = next_color;
@@ -377,8 +393,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     } else if shape_type == 3u {
         let center = shape.xy + shape.zw * 0.5;
         let radius = max(shape.z * 0.5, 0.000001);
-        let t = clamp(length(in.local_position - center) / radius, 0.0, 1.0);
+        let distance = length(in.local_position - center);
+        let t = clamp(distance / radius, 0.0, 1.0);
         col = gradient_color(in.instance_index, t);
+        // The gradient fills a disc, not its bounding square.
+        coverage = 1.0 - smoothstep(-0.75, 0.75, distance - radius);
     }
 
     col = apply_color_filters(col, instance);

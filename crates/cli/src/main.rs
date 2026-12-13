@@ -781,6 +781,7 @@ async fn main() -> anyhow::Result<()> {
                     "Temp Dir:    {} (writable: {})",
                     report.temp_dir.path, report.temp_dir.writable
                 );
+                println!("GPU:         {}", report.gpu.summary());
                 println!("HW Accel:    {}", report.hw_accel);
                 println!("Codecs:      {}", report.supported_codecs.join(", "));
                 println!("----------------------------");

@@ -157,6 +157,11 @@ impl TinySkiaBackend {
     }
 
     #[cfg(feature = "gpu")]
+    pub(crate) fn reset_exhausted_text_atlas(&self) -> bool {
+        self.font.reset_exhausted_text_atlas()
+    }
+
+    #[cfg(feature = "gpu")]
     pub(crate) fn take_text_atlas_snapshot(&self) -> crate::text_atlas::TextAtlasSnapshot {
         self.font.take_text_atlas_snapshot()
     }
