@@ -125,6 +125,8 @@ All of these target the same engine. Pick the one that fits your workflow.
 
 ### Rhai scripts — templates without compiling
 
+See the [Rhai script reference](docs/rhai.md) for time units, text styling and fonts.
+
 Sandboxed scripts for fast iteration and templating. This is `examples/hello.rhai`:
 
 ```rhai

@@ -4,6 +4,12 @@
 
 ### Added
 
+- **Rhai**: `text` and `text_box` take an optional style map for outlines and drop shadows, and `measure_text` returns the size of a line (#253).
+- **Rhai**: `ceil`, `pow`, `atan2`, and `floor`/`ceil`/`round` on integers (#251). `floor`, `round`, `abs`, `min` and `max` were already available.
+- **Rasterizer**: `text_outline_path_with_policy`, `measure_text_line_with_policy` and `synthetic_bold_radius`.
+- `docs/rhai.md`: media time units (seconds), how scenes are passed to functions, text styling and fonts (#254).
+- A warning when no loaded font has a character, so CJK text rendering as empty boxes is visible (#252).
+- The font file limit is now 128 MiB instead of 32 MiB, so system CJK collections load (#252).
 - **Rasterizer**: declarative 3D scene documents in `scene3d::document` (#249). Nodes are addressed by id and positioned by relation (`place.on`, `place.next_to`). The camera can frame nodes with a margin from a chosen view. `inspect` reports world bounds, screen boxes, frame clipping and bounding-box interpenetration, and `apply_patch` applies atomic edits. Unresolvable documents fail with typed errors (`missing_id`, `relation_cycle`, `empty_bounds`, and others). See `docs/scene3d-documents.md`.
 - **MCP**: `scene3d_create`, `scene3d_apply` and `scene3d_inspect` tools for those documents. glTF files are read through the media root sandbox. The tools do not render images.
 - **Composition**: `Scene3DEmitter::from_scene`.

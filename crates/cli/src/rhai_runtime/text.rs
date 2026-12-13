@@ -2,7 +2,224 @@
 
 use super::*;
 
+/// Keys of a text style map that select the face, not an effect.
+const FACE_KEYS: [&str; 2] = ["font", "bold"];
+
+const EFFECT_KEYS: [&str; 6] = [
+    "stroke_color",
+    "stroke_width",
+    "shadow_color",
+    "shadow_x",
+    "shadow_y",
+    "shadow_blur",
+];
+
+/// Outline and drop shadow parsed from a script's style map.
+pub(super) struct TextEffects {
+    /// Outline color and its visible width in pixels.
+    stroke: Option<(Color, f32)>,
+    shadow: Option<SceneShadow>,
+}
+
+impl TextEffects {
+    /// Parse `style`, rejecting keys that are neither effects nor in `extra`.
+    pub(super) fn from_map(style: &Map, extra: &[&str]) -> RhaiResult<Self> {
+        if let Some(key) = style
+            .keys()
+            .find(|key| !EFFECT_KEYS.contains(&key.as_str()) && !extra.contains(&key.as_str()))
+        {
+            let allowed: Vec<&str> = extra.iter().chain(&EFFECT_KEYS).copied().collect();
+            return Err(runtime_error(format!(
+                "unknown text style key '{key}'; expected one of {}",
+                allowed.join(", ")
+            )));
+        }
+        let stroke = if style.contains_key("stroke_color") || style.contains_key("stroke_width") {
+            let width = style_number(style, "stroke_width", 2.0)?;
+            if width < 0.0 {
+                return Err(runtime_error("stroke_width must not be negative".into()));
+            }
+            Some((style_color(style, "stroke_color")?, width))
+        } else {
+            None
+        };
+        let shadow = if EFFECT_KEYS
+            .iter()
+            .any(|key| key.starts_with("shadow_") && style.contains_key(*key))
+        {
+            let blur_sigma = style_number(style, "shadow_blur", 0.0)?;
+            if !(0.0..=100.0).contains(&blur_sigma) {
+                return Err(runtime_error(
+                    "shadow_blur must be between 0 and 100".into(),
+                ));
+            }
+            Some(SceneShadow {
+                offset_x: style_number(style, "shadow_x", 2.0)?,
+                offset_y: style_number(style, "shadow_y", 2.0)?,
+                blur_sigma,
+                color: style_color(style, "shadow_color")?,
+            })
+        } else {
+            None
+        };
+        Ok(Self { stroke, shadow })
+    }
+}
+
+fn style_number(style: &Map, key: &str, default: f32) -> RhaiResult<f32> {
+    style
+        .get(key)
+        .map_or(Ok(default), |value| dynamic_to_finite_f32(value, key))
+}
+
+/// Read a color from the style map, defaulting to black.
+fn style_color(style: &Map, key: &str) -> RhaiResult<Color> {
+    match style.get(key) {
+        None => Ok(Color::BLACK),
+        Some(value) => parse_color(
+            &value
+                .clone()
+                .into_string()
+                .map_err(|_| runtime_error(format!("{key} must be a color string")))?,
+        ),
+    }
+}
+
+pub(super) fn measure_text_map(
+    security: &MediaSecurityPolicy,
+    content: &str,
+    font_size: FLOAT,
+    font_source: &str,
+) -> RhaiResult<Map> {
+    let sources = match font_source.trim() {
+        "" => Vec::new(),
+        source => vec![source.to_string()],
+    };
+    let metrics = measure_text_line_with_policy(
+        content,
+        finite_f32("font size", font_size)?,
+        &sources,
+        security,
+    )
+    .map_err(|error| runtime_error(format!("failed to measure text: {error}")))?;
+    Ok([
+        ("width", metrics.width),
+        ("height", metrics.ascent + metrics.descent),
+        ("ascent", metrics.ascent),
+        ("descent", metrics.descent),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.into(), Dynamic::from(FLOAT::from(value))))
+    .collect())
+}
+
 impl SceneBuilder {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn text_styled(
+        &mut self,
+        security: &MediaSecurityPolicy,
+        x: FLOAT,
+        y: FLOAT,
+        content: ImmutableString,
+        font_size: FLOAT,
+        color: &str,
+        style: Map,
+    ) -> RhaiResult<()> {
+        let effects = TextEffects::from_map(&style, &FACE_KEYS)?;
+        let bold = match style.get("bold") {
+            None => false,
+            Some(value) => value
+                .as_bool()
+                .map_err(|_| runtime_error("bold must be true or false".into()))?,
+        };
+        let start = self.scene.nodes.len();
+        match style.get("font") {
+            None => self.push_text(
+                x,
+                y,
+                content,
+                font_size,
+                color,
+                if bold { 700 } else { 400 },
+            )?,
+            Some(value) => {
+                let font = value
+                    .clone()
+                    .into_immutable_string()
+                    .map_err(|_| runtime_error("font must be a path string".into()))?;
+                self.text_font(x, y, content, font_size, color, font)?;
+                if let Some(SceneNode::Text { font_weight, .. }) = self.scene.nodes.last_mut() {
+                    *font_weight = if bold { 700 } else { 400 };
+                }
+            }
+        }
+        self.apply_text_effects(security, start, &effects)
+    }
+
+    /// Add `effects` to the text nodes pushed since `start`.
+    pub(super) fn apply_text_effects(
+        &mut self,
+        security: &MediaSecurityPolicy,
+        start: usize,
+        effects: &TextEffects,
+    ) -> RhaiResult<()> {
+        let mut nodes = Vec::new();
+        for node in self.scene.nodes.split_off(start) {
+            if let (
+                Some((stroke, width)),
+                SceneNode::Text {
+                    x,
+                    y,
+                    content,
+                    font_size,
+                    font_weight,
+                    font_sources,
+                    ..
+                },
+            ) = (effects.stroke, &node)
+            {
+                // Synthetic bold grows the fill right and down, so the outline
+                // is centered on the thickened glyph.
+                let grow = synthetic_bold_radius(*font_weight) as f32 / 2.0;
+                if width > 0.0 && *font_size > 0.0 {
+                    let d = text_outline_path_with_policy(
+                        content,
+                        *x + grow,
+                        *y + grow,
+                        *font_size,
+                        font_sources,
+                        width + grow,
+                        security,
+                    )
+                    .map_err(|error| runtime_error(format!("failed to outline text: {error}")))?;
+                    nodes.push(SceneNode::Path {
+                        d,
+                        fill: Some(stroke),
+                        stroke: None,
+                        stroke_width: 0.0,
+                        opacity: 1.0,
+                    });
+                }
+            }
+            nodes.push(node);
+        }
+        match &effects.shadow {
+            // One layer, so a shadow never falls on a neighbouring line.
+            Some(shadow) if !nodes.is_empty() => self.scene.push(SceneNode::Layer {
+                opacity: 1.0,
+                blend_mode: Default::default(),
+                clip: None,
+                mask: None,
+                mask_mode: Default::default(),
+                filters: Vec::new(),
+                shadow: Some(shadow.clone()),
+                children: nodes,
+            }),
+            _ => self.scene.nodes.extend(nodes),
+        }
+        Ok(())
+    }
+
     pub(super) fn text(
         &mut self,
         x: FLOAT,

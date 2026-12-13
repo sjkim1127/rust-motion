@@ -44,7 +44,7 @@ impl RhaiComposition {
     /// This does not cover the files named by the returned scene; configure the
     /// rasterizer backend with the same policy for those.
     pub fn with_security_policy(mut self, security: MediaSecurityPolicy) -> Self {
-        register_text_box(&mut self.engine, security);
+        register_font_api(&mut self.engine, security);
         self
     }
 }
