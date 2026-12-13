@@ -30,7 +30,6 @@ const SCREEN: &str = "screen blend state drops the destination term (dst_factor 
 const MIN_MAX: &str = "darken and lighten use Min/Max blend states, wrong for translucent sources";
 const VIGNETTE: &str = "vignette is applied to each primitive instead of the composited layer";
 const NEAREST: &str = "image and video textures are sampled nearest, the CPU samples bilinearly";
-const METAL_FONT: &str = "the Metal executor rasterizes with a headless font cache: text is blocks";
 
 const KNOWN: &[Known] = &[
     known("wgpu", "screen", 15.0, SCREEN),
@@ -42,8 +41,6 @@ const KNOWN: &[Known] = &[
     known("wgpu", "fit_cover", 2.0, NEAREST),
     known("wgpu", "fit_fill", 2.0, NEAREST),
     known("wgpu", "h264_frame", 3.0, NEAREST),
-    known("metal", "sizes_and_weights", 55.0, METAL_FONT),
-    known("metal", "fractal_noise_between_2d", 11.0, METAL_FONT),
 ];
 
 pub fn find(backend: &str, name: &str) -> Option<&'static Known> {
