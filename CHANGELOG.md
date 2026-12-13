@@ -20,6 +20,7 @@
 - `rust-motion doctor` and `inspect --backends` report the GPU adapter, graphics API, device type and driver, and whether the binary was built with the `gpu` feature.
 - Python: `backend="auto"`.
 - `WgpuBackend::adapter_info`, `probe_gpu_adapter` and `GpuAdapterInfo`; the example `gpu_profile` prints per-stage GPU timings next to the CPU render of the same scene.
+- A renderer conformance suite (`crates/rasterizer/tests/conformance`) for CPU, WGPU and Metal with JSON reports and diff images (#166). The differences it found are listed in `docs/backends.md`.
 - CI job `GPU backend`: runs the GPU tests and the new CPU/GPU parity tests (`tests/gpu_cpu_parity.rs`) on Linux with lavapipe and on Windows with WARP, and on macOS when the runner has a Metal device. `RUST_MOTION_REQUIRE_GPU=1` makes a missing adapter fail instead of skip.
 
 ### Changed

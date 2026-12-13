@@ -157,12 +157,15 @@ jobs:
           - label: linux-lavapipe
             os: ubuntu-24.04
             require_gpu: "1"
+            features: gpu
           - label: windows-warp
             os: windows-2025
             require_gpu: "1"
+            features: gpu
           - label: macos-metal
             os: macos-15
             require_gpu: ""
+            features: gpu,metal
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -186,6 +189,20 @@ jobs:
 
       - name: CPU/GPU parity and differential tests
         run: cargo test --locked -p rust-motion-rasterizer --features gpu --test gpu_cpu_parity --test differential_backends -- --nocapture
+
+      # CPU, WGPU and (on macOS) Metal against the same fixtures and hand-computed pixels.
+      - name: Renderer conformance
+        run: cargo test --locked -p rust-motion-rasterizer --features ${{ matrix.features }} --test conformance -- --nocapture
+        env:
+          RUST_MOTION_CONFORMANCE_DIR: ${{ github.workspace }}/conformance
+
+      - name: Upload conformance report and diffs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: conformance-${{ matrix.label }}
+          path: conformance/
+          if-no-files-found: warn
 
       - name: Report the adapter
         run: cargo run --locked -p rust-motion-cli --features gpu -- doctor
