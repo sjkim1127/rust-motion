@@ -253,7 +253,14 @@ fn gpu_overlapping_texture_layer_composites_on_gpu() {
     let gpu_image = gpu
         .render_frame(&scene, &config)
         .expect("GPU render failed");
-    assert_eq!(gpu_image.as_raw(), cpu.as_raw());
+    // Apple GPUs match the CPU exactly; lavapipe rounds the 8-bit blend one level differently.
+    let max_diff = gpu_image
+        .as_raw()
+        .iter()
+        .zip(cpu.as_raw())
+        .map(|(a, b)| a.abs_diff(*b))
+        .max();
+    assert!(max_diff <= Some(1), "max channel difference: {max_diff:?}");
     let stats = gpu.render_stats();
     assert_eq!(stats.gpu_frames, 1);
     assert_eq!(stats.cpu_fallback_frames, 0);
