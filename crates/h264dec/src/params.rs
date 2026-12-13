@@ -271,7 +271,7 @@ impl Sps {
                 scaling = Some(parse_scaling_spec(&mut r, 8)?);
             }
         }
-        let log2_max_frame_num = r.read_ue()? + 4;
+        let log2_max_frame_num = r.read_ue()?.saturating_add(4);
         ensure!(log2_max_frame_num <= 16, "log2_max_frame_num out of range");
         let poc_type = r.read_ue()?;
         ensure!(poc_type <= 2, "pic_order_cnt_type out of range");
@@ -281,7 +281,7 @@ impl Sps {
         let mut offset_for_top_to_bottom_field = 0;
         let mut offset_for_ref_frame = Vec::new();
         if poc_type == 0 {
-            log2_max_poc_lsb = r.read_ue()? + 4;
+            log2_max_poc_lsb = r.read_ue()?.saturating_add(4);
             ensure!(
                 log2_max_poc_lsb <= 16,
                 "log2_max_pic_order_cnt_lsb out of range"
@@ -302,8 +302,8 @@ impl Sps {
         let max_num_ref_frames = r.read_ue()?;
         ensure!(max_num_ref_frames <= 16, "max_num_ref_frames out of range");
         let gaps_in_frame_num_allowed = r.read_flag()?;
-        let mb_width = r.read_ue()? + 1;
-        let map_units_h = r.read_ue()? + 1;
+        let mb_width = r.read_ue()?.saturating_add(1);
+        let map_units_h = r.read_ue()?.saturating_add(1);
         ensure!(
             mb_width <= 1024 && map_units_h <= 1024,
             "picture size out of range"
@@ -333,7 +333,8 @@ impl Sps {
             crop[2] = r.read_ue()?.saturating_mul(unit_y);
             crop[3] = r.read_ue()?.saturating_mul(unit_y);
             ensure!(
-                crop[0] + crop[1] < mb_width * 16 && crop[2] + crop[3] < mb_height * 16,
+                crop[0].saturating_add(crop[1]) < mb_width * 16
+                    && crop[2].saturating_add(crop[3]) < mb_height * 16,
                 "frame cropping exceeds the picture"
             );
         }
@@ -381,7 +382,7 @@ impl Sps {
 }
 
 fn parse_hrd(r: &mut BitReader) -> Result<()> {
-    let cpb_cnt = r.read_ue()? + 1;
+    let cpb_cnt = r.read_ue()?.saturating_add(1);
     ensure!(cpb_cnt <= 32, "cpb_cnt out of range");
     r.read_bits(8)?;
     for _ in 0..cpb_cnt {
@@ -512,13 +513,13 @@ impl Pps {
         if groups > 0 {
             return unsupported("FMO slice groups (num_slice_groups_minus1 > 0)");
         }
-        let l0 = r.read_ue()? + 1;
-        let l1 = r.read_ue()? + 1;
+        let l0 = r.read_ue()?.saturating_add(1);
+        let l1 = r.read_ue()?.saturating_add(1);
         ensure!(l0 <= 32 && l1 <= 32, "num_ref_idx_default out of range");
         let weighted_pred = r.read_flag()?;
         let weighted_bipred_idc = r.read_bits(2)?;
         ensure!(weighted_bipred_idc <= 2, "weighted_bipred_idc out of range");
-        let pic_init_qp = 26 + r.read_se()?;
+        let pic_init_qp = r.read_se()?.saturating_add(26);
         let _qs = r.read_se()?;
         ensure!((0..=51).contains(&pic_init_qp), "pic_init_qp out of range");
         let cqo0 = r.read_se()?;

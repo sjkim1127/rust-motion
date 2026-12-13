@@ -207,7 +207,7 @@ impl<'a> SliceDecoder<'a> {
             } else if !self.is_i() {
                 let run = self.br.read_ue()? as usize;
                 ensure!(
-                    addr + run <= total,
+                    addr.checked_add(run).is_some_and(|end| end <= total),
                     "mb_skip_run past the end of the picture"
                 );
                 for _ in 0..run {
@@ -1077,7 +1077,7 @@ impl<'a> SliceDecoder<'a> {
         let dx = self.br.read_se()?;
         let dy = self.br.read_se()?;
         ensure!(
-            dx.abs() <= 1 << 15 && dy.abs() <= 1 << 15,
+            dx.unsigned_abs() <= 1 << 15 && dy.unsigned_abs() <= 1 << 15,
             "mvd out of range"
         );
         Ok((dx, dy))

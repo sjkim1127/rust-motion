@@ -7,6 +7,9 @@
 - **Rasterizer**: declarative 3D scene documents in `scene3d::document` (#249). Nodes are addressed by id and positioned by relation (`place.on`, `place.next_to`). The camera can frame nodes with a margin from a chosen view. `inspect` reports world bounds, screen boxes, frame clipping and bounding-box interpenetration, and `apply_patch` applies atomic edits. Unresolvable documents fail with typed errors (`missing_id`, `relation_cycle`, `empty_bounds`, and others). See `docs/scene3d-documents.md`.
 - **MCP**: `scene3d_create`, `scene3d_apply` and `scene3d_inspect` tools for those documents. glTF files are read through the media root sandbox. The tools do not render images.
 - **Composition**: `Scene3DEmitter::from_scene`.
+- `rust-motion-h264dec`: a clean-room pure-Rust H.264/AVC decoder (progressive 4:2:0 8-bit Baseline/Main/High: CAVLC and CABAC, I/P/B slices, 8x8 transform, scaling matrices, weighted prediction, direct prediction). The rasterizer uses it for H.264 MP4/MOV input on every platform (VideoToolbox is still tried first on macOS), so H.264 sources no longer need `ffmpeg-cli`. Interlaced, 4:2:2/4:4:4, high bit depth, lossless, FMO/ASO and `cabac_init_idc` 1/2 streams are reported as unsupported.
+- `rust-motion-aacenc`: a pure-Rust AAC-LC encoder (long blocks, stereo/mono, no psychoacoustic model). Audio mixed into MP4 no longer needs macOS AudioToolbox or FFmpeg; AudioToolbox is still preferred on macOS.
+- Committed H.264 and HEVC MP4 fixtures let the default tests exercise the built-in decoders without FFmpeg. A separate CI job runs the `ffmpeg-cli` tests.
 
 ### Changed
 
@@ -17,12 +20,6 @@
 - **MCP (`rust-motion-mcp`)**: `preview_frame` decodes image and video assets instead of drawing every clip as a block. Register files with the new `asset_import` tool; only files inside the server's media root (its working directory by default, unless that is the file system root) can be read.
 - **MCP, breaking**: `clip_insert` rejects an `asset_id` that has not been registered with `asset_import`.
 - **MCP**: preview results list `preview_kind` (`media`, `mixed` or `schematic`), the media, placeholder and omitted clips, and the preview's limitations. The preview is still not a final render.
-
-### Added
-
-- `rust-motion-h264dec`: a clean-room pure-Rust H.264/AVC decoder (progressive 4:2:0 8-bit Baseline/Main/High: CAVLC and CABAC, I/P/B slices, 8x8 transform, scaling matrices, weighted prediction, direct prediction). The rasterizer uses it for H.264 MP4/MOV input on every platform (VideoToolbox is still tried first on macOS), so H.264 sources no longer need `ffmpeg-cli`. Interlaced, 4:2:2/4:4:4, high bit depth, lossless, FMO/ASO and `cabac_init_idc` 1/2 streams are reported as unsupported.
-- `rust-motion-aacenc`: a pure-Rust AAC-LC encoder (long blocks, stereo/mono, no psychoacoustic model). Audio mixed into MP4 no longer needs macOS AudioToolbox or FFmpeg; AudioToolbox is still preferred on macOS.
-- A committed HEVC MP4 fixture lets the default tests exercise the built-in HEVC decoder without FFmpeg. A separate CI job runs the `ffmpeg-cli` tests.
 
 ### Fixed
 

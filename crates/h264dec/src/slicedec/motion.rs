@@ -288,11 +288,11 @@ impl SliceDecoder<'_> {
                     ref0 = r0;
                     let pic0 = &self.refs[0][r0 as usize];
                     let pic1 = &self.refs[1][0];
-                    let td_raw = pic1.poc - pic0.poc;
+                    let td_raw = pic1.poc.saturating_sub(pic0.poc);
                     let (mv0, mv1) = if pic0.long_term || td_raw == 0 {
                         (mv_col, [0, 0])
                     } else {
-                        let tb = (self.cur_poc - pic0.poc).clamp(-128, 127);
+                        let tb = self.cur_poc.saturating_sub(pic0.poc).clamp(-128, 127);
                         let td = td_raw.clamp(-128, 127);
                         let tx = (16384 + (td / 2).abs()) / td;
                         let dsf = ((tb * tx + 32) >> 6).clamp(-1024, 1023);
@@ -326,11 +326,11 @@ impl SliceDecoder<'_> {
         for i in 0..n0 {
             for j in 0..n1 {
                 let (p0, p1) = (&self.refs[0][i], &self.refs[1][j]);
-                let td_raw = p1.poc - p0.poc;
+                let td_raw = p1.poc.saturating_sub(p0.poc);
                 if td_raw == 0 || p0.long_term || p1.long_term {
                     continue;
                 }
-                let tb = (self.cur_poc - p0.poc).clamp(-128, 127);
+                let tb = self.cur_poc.saturating_sub(p0.poc).clamp(-128, 127);
                 let td = td_raw.clamp(-128, 127);
                 let tx = (16384 + (td / 2).abs()) / td;
                 let dsf = ((tb * tx + 32) >> 6).clamp(-1024, 1023);

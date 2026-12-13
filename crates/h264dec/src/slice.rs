@@ -186,9 +186,9 @@ impl SliceHeader {
         if slice_type != SliceType::I {
             num_ref_idx = pps.num_ref_idx_default;
             if r.read_flag()? {
-                num_ref_idx[0] = r.read_ue()? + 1;
+                num_ref_idx[0] = r.read_ue()?.saturating_add(1);
                 if slice_type == SliceType::B {
-                    num_ref_idx[1] = r.read_ue()? + 1;
+                    num_ref_idx[1] = r.read_ue()?.saturating_add(1);
                 }
             }
             if slice_type != SliceType::B {
@@ -264,7 +264,7 @@ impl SliceHeader {
             cabac_init_idc = r.read_ue()?;
             ensure!(cabac_init_idc <= 2, "cabac_init_idc out of range");
         }
-        let slice_qp = pps.pic_init_qp + r.read_se()?;
+        let slice_qp = pps.pic_init_qp.saturating_add(r.read_se()?);
         ensure!((0..=51).contains(&slice_qp), "slice QP out of range");
         let mut disable_deblocking_filter_idc = 0;
         let mut alpha_c0_offset = 0;
@@ -276,8 +276,8 @@ impl SliceHeader {
                 "disable_deblocking_filter_idc"
             );
             if disable_deblocking_filter_idc != 1 {
-                alpha_c0_offset = r.read_se()? * 2;
-                beta_offset = r.read_se()? * 2;
+                alpha_c0_offset = r.read_se()?.saturating_mul(2);
+                beta_offset = r.read_se()?.saturating_mul(2);
                 ensure!(
                     (-12..=12).contains(&alpha_c0_offset) && (-12..=12).contains(&beta_offset),
                     "deblocking offsets out of range"

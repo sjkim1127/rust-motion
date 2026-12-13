@@ -24,7 +24,7 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
 | **Linear & Radial Gradients** | Supported | Supported | Supported | Normalized UV space |
 | **Text Layout & Shaping** | Supported | Via Glyph Atlas | Supported | Native uses Cosmyic/Fontdue; GPU uses texture atlas |
 | **Image Decoding (PNG, JPG, WebP)**| Supported | Supported | Supported | Native image cache; GPU texture cache |
-| **Video Decoding** | HEVC in MP4/MOV; H.264 on macOS | Same | Same | Built-in decoders; other codecs and containers (WebM, MKV, VP9, AV1) need the optional `ffmpeg-cli` feature, see [media support](media-support.md) |
+| **Video Decoding** | H.264 and HEVC in MP4/MOV | Same | Same | Built-in decoders; other codecs and containers (WebM, MKV, VP9, AV1) need the optional `ffmpeg-cli` feature, see [media support](media-support.md) |
 | **Lottie Vector Animations** | Supported | CPU Pre-raster | Supported | Headless vector rasterizer |
 | **GIF Animations** | Supported | Supported | Supported | Frame-indexed playback |
 | **Audio Keyframes & Mixing** | Supported | Supported (mixed on the CPU) | Supported | Mixed in Rust, encoded as AAC-LC into MP4 |

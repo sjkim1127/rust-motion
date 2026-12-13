@@ -138,7 +138,8 @@ jobs:
           cargo test --locked
           -p rust-motion-cli -p rust-motion-rasterizer -p rust-motion-media -p rust-motion-renderer
           -p rust-motion-media-container -p rust-motion-media-hwaccel -p rust-motion-hevc
-          --features rust-motion-cli/ffmpeg-cli,rust-motion-rasterizer/ffmpeg-cli,rust-motion-media/ffmpeg-cli,rust-motion-renderer/ffmpeg-cli,rust-motion-media-container/ffmpeg-cli,rust-motion-media-hwaccel/ffmpeg-cli,rust-motion-hevc/ffmpeg-cli
+          -p rust-motion-h264dec -p rust-motion-mcp
+          --features rust-motion-cli/ffmpeg-cli,rust-motion-rasterizer/ffmpeg-cli,rust-motion-media/ffmpeg-cli,rust-motion-renderer/ffmpeg-cli,rust-motion-media-container/ffmpeg-cli,rust-motion-media-hwaccel/ffmpeg-cli,rust-motion-hevc/ffmpeg-cli,rust-motion-h264dec/ffmpeg-cli,rust-motion-mcp/ffmpeg-cli
 
   # ── 3. TypeScript SDK and Remotion Bridge tests ───────────────────────────
   typescript_sdk:

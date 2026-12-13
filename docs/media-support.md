@@ -95,7 +95,7 @@ named file (see [security](security.md)).
 
 ## How this is tested
 
-The default test suite uses no external program. A small HEVC MP4 fixture and reference frames are
+The default test suite uses no external program. Small H.264 and HEVC MP4 fixtures and reference frames are
 committed under `crates/rasterizer/tests/fixtures/`. The tests that need FFmpeg to generate inputs or to
 cross-check output are compiled only with `ffmpeg-cli`, and CI runs them in a separate job that installs
 FFmpeg.

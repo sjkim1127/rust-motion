@@ -34,7 +34,7 @@
 
 ## 为什么选择 Rust Motion
 
-Rust Motion 把"帧号的函数"变成视频。它不驱动 Web 浏览器:每一帧都被构建为带类型的场景图,以原生方式光栅化,然后以流的形式送入 FFmpeg。
+Rust Motion 把"帧号的函数"变成视频。它不驱动 Web 浏览器:每一帧都被构建为带类型的场景图,以原生方式光栅化,然后由内置编码器完成编码。输出 H.264 MP4 不需要任何外部程序。
 
 - **无需浏览器。** 不需要 Chromium、Puppeteer 或 Electron。启动只是一次进程启动,一次渲染只是一个原生进程。
 - **结果确定。** CPU 光栅化器(`tiny-skia`)是参考实现:无论按顺序、倒序还是随机顺序渲染,相同的帧索引总是产生相同的像素。参见 [Backend Capabilities](docs/backends.md)。
@@ -52,7 +52,7 @@ Rust Motion 不是 Remotion 的即插即用替代品。两者做出了不同的�
 | 渲染 | React 渲染 DOM;无头 Chromium 捕获帧 | 场景图以原生方式光栅化(CPU,可选 GPU) |
 | 能绘制的内容 | 浏览器能绘制的一切:完整的 CSS、SVG、Canvas、Web 字体、React 库 | Scene IR 所支持的内容:形状、路径、文本、图像、视频、图层、滤镜、混合模式、Flexbox/Grid 布局 |
 | 创作方式 | TSX / React 组件 | Rust、Rhai、Python 或 TypeScript SDK(普通对象,**不是** JSX/React) |
-| 运行时体量 | Node + Chromium | 一个原生二进制文件 + FFmpeg |
+| 运行时体量 | Node + Chromium | 一个原生二进制文件(FFmpeg 仅用于可选扩展格式) |
 | 生态 | 庞大(Studio、Lambda、模板、社区) | 年轻且规模小 |
 
 如果你需要任意的 Web 内容或 React 生态,请选择 Remotion。如果场景可以用它的场景图表达,并且你在意内存、启动时间、确定性,或者想在一台机器上运行大量渲染,请选择 Rust Motion。哪些已经测量、哪些尚未测量,参见[基准测试](#基准测试)。
@@ -74,7 +74,7 @@ Rust Motion 遵循 [SemVer 1.x](docs/stability.md)。
 
 ## 安装
 
-编码视频需要 `PATH` 中有 FFmpeg 和 FFprobe。如果缺少 FFmpeg 或它执行失败,H.264 请求会回退到内置的纯 Rust 编码器(仅支持 H.264)。运行 `rust-motion doctor` 检查你的环境。
+不需要 FFmpeg 或 FFprobe。H.264 视频(含 AAC 音频)由内置代码编码,H.264 和 HEVC MP4 文件也由内置代码解码(progressive 8-bit 4:2:0 H.264;限制见[编解码器与容器支持](docs/media-support.md))。VP9、AV1、ProRes、GIF、WebM/MKV 以及非 macOS 平台的 H.265 输出需要启用可选 `ffmpeg-cli` 特性的构建并在 `PATH` 中提供 FFmpeg;未启用时会明确报错提示。参见[编解码器与容器支持](docs/media-support.md),并可运行 `rust-motion doctor` 检查环境。
 
 ### CLI
 
@@ -331,8 +331,8 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
                   └──────────────────┬──────────────────┘
                                      ▼  ordered frames
  ┌────────────────────────────────────────────────────────────────────────┐
- │ Encoder: FFmpeg pipe (libx264/x265, VP9, AV1, ProRes, GIF; VideoToolbox │
- │ / NVENC when available) — or built-in pure-Rust H.264 fallback          │
+ │ Encoder: built-in pure-Rust H.264 + MP4 (VideoToolbox H.264/HEVC on    │
+ │ macOS); optional `ffmpeg-cli` feature: FFmpeg for VP9/AV1/ProRes/GIF   │
  │ Stills: PNG, JPEG, WebP                                                │
  └────────────────────────────────────────────────────────────────────────┘
 ```
@@ -356,8 +356,9 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 | [`rust-motion-media`](crates/media) | 媒体探测、样本提取、音频可视化 |
 | [`rust-motion-audio-dsp`](crates/audio-dsp) | 音频效果与动态处理 |
 | [`rust-motion-charts`](crates/charts) | 动画柱状图、折线图和饼图 |
-| [`rust-motion-renderer`](crates/renderer) | 帧到视频的编码(FFmpeg 与纯 Rust 回退)、静态服务器 |
-| [`rust-motion-h264enc`](crates/h264enc) / [`hevc`](crates/hevc) | 纯 Rust H.264 编码器;HEVC 支持 |
+| [`rust-motion-renderer`](crates/renderer) | 帧到视频的编码(纯 Rust H.264;可选 FFmpeg)、静态服务器 |
+| [`rust-motion-h264enc`](crates/h264enc) / [`h264dec`](crates/h264dec) / [`hevc`](crates/hevc) | 纯 Rust H.264 编码器;H.264 与 HEVC 解码器 |
+| [`rust-motion-aacenc`](crates/aacenc) | 用于 MP4 音频的纯 Rust AAC-LC 编码器 |
 | [`rust-motion-project`](crates/project) | `.rust_motion.json` 项目 schema([格式](docs/project-format.md)) |
 | [`rust-motion-ts`](crates/ts) | TypeScript SDK(`@rust-motion/remotion`)及其原生桥 |
 | [`rust-motion-python`](crates/python) | Python SDK(PyO3) |

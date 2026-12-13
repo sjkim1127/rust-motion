@@ -34,7 +34,7 @@
 
 ## Rust Motion を選ぶ理由
 
-Rust Motion は、フレーム番号の関数を動画に変換します。Web ブラウザは動かしません。各フレームは型付きのシーングラフとして構築され、ネイティブにラスタライズされたあと、FFmpeg へストリーミングされます。
+Rust Motion は、フレーム番号の関数を動画に変換します。Web ブラウザは動かしません。各フレームは型付きのシーングラフとして構築され、ネイティブにラスタライズされたあと、組み込みエンコーダでエンコードされます。H.264 MP4 の出力に外部プログラムは不要です。
 
 - **ブラウザ不要。** Chromium、Puppeteer、Electron は不要です。起動はプロセスの立ち上げだけで、レンダリングは単一のネイティブプロセスで完結します。
 - **決定論的。** CPU ラスタライザ(`tiny-skia`)がリファレンス実装です。順方向でも、逆順でも、ランダムな順序でレンダリングしても、同じフレームインデックスは常に同じピクセルを生成します。[Backend Capabilities](docs/backends.md) を参照してください。
@@ -52,7 +52,7 @@ Rust Motion は Remotion の完全な代替ではありません。両者は異�
 | レンダリング | React が DOM をレンダリングし、ヘッドレス Chromium がフレームをキャプチャ | シーングラフをネイティブにラスタライズ(CPU、オプションで GPU) |
 | 描画できるもの | ブラウザが描けるものすべて: CSS 全般、SVG、Canvas、Web フォント、React ライブラリ | Scene IR がサポートするもの: シェイプ、パス、テキスト、画像、動画、レイヤー、フィルター、ブレンドモード、Flexbox/Grid レイアウト |
 | 制作方法 | TSX / React コンポーネント | Rust、Rhai、Python、または TypeScript SDK(プレーンなオブジェクトで、JSX/React では**ありません**) |
-| ランタイム規模 | Node + Chromium | ネイティブバイナリ 1 つ + FFmpeg |
+| ランタイム規模 | Node + Chromium | ネイティブバイナリ 1 つ(FFmpeg はオプションの追加形式用) |
 | エコシステム | 大規模(Studio、Lambda、テンプレート、コミュニティ) | 若く小規模 |
 
 任意の Web コンテンツや React エコシステムが必要なら Remotion を選んでください。シーンを Rust Motion のシーングラフで表現でき、メモリ、起動時間、決定性、1 台のマシンで多数のレンダリングを実行することを重視するなら Rust Motion を選んでください。何を測定し、何を測定していないかは[ベンチマーク](#ベンチマーク)を参照してください。
@@ -74,7 +74,7 @@ Rust Motion は [SemVer 1.x](docs/stability.md) に従います。
 
 ## インストール
 
-動画をエンコードするには、`PATH` 上に FFmpeg と FFprobe が必要です。FFmpeg がない場合や失敗した場合、H.264 のリクエストは組み込みのピュア Rust エンコーダ(H.264 のみ)にフォールバックします。`rust-motion doctor` を実行して環境を確認してください。
+FFmpeg や FFprobe は不要です。H.264 動画(AAC 音声を含む)は組み込みコードでエンコードされ、H.264 および HEVC の MP4 ファイルも組み込みコードでデコードされます(progressive 8-bit 4:2:0 H.264; 制限事項は[コーデックとコンテナのサポート](docs/media-support.md)を参照)。VP9、AV1、ProRes、GIF、WebM/MKV および macOS 以外での H.265 出力には、オプションの `ffmpeg-cli` 機能を有効にしたビルドと `PATH` 上の FFmpeg が必要で、無効な場合はその旨を示すエラーで失敗します。[コーデックとコンテナのサポート](docs/media-support.md)を参照し、`rust-motion doctor` で環境を確認してください。
 
 ### CLI
 
@@ -331,8 +331,8 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
                   └──────────────────┬──────────────────┘
                                      ▼  ordered frames
  ┌────────────────────────────────────────────────────────────────────────┐
- │ Encoder: FFmpeg pipe (libx264/x265, VP9, AV1, ProRes, GIF; VideoToolbox │
- │ / NVENC when available) — or built-in pure-Rust H.264 fallback          │
+ │ Encoder: built-in pure-Rust H.264 + MP4 (VideoToolbox H.264/HEVC on    │
+ │ macOS); optional `ffmpeg-cli` feature: FFmpeg for VP9/AV1/ProRes/GIF   │
  │ Stills: PNG, JPEG, WebP                                                │
  └────────────────────────────────────────────────────────────────────────┘
 ```
@@ -356,8 +356,9 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 | [`rust-motion-media`](crates/media) | メディアのプローブ、サンプル抽出、オーディオ可視化 |
 | [`rust-motion-audio-dsp`](crates/audio-dsp) | オーディオエフェクトとダイナミクス |
 | [`rust-motion-charts`](crates/charts) | アニメーションする棒グラフ、折れ線グラフ、円グラフ |
-| [`rust-motion-renderer`](crates/renderer) | フレームから動画へのエンコード(FFmpeg とピュア Rust フォールバック)、静的サーバー |
-| [`rust-motion-h264enc`](crates/h264enc) / [`hevc`](crates/hevc) | ピュア Rust の H.264 エンコーダ。HEVC サポート |
+| [`rust-motion-renderer`](crates/renderer) | フレームから動画へのエンコード(ピュア Rust H.264、オプションで FFmpeg)、静的サーバー |
+| [`rust-motion-h264enc`](crates/h264enc) / [`h264dec`](crates/h264dec) / [`hevc`](crates/hevc) | ピュア Rust の H.264 エンコーダ。H.264・HEVC デコーダ |
+| [`rust-motion-aacenc`](crates/aacenc) | MP4 音声用のピュア Rust AAC-LC エンコーダ |
 | [`rust-motion-project`](crates/project) | `.rust_motion.json` プロジェクトスキーマ([フォーマット](docs/project-format.md)) |
 | [`rust-motion-ts`](crates/ts) | TypeScript SDK(`@rust-motion/remotion`)とそのネイティブブリッジ |
 | [`rust-motion-python`](crates/python) | Python SDK(PyO3) |
