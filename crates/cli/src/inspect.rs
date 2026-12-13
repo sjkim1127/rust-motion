@@ -32,11 +32,23 @@ pub fn run_inspect_backends() -> Vec<BackendCapability> {
             status: "supported".into(),
             description: "High-performance browser-free CPU rasterizer with deterministic frame evaluation (reference backend)".into(),
         },
-        BackendCapability {
-            name: "gpu".into(),
-            tier: "experimental".into(),
-            status: "experimental".into(),
-            description: "Hardware-accelerated WGPU pipeline with GPU texture cache and compositor (driver-dependent)".into(),
+        {
+            let gpu = crate::gpu_report::check_gpu();
+            BackendCapability {
+                name: "gpu".into(),
+                tier: "experimental".into(),
+                status: if !gpu.compiled {
+                    "not compiled (--features gpu)".into()
+                } else if gpu.available {
+                    "available".into()
+                } else {
+                    "unavailable".into()
+                },
+                description: format!(
+                    "Hardware-accelerated WGPU pipeline (Metal, Vulkan, DX12) with GPU texture cache and compositor; unsupported effects fall back to the CPU rasterizer. Adapter: {}",
+                    gpu.summary()
+                ),
+            }
         },
         BackendCapability {
             name: "metal".into(),

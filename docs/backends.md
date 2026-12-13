@@ -8,8 +8,8 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
 | :--- | :--- | :--- | :--- | :--- |
 | **`native`** | **Reference (Tier 1)** | **Supported (Production Ready)** | **100% Deterministic (Bit-exact CPU)** | Default CLI & server renders, CI/CD, headless automated pipelines |
 | **`browser`** | **Compatibility (Tier 2)** | **Supported with Fallback** | Browser engine dependent | Complex Web/DOM animations, Remotion parity, Three.js/WebGL exports |
-| **`auto`** | **Hybrid Orchestrator** | **Supported (Production Ready)** | Dynamic by sub-scene | Automatic routing: Native for motion graphics/subtitles (10x faster), Chromium for Web/3D |
-| **`gpu`** | **Accelerated (Tier 2)** | **Experimental** | Hardware- & driver-dependent | Real-time interactive previews, high-throughput batch encoding |
+| **`auto`** | **Hybrid Orchestrator** | **Supported (Production Ready)** | Dynamic by sub-scene and machine | Automatic routing: the GPU backend when a hardware adapter works (otherwise Native) for motion graphics/subtitles, Chromium for Web/3D |
+| **`gpu`** | **Accelerated (Tier 2)** | **Experimental** | Hardware- & driver-dependent | Scenes made of shapes, text, images, video and the effects listed in section 3.2 |
 
 
 ---
@@ -28,8 +28,8 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
 | **Lottie Vector Animations** | Supported | CPU Pre-raster | Supported | Headless vector rasterizer |
 | **GIF Animations** | Supported | Supported | Supported | Frame-indexed playback |
 | **Audio Keyframes & Mixing** | Supported | Supported (mixed on the CPU) | Supported | Mixed in Rust, encoded as AAC-LC into MP4 |
-| **Filter Effects (Blur, Opacity)** | Supported | Supported | Supported | Native gaussian kernel; GPU post-pass |
-| **Transforms (Rotate, Scale, 3D)** | Supported | Supported | Supported | 4x4 affine transform matrix |
+| **Filter Effects** | All filters | Opacity, Brightness, Contrast, Saturation, Grayscale, Invert, HueRotate, Tint, Duotone, ColorGrading, Vignette, and a single Blur; other filters render that frame on the CPU | Supported | See section 3.2 |
+| **Transforms (Rotate, Scale, 3D)** | Supported | 2D transforms; `Scene3D` and `FractalNoise` render on the CPU | Supported | 2D affine transforms |
 
 ---
 
@@ -45,13 +45,26 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
 
 ### 3.2 `gpu` — Accelerated WGPU Backend
 
-- **Engine**: Hardware-accelerated rendering using `wgpu` (Metal on macOS, Vulkan/VAAPI on Linux, DirectX 12 on Windows).
+- **Engine**: `wgpu` 22, using only the primary graphics APIs: Metal on macOS, Vulkan on Linux, Direct3D 12 or Vulkan on Windows. The OpenGL backend is never selected because the renderer needs compute shaders and storage buffers in vertex shaders. `WGPU_BACKEND` (for example `vulkan`, `dx12`, `metal`) and `WGPU_POWER_PREF` override the defaults.
+- **Availability**: the `gpu` Cargo feature is off for library builds. The release CLI binaries and the Python wheels are built with it. Without a usable adapter (headless CI, containers, no driver) the backend fails to initialize; it does not render in software by accident.
 - **Architecture**:
-  - Double-buffered command submission and readback pipeline.
-  - Dedicated GPU texture cache for video frames, static images, and text glyph atlases.
-  - Asynchronous CPU residual fence synchronization.
-- **Fallback Policy**: When GPU hardware initialization fails or unsupported primitives are encountered, the renderer falls back to CPU rasterization with explicit telemetry logging.
-- **Driver Caveats**: Driver-level floating point rounding differences may cause sub-pixel differences between different GPU hardware vendors (e.g. Apple Silicon vs NVIDIA vs AMD).
+  - Double-buffered command submission and readback pipeline for `render_stream`.
+  - GPU texture cache for images and video frames, and a glyph atlas for text. The atlas is reset between frames when it fills up, so text that changes every frame stays on the GPU.
+  - Layer effects are encoded back to back and the host waits only for the final readback.
+- **Selection policy**:
+  - `--backend native` (the default) always uses the CPU rasterizer, which is the deterministic reference.
+  - `--backend auto` uses the GPU when a hardware adapter initializes and renders on the native backend otherwise. A software adapter (lavapipe, WARP, SwiftShader) counts as unavailable. When `auto` settles for the CPU it prints the reason to stderr and reports it as `backend_fallback_reason` in the `--json` render result.
+  - `--backend gpu` never degrades silently: if no adapter works the command fails with the reason. A software adapter is accepted and a warning is logged.
+  - `rust-motion doctor` and `rust-motion inspect --backends` show the adapter, graphics API, device type and driver.
+- **Per-frame CPU fallback**: scenes the GPU path does not implement are rendered by the CPU rasterizer on worker threads while later frames continue, and the frames reach the encoder in order. Every such frame is counted (`cpu_fallback_frames` in the render statistics) with the last reason available as `last_cpu_fallback_reason()`. A scene is rendered on the CPU entirely when it contains any of:
+  - a layer filter other than those in the capability matrix, or a layer shadow;
+  - `Scene3D`, `FractalNoise`, `AnimatedStroke` or `VectorShape` nodes;
+  - a blend mode other than Normal, Multiply, Screen, Darken and Lighten;
+  - a frame larger than the adapter's maximum texture size.
+  A scene that falls back on every frame renders at CPU speed, and on the GPU path those frames use worker threads instead of the native backend's frame-parallel renderer, so `--backend native` can be faster for such compositions. Check `cpu_fallback_frames` before choosing.
+- **Driver Caveats**: Driver-level floating point rounding differences may cause sub-pixel differences between different GPU hardware vendors (e.g. Apple Silicon vs NVIDIA vs AMD). `tests/gpu_cpu_parity.rs` bounds the mean per-channel difference from the CPU render; it does not promise identical bytes.
+- **Test coverage**: unit tests, the CPU/GPU parity tests and the differential tests run in CI on Linux (lavapipe) and Windows (WARP) with `RUST_MOTION_REQUIRE_GPU=1`, so a missing driver fails the job. Software adapters verify correctness only; they say nothing about hardware speed. The macOS job runs them when the runner exposes a Metal device. Without an adapter the tests print a skip notice and pass, so a plain `cargo test` works everywhere.
+- **Measuring**: `cargo run --release -p rust-motion-rasterizer --features gpu --example gpu_profile` renders several scenes through `render_stream`, prints the per-stage time table and compares each with the single-threaded CPU render on your machine.
 
 ### 3.3 `browser` — Headless Browser & WebCodecs
 

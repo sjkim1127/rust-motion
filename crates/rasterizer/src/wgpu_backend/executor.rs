@@ -292,6 +292,10 @@ impl WgpuBackend {
             }
         }
 
+        // GPU-only passes are submitted back to back without waiting: the queue
+        // executes submissions in order, so a later pass sees the earlier pass's
+        // output. The only host synchronization is the final readback (and CPU
+        // islands, which write to the queue rather than read from it).
         let mut gpu_passes = 0usize;
         let mut compute_passes = 0usize;
         let mut cpu_island_passes = 0usize;
@@ -371,7 +375,7 @@ impl WgpuBackend {
                         let slot = slot_arc.lock().map_err(|_| {
                             RasterError::Init("GPU layer resource mutex poisoned".into())
                         })?;
-                        let submitted = self.submit_frame_to_slot(FrameSubmission {
+                        self.submit_frame_to_slot(FrameSubmission {
                             commands: &commands,
                             path_mask: final_mask.as_ref(),
                             width: dst_w,
@@ -381,9 +385,6 @@ impl WgpuBackend {
                             shader_suffix: None,
                             readback: false,
                         })?;
-                        self.ctx
-                            .device
-                            .poll(wgpu::Maintain::wait_for(submitted.submission_index));
 
                         let Some(Surface::GpuTexture(dst_surf)) = surfaces.get(&dst_id) else {
                             unreachable!();
@@ -404,11 +405,10 @@ impl WgpuBackend {
                                         depth_or_array_layers: 1,
                                     },
                                 );
-                                let sub = self.ctx.queue.submit(Some(encoder.finish()));
-                                self.ctx.device.poll(wgpu::Maintain::wait_for(sub));
+                                self.ctx.queue.submit(Some(encoder.finish()));
                             }
                             ClearOp::Load => {
-                                let sub = self.composite_external_texture_view(
+                                self.composite_external_texture_view(
                                     &slot.texture_view,
                                     &dst_surf.view,
                                     dst_w,
@@ -417,7 +417,6 @@ impl WgpuBackend {
                                     1.0,
                                     true,
                                 )?;
-                                self.ctx.device.poll(wgpu::Maintain::wait_for(sub));
                             }
                         }
                         gpu_passes += 1;
@@ -451,11 +450,10 @@ impl WgpuBackend {
                                         depth_or_array_layers: 1,
                                     },
                                 );
-                                let sub = self.ctx.queue.submit(Some(encoder.finish()));
-                                self.ctx.device.poll(wgpu::Maintain::wait_for(sub));
+                                self.ctx.queue.submit(Some(encoder.finish()));
                             }
                             ClearOp::Load => {
-                                let sub = self.composite_external_texture_view(
+                                self.composite_external_texture_view(
                                     &tmp_view,
                                     &dst_surf.view,
                                     dst_w,
@@ -464,7 +462,6 @@ impl WgpuBackend {
                                     1.0,
                                     true,
                                 )?;
-                                self.ctx.device.poll(wgpu::Maintain::wait_for(sub));
                             }
                         }
                         cpu_island_passes += 1;
@@ -554,8 +551,8 @@ impl WgpuBackend {
                             });
                         }
                     }
-                    let sub = self.ctx.queue.submit(Some(encoder.finish()));
-                    self.ctx.device.poll(wgpu::Maintain::wait_for(sub));
+                    self.ctx.queue.submit(Some(encoder.finish()));
+
                     self.compute_pass_count.fetch_add(1, Ordering::Relaxed);
                     compute_passes += 1;
                     gpu_passes += 1;
@@ -625,11 +622,10 @@ impl WgpuBackend {
                                     depth_or_array_layers: 1,
                                 },
                             );
-                            let sub = self.ctx.queue.submit(Some(encoder.finish()));
-                            self.ctx.device.poll(wgpu::Maintain::wait_for(sub));
+                            self.ctx.queue.submit(Some(encoder.finish()));
                         }
                         ClearOp::Load => {
-                            let sub = self.composite_external_texture_view(
+                            self.composite_external_texture_view(
                                 &tmp_view,
                                 &dst_surf.view,
                                 dst_surf.width,
@@ -638,7 +634,6 @@ impl WgpuBackend {
                                 1.0,
                                 false,
                             )?;
-                            self.ctx.device.poll(wgpu::Maintain::wait_for(sub));
                         }
                     }
                     gpu_passes += 1;
@@ -659,7 +654,7 @@ impl WgpuBackend {
                             })
                         }
                     };
-                    let sub = self.composite_external_texture_view(
+                    self.composite_external_texture_view(
                         &src_surf.view,
                         &dst_surf.view,
                         dst_surf.width,
@@ -668,7 +663,7 @@ impl WgpuBackend {
                         *opacity,
                         true,
                     )?;
-                    self.ctx.device.poll(wgpu::Maintain::wait_for(sub));
+
                     gpu_passes += 1;
                 }
 
@@ -706,8 +701,8 @@ impl WgpuBackend {
                             depth_or_array_layers: 1,
                         },
                     );
-                    let sub = self.ctx.queue.submit(Some(encoder.finish()));
-                    self.ctx.device.poll(wgpu::Maintain::wait_for(sub));
+                    self.ctx.queue.submit(Some(encoder.finish()));
+
                     gpu_passes += 1;
                 }
 

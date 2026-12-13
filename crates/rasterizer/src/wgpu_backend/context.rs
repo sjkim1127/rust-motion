@@ -47,6 +47,7 @@ pub(crate) struct GpuContext {
     pub(crate) instance_layout: wgpu::BindGroupLayout,
     pub(crate) image_layout: wgpu::BindGroupLayout,
     pub(crate) path_mask_layout: wgpu::BindGroupLayout,
+    pub(crate) adapter_info: super::adapter::GpuAdapterInfo,
     pub(crate) max_texture_dimension_2d: u32,
     pub(crate) supports_timestamp_queries: bool,
     pub(crate) timestamp_period: f32,
@@ -58,24 +59,22 @@ impl GpuContext {
     }
 
     async fn new_async() -> Result<Self, RasterError> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..Default::default()
-        });
-
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: None,
-                force_fallback_adapter: false,
-            })
-            .await
-            .ok_or_else(|| {
-                RasterError::Init(
-                    "No GPU adapter found. Ensure a GPU is available or use --backend native."
-                        .into(),
-                )
-            })?;
+        let instance = super::adapter::create_instance();
+        let adapter = super::adapter::request_adapter(&instance).await?;
+        let adapter_info = super::adapter::GpuAdapterInfo::from_wgpu(&adapter.get_info());
+        tracing::info!(
+            adapter = %adapter_info.name,
+            backend = %adapter_info.backend,
+            device_type = %adapter_info.device_type,
+            driver = %adapter_info.driver,
+            "selected GPU adapter"
+        );
+        if adapter_info.is_software {
+            tracing::warn!(
+                adapter = %adapter_info.name,
+                "GPU adapter renders on the CPU; the native backend is usually faster"
+            );
+        }
 
         let limits = adapter.limits();
         let max_texture_dimension_2d = limits.max_texture_dimension_2d;
@@ -99,6 +98,12 @@ impl GpuContext {
             )
             .await
             .map_err(|e| RasterError::Init(format!("GPU device creation failed: {e}")))?;
+
+        // Pipeline and shader creation reports problems as validation errors,
+        // which wgpu turns into a panic unless captured. Capture them so an
+        // adapter that cannot run the renderer is a normal init failure the
+        // caller can fall back from.
+        device.push_error_scope(wgpu::ErrorFilter::Validation);
 
         let timestamp_period = if supports_timestamp_queries {
             queue.get_timestamp_period()
@@ -646,6 +651,13 @@ impl GpuContext {
             cache: None,
         });
 
+        if let Some(error) = device.pop_error_scope().await {
+            return Err(RasterError::Init(format!(
+                "GPU adapter '{}' ({}) cannot run the renderer: {error}",
+                adapter_info.name, adapter_info.backend
+            )));
+        }
+
         Ok(Self {
             device: Arc::new(device),
             queue: Arc::new(queue),
@@ -685,6 +697,7 @@ impl GpuContext {
             instance_layout,
             image_layout,
             path_mask_layout,
+            adapter_info,
             max_texture_dimension_2d,
             supports_timestamp_queries,
             timestamp_period,

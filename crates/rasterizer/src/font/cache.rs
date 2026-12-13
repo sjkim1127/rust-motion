@@ -341,6 +341,16 @@ impl FontCache {
             .take_snapshot()
     }
 
+    /// Reset the text atlas if it ran out of packing space. Returns whether a
+    /// reset happened; only call between frames.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn reset_exhausted_text_atlas(&self) -> bool {
+        self.atlas
+            .lock()
+            .expect("text atlas lock poisoned")
+            .reset_if_exhausted()
+    }
+
     #[allow(dead_code)]
     pub(crate) fn text_atlas_entry(&self, key: &str) -> Option<AtlasEntry> {
         self.atlas

@@ -145,6 +145,22 @@ pub(crate) struct InFlight {
     pub(crate) compile_encode_ns: u64,
 }
 
+/// A frame rendered by the CPU fallback on a worker thread. The stream keeps
+/// these in submission order alongside GPU frames so output order is unchanged
+/// while several fallback frames render in parallel.
+pub(crate) struct PendingCpuFrame {
+    pub(crate) frame_idx: u32,
+    pub(crate) rx:
+        std::sync::mpsc::Receiver<Result<(image::RgbaImage, u64), crate::backend::RasterError>>,
+    pub(crate) frame_started: std::time::Instant,
+    pub(crate) scene_eval_ns: u64,
+}
+
+pub(crate) enum PendingFrame {
+    Gpu(InFlight),
+    Cpu(PendingCpuFrame),
+}
+
 pub(crate) type GpuResourcePool = Mutex<HashMap<(u32, u32), Arc<Mutex<GpuFrameResources>>>>;
 pub(crate) type GpuLayerResourcePool = Mutex<HashMap<(u32, u32), Arc<Mutex<GpuFrameSlot>>>>;
 

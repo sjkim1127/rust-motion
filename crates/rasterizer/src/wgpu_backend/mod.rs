@@ -1,6 +1,7 @@
 //! GPU rasterizer backend using `wgpu`.
 #![cfg(feature = "gpu")]
 
+pub(crate) mod adapter;
 pub(crate) mod compile;
 pub(crate) mod compute;
 pub(crate) mod context;
@@ -16,6 +17,7 @@ mod sandbox_tests;
 #[cfg(test)]
 mod tests;
 
+pub use adapter::{probe_gpu_adapter, GpuAdapterInfo};
 pub(crate) use compile::*;
 pub(crate) use context::*;
 pub use metrics::{
@@ -139,6 +141,11 @@ impl WgpuBackend {
             profiling_enabled: AtomicBool::new(false),
             profile_samples: Mutex::new(Vec::new()),
         })
+    }
+
+    /// The adapter this backend renders on.
+    pub fn adapter_info(&self) -> &GpuAdapterInfo {
+        &self.ctx.adapter_info
     }
 
     /// Return the number of frames rendered by WGPU and by the CPU fallback,
@@ -442,65 +449,84 @@ impl RasterizerBackend for WgpuBackend {
         // Keep the whole readback ring occupied before waiting. The previous
         // implementation retained only one in-flight frame, which serialized
         // GPU submission with map/readback and left two persistent slots idle.
-        let mut in_flight = std::collections::VecDeque::with_capacity(RING_BUFFER_SIZE);
+        //
+        // Frames the GPU path cannot compile are rendered by the CPU rasterizer
+        // on worker threads while later frames keep going, then drained in
+        // submission order. Rendering them inline would serialize every fallback
+        // frame on this thread, which is slower than the multi-threaded native
+        // backend for scenes that need an unsupported effect.
+        let max_cpu_workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        let max_pending = RING_BUFFER_SIZE + max_cpu_workers;
+        let mut pending: std::collections::VecDeque<PendingFrame> =
+            std::collections::VecDeque::with_capacity(max_pending);
+        let mut gpu_seq = 0usize;
         let mut scratch = Vec::new();
 
-        for frame in 0..total {
-            let frame_started = Instant::now();
-            let decode_before = if is_profiling {
-                self.video_decode_ns.load(Ordering::Relaxed)
-            } else {
-                0
-            };
-            let upload_ns_before = if is_profiling {
-                self.texture_upload_ns.load(Ordering::Relaxed)
-                    + self.text_atlas_upload_ns.load(Ordering::Relaxed)
-            } else {
-                0
-            };
-            let upload_bytes_before = if is_profiling {
-                self.gpu_texture_upload_bytes.load(Ordering::Relaxed)
-                    + self.text_atlas_upload_bytes.load(Ordering::Relaxed)
-            } else {
-                0
-            };
+        std::thread::scope(|scope| -> Result<(), RasterError> {
+            for frame in 0..total {
+                let frame_started = Instant::now();
+                let decode_before = if is_profiling {
+                    self.video_decode_ns.load(Ordering::Relaxed)
+                } else {
+                    0
+                };
+                let upload_ns_before = if is_profiling {
+                    self.texture_upload_ns.load(Ordering::Relaxed)
+                        + self.text_atlas_upload_ns.load(Ordering::Relaxed)
+                } else {
+                    0
+                };
+                let upload_bytes_before = if is_profiling {
+                    self.gpu_texture_upload_bytes.load(Ordering::Relaxed)
+                        + self.text_atlas_upload_bytes.load(Ordering::Relaxed)
+                } else {
+                    0
+                };
 
-            let scene_eval_start = if is_profiling {
-                Some(Instant::now())
-            } else {
-                None
-            };
-            let scene = scene_fn(frame)?;
-            let scene_eval_ns = scene_eval_start
-                .map(|t| t.elapsed().as_nanos() as u64)
-                .unwrap_or(0);
+                let scene_eval_start = if is_profiling {
+                    Some(Instant::now())
+                } else {
+                    None
+                };
+                let scene = scene_fn(frame)?;
+                let scene_eval_ns = scene_eval_start
+                    .map(|t| t.elapsed().as_nanos() as u64)
+                    .unwrap_or(0);
 
-            let cfg = config_fn(frame);
+                let cfg = config_fn(frame);
 
-            let encode_start = if is_profiling {
-                Some(Instant::now())
-            } else {
-                None
-            };
-            let Some((commands, path_mask, asset_decode_ns)) =
-                compile_scene_with_path_mask(&scene, &self.fallback)
-            else {
-                while let Some(prev) = in_flight.pop_front() {
-                    self.drain_slot(prev, &res, width, height, &mut scratch, sink)?;
-                }
-                if let Ok(plan) = self.compile_render_plan(&scene, &cfg) {
-                    let is_single_cpu_island = plan.pass_order.len() == 1
-                        && plan
-                            .pass_order
-                            .first()
-                            .and_then(|pid| plan.graph.pass(*pid))
-                            .is_some_and(|p| {
-                                matches!(p.op, crate::render_ir::PassOp::CpuIsland { .. })
-                            });
-                    if !is_single_cpu_island {
+                let encode_start = if is_profiling {
+                    Some(Instant::now())
+                } else {
+                    None
+                };
+                let Some((commands, path_mask, asset_decode_ns)) =
+                    compile_scene_with_path_mask(&scene, &self.fallback)
+                else {
+                    let plan = self.compile_render_plan(&scene, &cfg).ok();
+                    let multi_pass_plan = plan.as_ref().filter(|plan| {
+                        !(plan.pass_order.len() == 1
+                            && plan
+                                .pass_order
+                                .first()
+                                .and_then(|pid| plan.graph.pass(*pid))
+                                .is_some_and(|p| {
+                                    matches!(p.op, crate::render_ir::PassOp::CpuIsland { .. })
+                                }))
+                    });
+                    if let Some(plan) = multi_pass_plan {
+                        // Mixed GPU/CPU plans use the GPU executor, which owns the
+                        // device exclusively; finish everything in flight first.
+                        while let Some(prev) = pending.pop_front() {
+                            self.drain_pending(prev, &res, width, height, &mut scratch, sink)?;
+                        }
                         drop(res);
+                        let samples_before =
+                            self.profile_samples.lock().map(|s| s.len()).unwrap_or(0);
                         let (img, report) =
-                            crate::render_ir::RenderExecutor::execute_plan(self, &plan, &cfg)?;
+                            crate::render_ir::RenderExecutor::execute_plan(self, plan, &cfg)?;
                         let enc_start = if is_profiling {
                             Some(Instant::now())
                         } else {
@@ -510,7 +536,14 @@ impl RasterizerBackend for WgpuBackend {
                         let enc_ns = enc_start
                             .map(|t| t.elapsed().as_nanos() as u64)
                             .unwrap_or(0);
-                        if is_profiling {
+                        // The executor records its own sample for some paths; do not
+                        // count the same frame twice.
+                        let executor_recorded = self
+                            .profile_samples
+                            .lock()
+                            .map(|s| s.len() > samples_before)
+                            .unwrap_or(false);
+                        if is_profiling && !executor_recorded {
                             self.record_profile_sample(FrameProfileSample {
                                 frame_idx: frame,
                                 scene_eval_ns,
@@ -533,114 +566,105 @@ impl RasterizerBackend for WgpuBackend {
                         })?;
                         continue;
                     }
+                    self.record_cpu_fallback(gpu_fallback_reason(&scene));
+                    while pending.len() >= max_pending {
+                        let prev = pending.pop_front().expect("pending length was checked");
+                        self.drain_pending(prev, &res, width, height, &mut scratch, sink)?;
+                    }
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let fallback = &self.fallback;
+                    scope.spawn(move || {
+                        let started = Instant::now();
+                        let rendered = fallback
+                            .render_frame(&scene, &cfg)
+                            .map(|img| (img, started.elapsed().as_nanos() as u64));
+                        let _ = tx.send(rendered);
+                    });
+                    pending.push_back(PendingFrame::Cpu(PendingCpuFrame {
+                        frame_idx: frame,
+                        rx,
+                        frame_started,
+                        scene_eval_ns,
+                    }));
+                    continue;
+                };
+
+                // Slots are handed out per GPU frame, not per stream frame, so CPU
+                // fallback frames in between do not skip a slot. Do not reuse a slot
+                // until its oldest submission has been consumed; FIFO draining
+                // preserves the stream's frame order.
+                let slot_idx = gpu_seq % RING_BUFFER_SIZE;
+                gpu_seq += 1;
+                while pending
+                    .iter()
+                    .filter(|p| matches!(p, PendingFrame::Gpu(_)))
+                    .count()
+                    >= RING_BUFFER_SIZE
+                {
+                    let prev = pending.pop_front().expect("pending length was checked");
+                    self.drain_pending(prev, &res, width, height, &mut scratch, sink)?;
                 }
-                self.record_cpu_fallback(gpu_fallback_reason(&scene));
-                let fb_start = if is_profiling {
-                    Some(Instant::now())
-                } else {
-                    None
-                };
-                let img = self.fallback.render_frame(&scene, &cfg)?;
-                let fb_render_ns = fb_start.map(|t| t.elapsed().as_nanos() as u64).unwrap_or(0);
-                let enc_start = if is_profiling {
-                    Some(Instant::now())
-                } else {
-                    None
-                };
-                sink.consume(frame, img.as_raw())?;
-                let enc_ns = enc_start
+
+                // Submit this frame to GPU
+                let submitted = self.submit_frame_to_slot(FrameSubmission {
+                    commands: &commands,
+                    path_mask: path_mask.as_ref(),
+                    width,
+                    height,
+                    sampling_fps: cfg.fps,
+                    slot: &res.slots[slot_idx],
+                    shader_suffix: None,
+                    readback: true,
+                })?;
+                let submission_index = submitted.submission_index;
+                let rx = submitted.readback_rx;
+                let query_rx = submitted.query_rx;
+                let encode_total_ns = encode_start
                     .map(|t| t.elapsed().as_nanos() as u64)
                     .unwrap_or(0);
-                if is_profiling {
-                    self.record_profile_sample(FrameProfileSample {
-                        frame_idx: frame,
-                        scene_eval_ns,
-                        decode_ns: 0,
-                        upload_ns: 0,
-                        upload_bytes: 0,
-                        compile_encode_ns: fb_render_ns,
-                        submission_wait_ns: 0,
-                        gpu_exec_ns: None,
-                        readback_ns: 0,
-                        readback_bytes: 0,
-                        video_encode_ns: enc_ns,
-                        total_frame_ns: frame_started.elapsed().as_nanos() as u64,
-                        cpu_fallback: true,
-                    });
-                }
-                continue;
-            };
 
-            let slot_idx = (frame as usize) % RING_BUFFER_SIZE;
+                let (decode_ns, upload_ns, upload_bytes, compile_encode_ns) = if is_profiling {
+                    let decode_after = self.video_decode_ns.load(Ordering::Relaxed);
+                    let upload_ns_after = self.texture_upload_ns.load(Ordering::Relaxed)
+                        + self.text_atlas_upload_ns.load(Ordering::Relaxed);
+                    let upload_bytes_after = self.gpu_texture_upload_bytes.load(Ordering::Relaxed)
+                        + self.text_atlas_upload_bytes.load(Ordering::Relaxed);
 
-            // Do not reuse a slot until its oldest submission has been
-            // consumed. FIFO draining preserves the stream's frame order.
-            if in_flight.len() == RING_BUFFER_SIZE {
-                let prev = in_flight
-                    .pop_front()
-                    .expect("in-flight ring length was checked");
-                debug_assert_eq!(prev.slot_idx, slot_idx);
-                self.drain_slot(prev, &res, width, height, &mut scratch, sink)?;
+                    let video_decode_diff = decode_after.saturating_sub(decode_before);
+                    let dec_ns = video_decode_diff.saturating_add(asset_decode_ns);
+                    let upl_ns = upload_ns_after.saturating_sub(upload_ns_before);
+                    let upl_bytes = upload_bytes_after.saturating_sub(upload_bytes_before);
+                    let comp_enc_ns = encode_total_ns
+                        .saturating_sub(upl_ns)
+                        .saturating_sub(asset_decode_ns);
+                    (dec_ns, upl_ns, upl_bytes, comp_enc_ns)
+                } else {
+                    (0, 0, 0, 0)
+                };
+
+                self.gpu_frame_count.fetch_add(1, Ordering::Relaxed);
+
+                pending.push_back(PendingFrame::Gpu(InFlight {
+                    frame_idx: frame,
+                    slot_idx,
+                    submission_index,
+                    rx: rx.expect("readback was requested for render_stream"),
+                    query_rx,
+                    frame_started,
+                    scene_eval_ns,
+                    decode_ns,
+                    upload_ns,
+                    upload_bytes,
+                    compile_encode_ns,
+                }));
             }
 
-            // Submit this frame to GPU
-            let submitted = self.submit_frame_to_slot(FrameSubmission {
-                commands: &commands,
-                path_mask: path_mask.as_ref(),
-                width,
-                height,
-                sampling_fps: cfg.fps,
-                slot: &res.slots[slot_idx],
-                shader_suffix: None,
-                readback: true,
-            })?;
-            let submission_index = submitted.submission_index;
-            let rx = submitted.readback_rx;
-            let query_rx = submitted.query_rx;
-            let encode_total_ns = encode_start
-                .map(|t| t.elapsed().as_nanos() as u64)
-                .unwrap_or(0);
-
-            let (decode_ns, upload_ns, upload_bytes, compile_encode_ns) = if is_profiling {
-                let decode_after = self.video_decode_ns.load(Ordering::Relaxed);
-                let upload_ns_after = self.texture_upload_ns.load(Ordering::Relaxed)
-                    + self.text_atlas_upload_ns.load(Ordering::Relaxed);
-                let upload_bytes_after = self.gpu_texture_upload_bytes.load(Ordering::Relaxed)
-                    + self.text_atlas_upload_bytes.load(Ordering::Relaxed);
-
-                let video_decode_diff = decode_after.saturating_sub(decode_before);
-                let dec_ns = video_decode_diff.saturating_add(asset_decode_ns);
-                let upl_ns = upload_ns_after.saturating_sub(upload_ns_before);
-                let upl_bytes = upload_bytes_after.saturating_sub(upload_bytes_before);
-                let comp_enc_ns = encode_total_ns
-                    .saturating_sub(upl_ns)
-                    .saturating_sub(asset_decode_ns);
-                (dec_ns, upl_ns, upl_bytes, comp_enc_ns)
-            } else {
-                (0, 0, 0, 0)
-            };
-
-            self.gpu_frame_count.fetch_add(1, Ordering::Relaxed);
-
-            in_flight.push_back(InFlight {
-                frame_idx: frame,
-                slot_idx,
-                submission_index,
-                rx: rx.expect("readback was requested for render_stream"),
-                query_rx,
-                frame_started,
-                scene_eval_ns,
-                decode_ns,
-                upload_ns,
-                upload_bytes,
-                compile_encode_ns,
-            });
-        }
-
-        // Drain any remaining in-flight frame at the end of the stream
-        while let Some(prev) = in_flight.pop_front() {
-            self.drain_slot(prev, &res, width, height, &mut scratch, sink)?;
-        }
+            // Drain any remaining in-flight frame at the end of the stream
+            while let Some(prev) = pending.pop_front() {
+                self.drain_pending(prev, &res, width, height, &mut scratch, sink)?;
+            }
+            Ok(())
+        })?;
 
         if is_profiling {
             let session_wall_ns = session_start.elapsed().as_nanos() as u64;

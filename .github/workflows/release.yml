@@ -232,7 +232,7 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Build release binary
-        run: cargo build --locked -p rust-motion-cli --release --features rhai --target ${{ matrix.target }}
+        run: cargo build --locked -p rust-motion-cli --release --features rhai,gpu --target ${{ matrix.target }}
 
       - name: Package asset
         if: runner.os != 'Windows'

@@ -22,7 +22,7 @@ anyhow = { workspace = true }
 
 rust-motion-animation = { workspace = true }
 rust-motion-captions = { workspace = true }
-rust-motion-cli = { workspace = true, features = ["rhai"] }
+rust-motion-cli = { workspace = true, features = ["rhai", "gpu"] }
 rust-motion-composition = { workspace = true }
 rust-motion-media = { workspace = true }
 rust-motion-paths = { workspace = true }

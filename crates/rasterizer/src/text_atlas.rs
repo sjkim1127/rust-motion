@@ -41,6 +41,10 @@ pub(crate) struct TextAtlas {
     generation: u64,
     dirty: Option<AtlasRect>,
     max_entries: usize,
+    /// Set when an insert failed because the packing area was full. A full
+    /// atlas never frees space on its own, so consumers use this to decide
+    /// when to reset it between frames.
+    exhausted: bool,
 }
 
 impl TextAtlas {
@@ -62,6 +66,7 @@ impl TextAtlas {
             generation: 0,
             dirty: None,
             max_entries,
+            exhausted: false,
         }
     }
 
@@ -93,6 +98,7 @@ impl TextAtlas {
             self.row_height = 0;
         }
         if self.cursor_y + glyph_height > self.height {
+            self.exhausted = true;
             return None;
         }
         let entry = AtlasEntry {
@@ -137,7 +143,20 @@ impl TextAtlas {
         self.entries.get(key).copied()
     }
 
+    /// Clear the atlas if an earlier insert ran out of space. Returns whether a
+    /// reset happened. Entries handed out before the reset are invalidated, so
+    /// call this only between frames.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn reset_if_exhausted(&mut self) -> bool {
+        if !self.exhausted {
+            return false;
+        }
+        self.clear();
+        true
+    }
+
     pub(crate) fn clear(&mut self) {
+        self.exhausted = false;
         self.pixels.fill(0);
         self.cursor_x = 0;
         self.cursor_y = 0;

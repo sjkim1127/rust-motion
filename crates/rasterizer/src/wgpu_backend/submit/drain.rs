@@ -3,6 +3,49 @@
 use super::*;
 
 impl WgpuBackend {
+    /// Finish the oldest pending stream frame, GPU or CPU, in submission order.
+    pub(crate) fn drain_pending(
+        &self,
+        pending: PendingFrame,
+        res: &GpuFrameResources,
+        width: u32,
+        height: u32,
+        scratch: &mut Vec<u8>,
+        sink: &mut dyn FrameSink,
+    ) -> Result<(), RasterError> {
+        match pending {
+            PendingFrame::Gpu(in_flight) => {
+                self.drain_slot(in_flight, res, width, height, scratch, sink)
+            }
+            PendingFrame::Cpu(cpu) => {
+                let (img, render_ns) = cpu.rx.recv().map_err(|_| RasterError::Frame {
+                    frame: cpu.frame_idx,
+                    reason: "CPU fallback worker ended without a result".into(),
+                })??;
+                let enc_start = Instant::now();
+                sink.consume(cpu.frame_idx, img.as_raw())?;
+                if self.is_profiling_enabled() {
+                    self.record_profile_sample(FrameProfileSample {
+                        frame_idx: cpu.frame_idx,
+                        scene_eval_ns: cpu.scene_eval_ns,
+                        decode_ns: 0,
+                        upload_ns: 0,
+                        upload_bytes: 0,
+                        compile_encode_ns: render_ns,
+                        submission_wait_ns: 0,
+                        gpu_exec_ns: None,
+                        readback_ns: 0,
+                        readback_bytes: 0,
+                        video_encode_ns: enc_start.elapsed().as_nanos() as u64,
+                        total_frame_ns: cpu.frame_started.elapsed().as_nanos() as u64,
+                        cpu_fallback: true,
+                    });
+                }
+                Ok(())
+            }
+        }
+    }
+
     #[allow(clippy::type_complexity)]
     pub(crate) fn drain_slot(
         &self,

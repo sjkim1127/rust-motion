@@ -28,6 +28,8 @@ pub struct DoctorReport {
     pub ffprobe: ToolCheck,
     pub node: ToolCheck,
     pub temp_dir: TempDirCheck,
+    #[serde(default)]
+    pub gpu: crate::gpu_report::GpuCheck,
     pub hw_accel: String,
     #[serde(default)]
     pub native_encoders: Vec<String>,
@@ -174,6 +176,7 @@ pub fn run_doctor() -> DoctorReport {
             path: temp_dir_path.display().to_string(),
             writable: temp_writable,
         },
+        gpu: crate::gpu_report::check_gpu(),
         hw_accel,
         native_encoders,
         supported_codecs,

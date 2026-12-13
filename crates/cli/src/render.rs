@@ -106,6 +106,46 @@ pub fn default_render_control(request: &RenderRequest) -> rust_motion_rasterizer
     control
 }
 
+/// Resolve `--backend auto` to the GPU when a hardware adapter works.
+///
+/// Returns the backend to use, why the GPU was not used (when `auto` wanted it
+/// and could not have it), and the already-initialized GPU backend so the
+/// render does not pay for device and pipeline creation twice.
+#[cfg(feature = "gpu")]
+fn prefer_gpu(
+    requested: RenderBackend,
+    resolved: RenderBackend,
+) -> (
+    RenderBackend,
+    Option<String>,
+    Option<rust_motion_rasterizer::WgpuBackend>,
+) {
+    if requested != RenderBackend::Auto || resolved != RenderBackend::Native {
+        return (resolved, None, None);
+    }
+    match rust_motion_rasterizer::WgpuBackend::new() {
+        Ok(backend) if backend.adapter_info().is_software => {
+            let info = backend.adapter_info();
+            let reason = format!(
+                "GPU adapter '{}' ({}) renders on the CPU; using the native backend",
+                info.name, info.backend
+            );
+            eprintln!("rust-motion: {reason}");
+            (RenderBackend::Native, Some(reason), None)
+        }
+        Ok(backend) => {
+            let info = backend.adapter_info();
+            tracing::info!(adapter = %info.name, api = %info.backend, "auto backend selected the GPU");
+            (RenderBackend::Gpu, None, Some(backend))
+        }
+        Err(error) => {
+            let reason = format!("GPU backend unavailable ({error}); using the native backend");
+            eprintln!("rust-motion: {reason}");
+            (RenderBackend::Native, Some(reason), None)
+        }
+    }
+}
+
 #[cfg(feature = "gpu")]
 fn report_gpu_fallback_diagnostics(
     rasterizer: &rust_motion_rasterizer::WgpuBackend,
@@ -227,6 +267,15 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
         request.script.as_deref(),
         registry,
     );
+
+    // `--backend auto` prefers the GPU for compositions the native rasterizer
+    // would render, and says so when it settles for the CPU instead. An explicit
+    // `--backend gpu` never degrades silently: it fails if no adapter works.
+    #[cfg(feature = "gpu")]
+    let (effective_backend, backend_fallback_reason, mut preinit_gpu) =
+        prefer_gpu(request.backend, effective_backend);
+    #[cfg(not(feature = "gpu"))]
+    let backend_fallback_reason: Option<String> = None;
 
     let browser_fallback = BrowserComposition {
         id: request
@@ -502,14 +551,22 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
                     .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                     .unwrap_or(false);
 
-                let rasterizer = WgpuBackend::new()
-                    .map_err(|error| anyhow::anyhow!("GPU backend init failed: {error}"))?
-                    .with_image_cache_bytes(
-                        native_image_cache_bytes()
-                            .unwrap_or(rust_motion_rasterizer::DEFAULT_IMAGE_CACHE_BYTES),
-                    )
-                    .with_security_policy(security_policy.clone())
-                    .with_profiling(profile_enabled);
+                let rasterizer = match preinit_gpu.take() {
+                    Some(backend) => backend,
+                    None => WgpuBackend::new().map_err(|error| {
+                        anyhow::anyhow!(
+                            "GPU backend init failed: {error}\n  \
+                             Use `--backend auto` to fall back to the CPU backend, or \
+                             `--backend native`."
+                        )
+                    })?,
+                }
+                .with_image_cache_bytes(
+                    native_image_cache_bytes()
+                        .unwrap_or(rust_motion_rasterizer::DEFAULT_IMAGE_CACHE_BYTES),
+                )
+                .with_security_policy(security_policy.clone())
+                .with_profiling(profile_enabled);
                 if let Some(format) = request.codec.still_format() {
                     let first_scene = std::sync::Arc::clone(&first_scene_cache);
                     render_still_fallible_scaled(
@@ -700,6 +757,8 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
             "frame_end": frame_end,
             "frames": output_frame_count,
             "elapsed_ms": render_started.elapsed().as_secs_f64() * 1000.0,
+            "effective_backend": format!("{effective_backend:?}").to_ascii_lowercase(),
+            "backend_fallback_reason": backend_fallback_reason,
         });
         #[cfg(feature = "gpu")]
         if let Some(ref prof) = gpu_profile_summary {
@@ -713,4 +772,45 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
         println!("{}", json_obj);
     }
     Ok(())
+}
+
+#[cfg(all(test, feature = "gpu"))]
+mod gpu_selection_tests {
+    use super::*;
+
+    #[test]
+    fn only_auto_resolved_to_native_considers_the_gpu() {
+        // These must not touch the GPU at all, so they pass on machines
+        // without an adapter.
+        for (requested, resolved) in [
+            (RenderBackend::Native, RenderBackend::Native),
+            (RenderBackend::Gpu, RenderBackend::Gpu),
+            (RenderBackend::Browser, RenderBackend::Browser),
+            (RenderBackend::Auto, RenderBackend::Browser),
+        ] {
+            let (backend, reason, gpu) = prefer_gpu(requested, resolved);
+            assert_eq!(backend, resolved);
+            assert!(reason.is_none());
+            assert!(gpu.is_none());
+        }
+    }
+
+    #[test]
+    fn auto_either_gets_a_working_gpu_or_says_why_not() {
+        let (backend, reason, gpu) = prefer_gpu(RenderBackend::Auto, RenderBackend::Native);
+        match backend {
+            RenderBackend::Gpu => {
+                assert!(gpu.is_some());
+                assert!(reason.is_none());
+            }
+            RenderBackend::Native => {
+                assert!(gpu.is_none());
+                assert!(
+                    reason.is_some(),
+                    "auto settled for the CPU without saying why"
+                );
+            }
+            other => panic!("auto resolved to unexpected backend {other:?}"),
+        }
+    }
 }

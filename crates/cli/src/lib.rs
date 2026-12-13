@@ -5,6 +5,7 @@ pub mod audio;
 pub mod composition;
 pub(crate) mod composition_shim;
 pub mod doctor;
+pub mod gpu_report;
 pub mod inspect;
 pub mod migrate;
 pub mod render;
