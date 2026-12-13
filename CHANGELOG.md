@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- **Rasterizer**: declarative 3D scene documents in `scene3d::document` (#249). Nodes are addressed by id and positioned by relation (`place.on`, `place.next_to`). The camera can frame nodes with a margin from a chosen view. `inspect` reports world bounds, screen boxes, frame clipping and bounding-box interpenetration, and `apply_patch` applies atomic edits. Unresolvable documents fail with typed errors (`missing_id`, `relation_cycle`, `empty_bounds`, and others). See `docs/scene3d-documents.md`.
+- **MCP**: `scene3d_create`, `scene3d_apply` and `scene3d_inspect` tools for those documents. glTF files are read through the media root sandbox. The tools do not render images.
+- **Composition**: `Scene3DEmitter::from_scene`.
+
 ### Changed
 
 - FFmpeg and FFprobe are no longer required and the default build never runs them. FFmpeg now lives behind the optional `ffmpeg-cli` cargo feature (`rust-motion-rasterizer`, `-media`, `-renderer`, `-composition`, `-cli`), which keeps VP9, AV1, ProRes, GIF, WebM/MKV, H.265 outside macOS and non-MP4 probing available. Without it those formats fail with an error that names the feature; `--encoder ffmpeg` does too. See `docs/media-support.md`.
@@ -28,6 +34,7 @@
 - **Bitstream**: `BitReader::read_bits` and `read_bits_u64` return the new `BitError::InvalidWidth` for widths above 32 / 64 without consuming input, in `rust-motion-bitstream`, `rust-motion-apv` and `rust-motion-h264enc` (#241).
 - **Raster, breaking**: `Rgba8Image::new` is replaced by the checked `Rgba8Image::try_new`, which returns `AllocationError` instead of wrapping the byte count (#242).
 - **CMS**: `Curve::sample(1)` returns one sample at `x = 0` instead of NaN (#243).
+- **Rasterizer**: `Geometry3D::to_mesh` winds cube, cylinder and torus faces outward. The Scene3D software renderer used to cull their near faces and draw the far ones, so overlapping objects were layered wrongly and lit from the inside. `Mesh3D::cube` and `Mesh3D::torus` keep their winding for the legacy screen-space renderer.
 
 ## 1.1.0 - 2026-11-23
 

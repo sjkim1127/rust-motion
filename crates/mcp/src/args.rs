@@ -32,6 +32,15 @@ impl Args {
         }
     }
 
+    /// The raw field, for structured arguments.
+    pub(crate) fn value(&self, key: &str) -> Option<&Value> {
+        self.get(key)
+    }
+
+    pub(crate) fn opt_bool(&self, key: &str) -> Result<Option<bool>, String> {
+        self.typed(key, "a boolean", Value::as_bool)
+    }
+
     pub(crate) fn opt_str(&self, key: &str) -> Result<Option<&str>, String> {
         self.typed(key, "a string", Value::as_str)
     }
@@ -70,6 +79,6 @@ impl Args {
     }
 
     pub(crate) fn bool(&self, key: &str) -> Result<bool, String> {
-        Self::required(key, self.typed(key, "a boolean", Value::as_bool)?)
+        Self::required(key, self.opt_bool(key)?)
     }
 }

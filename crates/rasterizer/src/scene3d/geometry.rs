@@ -143,9 +143,14 @@ impl PartialEq for Geometry3D {
 
 impl Geometry3D {
     /// Generates a triangulated/polygonal [`Mesh3D`] representation for rendering.
+    ///
+    /// Faces wind counter-clockwise seen from outside, so their normals point outward, as the
+    /// Scene3D renderer's backface culling and lighting expect. [`Mesh3D::cube`] and
+    /// [`Mesh3D::torus`] wind the other way for the legacy screen-space renderer, so they are
+    /// flipped here.
     pub fn to_mesh(&self) -> Mesh3D {
         match self {
-            Self::Cube { size } => Mesh3D::cube(*size),
+            Self::Cube { size } => outward(Mesh3D::cube(*size)),
             Self::Sphere {
                 radius,
                 rings,
@@ -156,7 +161,7 @@ impl Geometry3D {
                 r_minor,
                 segs_major,
                 segs_minor,
-            } => Mesh3D::torus(*r_major, *r_minor, *segs_major, *segs_minor),
+            } => outward(Mesh3D::torus(*r_major, *r_minor, *segs_major, *segs_minor)),
             Self::Plane {
                 width,
                 height,
@@ -175,6 +180,14 @@ impl Geometry3D {
             Self::GltfAsset { .. } => Mesh3D::cube(100.0),
         }
     }
+}
+
+/// Reverse the winding of every face.
+fn outward(mut mesh: Mesh3D) -> Mesh3D {
+    for face in &mut mesh.faces {
+        face.reverse();
+    }
+    mesh
 }
 
 fn generate_plane_mesh(width: f32, height: f32, subdivisions: u32) -> Mesh3D {
@@ -244,26 +257,26 @@ fn generate_cylinder_mesh(radius: f32, height: f32, segments: usize) -> Mesh3D {
     for i in 0..segs {
         let next = (i + 1) % segs;
 
-        // Top cap (counter-clockwise looking down from +Y)
+        // Top cap (counter-clockwise seen from above, so its normal is +Y)
         faces.push(vec![
             top_center_idx,
-            top_ring_start + i,
             top_ring_start + next,
+            top_ring_start + i,
         ]);
 
-        // Bottom cap (counter-clockwise looking up from -Y)
+        // Bottom cap (counter-clockwise seen from below, so its normal is -Y)
         faces.push(vec![
             bottom_center_idx,
-            bottom_ring_start + next,
             bottom_ring_start + i,
+            bottom_ring_start + next,
         ]);
 
-        // Side quad
+        // Side quad, normal pointing away from the axis
         faces.push(vec![
             top_ring_start + i,
-            bottom_ring_start + i,
-            bottom_ring_start + next,
             top_ring_start + next,
+            bottom_ring_start + next,
+            bottom_ring_start + i,
         ]);
     }
 

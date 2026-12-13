@@ -4,6 +4,7 @@
 //! directly into the 2D timeline scene graph without an external browser engine.
 
 pub mod camera;
+pub mod document;
 pub mod geometry;
 pub mod instancing;
 pub mod light;

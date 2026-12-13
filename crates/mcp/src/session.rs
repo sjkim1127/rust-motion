@@ -68,6 +68,8 @@ pub struct McpSession {
     base_duration_frames: u32,
     /// Canonical directory media may be read from; `None` permits no files.
     pub(crate) media_root: Option<PathBuf>,
+    /// The declarative 3D scene, independent of the timeline.
+    pub scene3d: Option<crate::scene3d::Scene3DState>,
 }
 
 /// A copy of everything an edit may change.
@@ -254,6 +256,7 @@ impl McpSession {
                 .and_then(|dir| dir.canonicalize())
                 .ok()
                 .filter(|dir| dir.parent().is_some()),
+            scene3d: None,
         }
     }
 

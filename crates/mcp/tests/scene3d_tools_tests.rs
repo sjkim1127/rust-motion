@@ -1,0 +1,264 @@
+//! The declarative 3D scene tools (#249): create, apply and inspect over JSON-RPC.
+
+use base64::Engine as _;
+use rust_motion_mcp::session::McpSession;
+use rust_motion_mcp::McpServer;
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+
+fn server_in(root: &std::path::Path) -> McpServer {
+    McpServer::with_session(Arc::new(Mutex::new(McpSession::with_media_root(root))))
+}
+
+/// Call a tool and return `(is_error, text)`.
+fn call(server: &mut McpServer, name: &str, arguments: Value) -> (bool, String) {
+    let message = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": name, "arguments": arguments }
+    });
+    let response = server
+        .handle_message(&message.to_string())
+        .expect("response");
+    let response: Value = serde_json::from_str(&response).expect("json");
+    let result = &response["result"];
+    (
+        result["isError"].as_bool().expect("isError"),
+        result["content"][0]["text"]
+            .as_str()
+            .expect("text")
+            .to_string(),
+    )
+}
+
+fn ok(server: &mut McpServer, name: &str, arguments: Value) -> Value {
+    let (is_error, text) = call(server, name, arguments);
+    assert!(!is_error, "{name} failed: {text}");
+    serde_json::from_str(&text).expect("json payload")
+}
+
+fn error(server: &mut McpServer, name: &str, arguments: Value) -> String {
+    let (is_error, text) = call(server, name, arguments);
+    assert!(is_error, "{name} unexpectedly succeeded: {text}");
+    text
+}
+
+fn node<'a>(report: &'a Value, id: &str) -> &'a Value {
+    report["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|n| n["id"] == id)
+        .unwrap_or_else(|| panic!("no node {id}"))
+}
+
+fn table_scene() -> Value {
+    json!({
+        "nodes": [
+            { "id": "table", "shape": { "type": "box", "size": [1.2, 0.75, 0.8] } },
+            { "id": "cup", "shape": { "type": "cylinder", "radius": 0.05, "height": 0.1 }, "place": { "on": "table" } },
+            { "id": "lamp", "shape": { "type": "cylinder", "radius": 0.1, "height": 1.2 },
+              "place": { "next_to": "table", "side": "left", "gap": 0.1 } }
+        ],
+        "camera": { "frame": { "margin": 0.1 } }
+    })
+}
+
+#[test]
+fn tools_are_listed() {
+    let mut server = McpServer::new();
+    let response = server
+        .handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        .expect("response");
+    let response: Value = serde_json::from_str(&response).expect("json");
+    let names: Vec<&str> = response["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    for name in ["scene3d_create", "scene3d_apply", "scene3d_inspect"] {
+        assert!(names.contains(&name), "{name} missing from {names:?}");
+    }
+}
+
+#[test]
+fn create_returns_resolved_facts() {
+    let root = tempfile::tempdir().expect("root");
+    let mut server = server_in(root.path());
+    let result = ok(
+        &mut server,
+        "scene3d_create",
+        json!({ "document": table_scene() }),
+    );
+    let report = &result["report"];
+    assert_eq!(node(report, "cup")["world_aabb"]["min"][1], json!(0.375));
+    assert_eq!(node(report, "lamp")["world_aabb"]["max"][0], json!(-0.7));
+    assert_eq!(report["out_of_frame"], json!([]));
+    assert_eq!(report["interpenetrations"], json!([]));
+    assert_eq!(
+        report["camera"]["framed"]["targets"],
+        json!(["table", "cup", "lamp"])
+    );
+
+    let inspected = ok(
+        &mut server,
+        "scene3d_inspect",
+        json!({ "include_document": true }),
+    );
+    assert_eq!(&inspected["report"], report);
+    assert_eq!(
+        inspected["document"]["nodes"][1]["place"],
+        json!({ "on": "table" })
+    );
+}
+
+#[test]
+fn errors_carry_codes_and_leave_the_scene_unchanged() {
+    let root = tempfile::tempdir().expect("root");
+    let mut server = server_in(root.path());
+
+    assert!(error(&mut server, "scene3d_inspect", json!({})).contains("scene3d_create first"));
+    assert!(
+        error(&mut server, "scene3d_apply", json!({ "ops": [] })).contains("scene3d_create first")
+    );
+
+    let mut cyclic = table_scene();
+    cyclic["nodes"][0]["place"] = json!({ "on": "cup" });
+    let text = error(&mut server, "scene3d_create", json!({ "document": cyclic }));
+    assert!(text.contains("[relation_cycle]"), "{text}");
+
+    let mut missing = table_scene();
+    missing["nodes"][1]["place"] = json!({ "on": "shelf" });
+    let text = error(
+        &mut server,
+        "scene3d_create",
+        json!({ "document": missing }),
+    );
+    assert!(text.contains("[missing_id]"), "{text}");
+
+    ok(
+        &mut server,
+        "scene3d_create",
+        json!({ "document": table_scene() }),
+    );
+    let before = ok(&mut server, "scene3d_inspect", json!({}));
+    let text = error(
+        &mut server,
+        "scene3d_apply",
+        json!({ "ops": [
+            { "op": "set", "id": "cup", "path": "shape.radius", "value": 0.2 },
+            { "op": "place", "id": "cup", "on": "shelf" }
+        ]}),
+    );
+    assert!(text.contains("[missing_id] operation 1 rejected"), "{text}");
+    assert_eq!(ok(&mut server, "scene3d_inspect", json!({})), before);
+
+    let text = error(
+        &mut server,
+        "scene3d_apply",
+        json!({ "ops": [{ "op": "explode" }] }),
+    );
+    assert!(text.contains("[parse]"), "{text}");
+}
+
+#[test]
+fn apply_reports_changed_and_removed_nodes() {
+    let root = tempfile::tempdir().expect("root");
+    let mut server = server_in(root.path());
+    ok(
+        &mut server,
+        "scene3d_create",
+        json!({ "document": table_scene() }),
+    );
+
+    let result = ok(
+        &mut server,
+        "scene3d_apply",
+        json!({ "ops": [
+            { "op": "set", "id": "table", "path": "shape.size", "value": [1.2, 0.9, 0.8] },
+            { "op": "remove", "id": "lamp" }
+        ]}),
+    );
+    // Raising the table moves the cup that rests on it; the camera reframes the rest.
+    assert_eq!(result["changed"], json!(["table", "cup"]));
+    assert_eq!(result["removed"], json!(["lamp"]));
+    assert_eq!(
+        node(&result["report"], "cup")["world_aabb"]["min"][1],
+        json!(0.45)
+    );
+    assert_eq!(
+        result["report"]["camera"]["framed"]["targets"],
+        json!(["table", "cup"])
+    );
+
+    // Pushing the cup into the table is reported as a fact, not rejected.
+    let result = ok(
+        &mut server,
+        "scene3d_apply",
+        json!({ "ops": [
+            { "op": "set", "id": "cup", "path": "place", "value": null },
+            { "op": "set", "id": "cup", "path": "position", "value": [0.0, 0.4, 0.0] }
+        ]}),
+    );
+    let hits = result["report"]["interpenetrations"]
+        .as_array()
+        .expect("array");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(
+        (&hits[0]["a"], &hits[0]["b"]),
+        (&json!("table"), &json!("cup"))
+    );
+}
+
+#[test]
+fn gltf_assets_load_through_the_media_sandbox() {
+    let root = tempfile::tempdir().expect("root");
+    // A 2 m wide, 0.5 m tall triangle.
+    let mut bin = Vec::new();
+    for v in [[-1.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.5, 0.0]] {
+        for c in v {
+            bin.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    let gltf = json!({
+        "asset": { "version": "2.0" },
+        "buffers": [{ "byteLength": bin.len(), "uri": format!(
+            "data:application/octet-stream;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&bin)
+        )}],
+        "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": bin.len() }],
+        "accessors": [{ "bufferView": 0, "byteOffset": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
+        "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+    });
+    std::fs::write(root.path().join("sign.gltf"), gltf.to_string()).expect("write");
+
+    let mut server = server_in(root.path());
+    let mut document = table_scene();
+    document["nodes"].as_array_mut().expect("nodes").push(json!({
+        "id": "sign", "shape": { "type": "gltf", "path": "sign.gltf" }, "place": { "on": "table" }
+    }));
+    let result = ok(
+        &mut server,
+        "scene3d_create",
+        json!({ "document": document }),
+    );
+    let sign = node(&result["report"], "sign");
+    assert_eq!(sign["size"], json!([2.0, 0.5, 0.0]));
+    assert_eq!(sign["world_aabb"]["min"][1], json!(0.375));
+
+    let outside = tempfile::tempdir().expect("outside");
+    std::fs::write(outside.path().join("x.gltf"), gltf.to_string()).expect("write");
+    let mut escaping = table_scene();
+    escaping["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .push(json!({
+            "id": "x", "shape": { "type": "gltf", "path": outside.path().join("x.gltf") }
+        }));
+    let text = error(
+        &mut server,
+        "scene3d_create",
+        json!({ "document": escaping }),
+    );
+    assert!(text.contains("[asset]"), "{text}");
+}

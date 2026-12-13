@@ -1,0 +1,147 @@
+{
+  "viewport": {
+    "width": 640,
+    "height": 360
+  },
+  "camera": {
+    "position": [
+      1.64691,
+      1.68768,
+      2.42255
+    ],
+    "target": [
+      -0.17,
+      0.325,
+      0.0
+    ],
+    "fov_y_deg": 45.0,
+    "near": 0.01,
+    "far": 1000.0,
+    "framed": {
+      "targets": [
+        "table",
+        "cup",
+        "lamp"
+      ],
+      "margin": 0.1,
+      "view": "three_quarter"
+    }
+  },
+  "nodes": [
+    {
+      "id": "table",
+      "world_aabb": {
+        "min": [
+          -0.6,
+          -0.375,
+          -0.4
+        ],
+        "max": [
+          0.6,
+          0.375,
+          0.4
+        ]
+      },
+      "size": [
+        1.2,
+        0.75,
+        0.8
+      ],
+      "center": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "screen_bbox": {
+        "x0": 241.76,
+        "y0": 147.89,
+        "x1": 437.32,
+        "y1": 324.0
+      },
+      "frame_coverage": 0.1495,
+      "in_frame": "full",
+      "clipped_by_frame_edge": false,
+      "clipped_by_near_plane": false,
+      "clipped_by_far_plane": false
+    },
+    {
+      "id": "cup",
+      "world_aabb": {
+        "min": [
+          -0.08,
+          0.375,
+          -0.08
+        ],
+        "max": [
+          0.08,
+          0.575,
+          0.08
+        ]
+      },
+      "size": [
+        0.16,
+        0.2,
+        0.16
+      ],
+      "center": [
+        0.0,
+        0.475,
+        0.0
+      ],
+      "screen_bbox": {
+        "x0": 327.59,
+        "y0": 150.25,
+        "x1": 350.06,
+        "y1": 184.03
+      },
+      "frame_coverage": 0.0033,
+      "in_frame": "full",
+      "clipped_by_frame_edge": false,
+      "clipped_by_near_plane": false,
+      "clipped_by_far_plane": false
+    },
+    {
+      "id": "lamp",
+      "world_aabb": {
+        "min": [
+          -0.94,
+          -0.375,
+          -0.12
+        ],
+        "max": [
+          -0.7,
+          1.025,
+          0.12
+        ]
+      },
+      "size": [
+        0.24,
+        1.4,
+        0.24
+      ],
+      "center": [
+        -0.82,
+        0.325,
+        0.0
+      ],
+      "screen_bbox": {
+        "x0": 237.72,
+        "y0": 74.72,
+        "x1": 276.18,
+        "y1": 239.47
+      },
+      "frame_coverage": 0.0275,
+      "in_frame": "full",
+      "clipped_by_frame_edge": false,
+      "clipped_by_near_plane": false,
+      "clipped_by_far_plane": false
+    }
+  ],
+  "interpenetrations": [],
+  "out_of_frame": [],
+  "notes": [
+    "bounds are axis-aligned boxes around the transformed mesh vertices",
+    "interpenetration compares those boxes, so rotated or concave shapes can report overlap their meshes do not have",
+    "screen boxes bound the projected mesh vertices; occlusion between nodes is not computed"
+  ]
+}
