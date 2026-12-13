@@ -53,6 +53,9 @@ struct InstanceData {
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
+// The frame as it was before the current darken/lighten draws; a 1x1
+// placeholder otherwise.
+@group(0) @binding(1) var backdrop_texture: texture_2d<f32>;
 @group(1) @binding(0) var<storage, read> instances: array<InstanceData>;
 @group(2) @binding(0) var image_texture: texture_2d<f32>;
 @group(2) @binding(1) var image_sampler: sampler;
@@ -266,11 +269,14 @@ fn apply_color_filters(color: vec4<f32>, instance: InstanceData) -> vec4<f32> {
     return vec4<f32>(linear, color.a);
 }
 
-fn vignette_factor(position: vec2<f32>, bounds: vec4<f32>, settings: vec4<f32>) -> f32 {
+// A vignette is a layer filter: the CPU backend applies it to the whole
+// layer surface, which is frame-sized, so the falloff is measured across the
+// frame from the pixel center rather than across each primitive.
+fn vignette_factor(frag_position: vec2<f32>, settings: vec4<f32>) -> f32 {
     if settings.w < 0.5 {
         return 1.0;
     }
-    let local = clamp((position - bounds.xy) / max(bounds.zw, vec2<f32>(0.000001)), vec2<f32>(0.0), vec2<f32>(1.0));
+    let local = clamp(frag_position / max(globals.resolution, vec2<f32>(1.0)), vec2<f32>(0.0), vec2<f32>(1.0));
     let px = 2.0 * abs(local.x - 0.5);
     let py = 2.0 * abs(local.y - 0.5);
     let offset = clamp(settings.x, 0.0, 2.0);
@@ -297,7 +303,7 @@ fn apply_srgb_vignette(rgb: vec3<f32>, factor: f32) -> vec3<f32> {
     );
 }
 
-fn composited_color(rgb: vec3<f32>, alpha: f32, instance: InstanceData) -> vec4<f32> {
+fn composited_color(rgb: vec3<f32>, alpha: f32, instance: InstanceData, frag_position: vec2<f32>) -> vec4<f32> {
     var output_rgb = rgb;
     // A frame containing fixed-function blend operations must keep every
     // source and destination in the same sRGB domain. The regular renderer
@@ -313,8 +319,24 @@ fn composited_color(rgb: vec3<f32>, alpha: f32, instance: InstanceData) -> vec4<
         );
         output_is_srgb = true;
     }
-    // Multiply/Screen/Darken/Lighten blend factors require premultiplied
-    // source RGB.
+    // Darken and lighten cannot be expressed with blend factors once the
+    // source is translucent, so they read a copy of the destination taken
+    // before the draw and return the separable blend result for a
+    // premultiplied source-over blend state:
+    //   Sc * (1 - Da) + Sa * Da * B(Cs, Cd), with B = min or max.
+    if instance.kind_data.z == 3u || instance.kind_data.z == 4u {
+        let dst = textureLoad(backdrop_texture, vec2<i32>(frag_position), 0);
+        var dst_rgb = vec3<f32>(0.0);
+        if dst.a > 0.0 {
+            dst_rgb = clamp(dst.rgb / dst.a, vec3<f32>(0.0), vec3<f32>(1.0));
+        }
+        var blended = min(output_rgb, dst_rgb);
+        if instance.kind_data.z == 4u {
+            blended = max(output_rgb, dst_rgb);
+        }
+        return vec4<f32>(output_rgb * alpha * (1.0 - dst.a) + blended * alpha * dst.a, alpha);
+    }
+    // Multiply/Screen blend factors require premultiplied source RGB.
     if instance.kind_data.z != 0u {
         return vec4<f32>(output_rgb * alpha, alpha);
     }
@@ -401,9 +423,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     col = apply_color_filters(col, instance);
-    let vignette = vignette_factor(in.local_position, instance.shape_bounds, instance.vignette);
+    let vignette = vignette_factor(in.position.xy, instance.vignette);
     let alpha = col.a * instance.opacity.x * coverage * mask_coverage_value;
-    return composited_color(apply_srgb_vignette(col.rgb, vignette), alpha, instance);
+    return composited_color(apply_srgb_vignette(col.rgb, vignette), alpha, instance, in.position.xy);
 }
 
 @fragment
@@ -414,9 +436,9 @@ fn fs_solid(in: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
     let color = apply_color_filters(instance.color, instance);
-    let vignette = vignette_factor(in.local_position, instance.shape_bounds, instance.vignette);
+    let vignette = vignette_factor(in.position.xy, instance.vignette);
     let alpha = color.a * instance.opacity.x * mask_coverage_value;
-    return composited_color(apply_srgb_vignette(color.rgb, vignette), alpha, instance);
+    return composited_color(apply_srgb_vignette(color.rgb, vignette), alpha, instance, in.position.xy);
 }
 
 @fragment
@@ -436,9 +458,9 @@ fn fs_image(in: VertexOutput) -> @location(0) vec4<f32> {
         srgb_to_linear(sampled.b),
     );
     let color = apply_color_filters(vec4<f32>(sampled_linear, instance.color.a), instance);
-    let vignette = vignette_factor(in.local_position, instance.shape_bounds, instance.vignette);
+    let vignette = vignette_factor(in.position.xy, instance.vignette);
     let alpha = sampled.a * instance.color.a * instance.opacity.x * mask_coverage_value;
-    return composited_color(apply_srgb_vignette(color.rgb, vignette), alpha, instance);
+    return composited_color(apply_srgb_vignette(color.rgb, vignette), alpha, instance, in.position.xy);
 }
 
 @fragment
@@ -464,9 +486,9 @@ fn fs_text(in: VertexOutput) -> @location(0) vec4<f32> {
     let uv = mix(instance.params.xy, instance.params.zw, clamp(local, vec2<f32>(0.0), vec2<f32>(1.0)));
     let coverage = textureSample(image_texture, image_sampler, uv).r;
     let color = apply_color_filters(instance.color, instance);
-    let vignette = vignette_factor(in.local_position, instance.shape_bounds, instance.vignette);
+    let vignette = vignette_factor(in.position.xy, instance.vignette);
     let alpha = coverage * color.a * instance.opacity.x * mask_coverage_value;
-    return composited_color(apply_srgb_vignette(color.rgb, vignette), alpha, instance);
+    return composited_color(apply_srgb_vignette(color.rgb, vignette), alpha, instance, in.position.xy);
 }
 
 fn mask_coverage(position: vec2<f32>, instance: InstanceData) -> f32 {

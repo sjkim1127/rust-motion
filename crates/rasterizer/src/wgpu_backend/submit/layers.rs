@@ -106,10 +106,16 @@ impl WgpuBackend {
         let globals_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("layer_composite_globals_bg"),
             layout: &self.ctx.globals_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: globals.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: globals.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&self.ctx.dummy_image_view),
+                },
+            ],
         });
         let mut instance = GpuInstance::solid(Color::WHITE, opacity, Transform::identity());
         instance.kind_data[0] = 5;

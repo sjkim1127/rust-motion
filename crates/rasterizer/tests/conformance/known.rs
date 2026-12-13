@@ -12,6 +12,8 @@ pub struct Known {
     pub reason: &'static str,
 }
 
+// Unused while `KNOWN` is empty.
+#[allow(dead_code)]
 const fn known(
     backend: &'static str,
     name: &'static str,
@@ -26,18 +28,9 @@ const fn known(
     }
 }
 
-const MIN_MAX: &str = "darken and lighten use Min/Max blend states, wrong for translucent sources";
-const VIGNETTE: &str = "vignette is applied to each primitive instead of the composited layer";
-const NEAREST: &str = "image and video textures are sampled nearest, the CPU samples bilinearly";
-
-const KNOWN: &[Known] = &[
-    known("wgpu", "darken", 3.0, MIN_MAX),
-    known("wgpu", "lighten", 1.5, MIN_MAX),
-    known("wgpu", "vignette", 9.0, VIGNETTE),
-    known("wgpu", "fit_cover", 2.0, NEAREST),
-    known("wgpu", "fit_fill", 2.0, NEAREST),
-    known("wgpu", "h264_frame", 3.0, NEAREST),
-];
+/// Empty while every compared case matches; add an entry, with its reason,
+/// when the suite finds a backend bug that is not fixed in the same change.
+const KNOWN: &[Known] = &[];
 
 pub fn find(backend: &str, name: &str) -> Option<&'static Known> {
     KNOWN

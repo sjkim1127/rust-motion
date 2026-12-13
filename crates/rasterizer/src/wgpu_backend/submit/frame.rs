@@ -25,13 +25,46 @@ impl WgpuBackend {
             contents: bytemuck_cast(&globals_data),
             usage: wgpu::BufferUsages::UNIFORM,
         });
+        // Darken/lighten draws read the frame as it was before them, so the
+        // frame is split into passes and the resolved target is copied here
+        // before each run of such draws.
+        let segments = backdrop_segments(commands);
+        let backdrop = segments.iter().any(|(_, reads)| *reads).then(|| {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("backdrop_texture"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: RENDER_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            (texture, view)
+        });
         let globals_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("globals_bg"),
             layout: &self.ctx.globals_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: globals_buf.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: globals_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(
+                        backdrop
+                            .as_ref()
+                            .map(|(_, view)| view)
+                            .unwrap_or(&self.ctx.dummy_image_view),
+                    ),
+                },
+            ],
         });
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -237,112 +270,131 @@ impl WgpuBackend {
                 );
             }
 
-            let timestamp_writes = if self.is_profiling_enabled() {
-                slot.query_set
-                    .as_ref()
-                    .map(|qs| wgpu::RenderPassTimestampWrites {
-                        query_set: qs,
-                        beginning_of_pass_write_index: Some(0),
-                        end_of_pass_write_index: Some(1),
-                    })
-            } else {
-                None
-            };
+            let last_segment = segments.len() - 1;
+            for (segment_index, (range, reads_backdrop)) in segments.iter().enumerate() {
+                if *reads_backdrop {
+                    let (backdrop_texture, _) = backdrop
+                        .as_ref()
+                        .expect("backdrop allocated for its segments");
+                    encoder.copy_texture_to_texture(
+                        slot.texture.as_image_copy(),
+                        backdrop_texture.as_image_copy(),
+                        wgpu::Extent3d {
+                            width,
+                            height,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                }
+                let timestamp_writes = if self.is_profiling_enabled() {
+                    slot.query_set
+                        .as_ref()
+                        .map(|qs| wgpu::RenderPassTimestampWrites {
+                            query_set: qs,
+                            beginning_of_pass_write_index: (segment_index == 0).then_some(0),
+                            end_of_pass_write_index: (segment_index == last_segment).then_some(1),
+                        })
+                } else {
+                    None
+                };
 
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("frame_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &slot.msaa_view,
-                    resolve_target: Some(&slot.texture_view),
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes,
-                occlusion_query_set: None,
-            });
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("frame_pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &slot.msaa_view,
+                        resolve_target: Some(&slot.texture_view),
+                        ops: wgpu::Operations {
+                            load: if segment_index == 0 {
+                                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                            } else {
+                                wgpu::LoadOp::Load
+                            },
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes,
+                    occlusion_query_set: None,
+                });
 
-            pass.set_bind_group(0, &globals_bg, &[]);
-            pass.set_bind_group(1, &instance_bg, &[]);
-            pass.set_bind_group(2, dummy_image_bg, &[]);
-            pass.set_bind_group(3, path_mask_bg, &[]);
+                pass.set_bind_group(0, &globals_bg, &[]);
+                pass.set_bind_group(1, &instance_bg, &[]);
+                pass.set_bind_group(2, dummy_image_bg, &[]);
+                pass.set_bind_group(3, path_mask_bg, &[]);
 
-            let mut i = 0;
-            while i < commands.len() {
-                match &commands[i] {
-                    DrawCommand::Analytic { .. } => {
-                        let start = i;
-                        while i < commands.len()
-                            && matches!(commands[i], DrawCommand::Analytic { .. })
-                            && commands[i].instance().kind_data[2]
-                                == commands[start].instance().kind_data[2]
-                        {
+                let end = range.end;
+                let mut i = range.start;
+                while i < end {
+                    match &commands[i] {
+                        DrawCommand::Analytic { .. } => {
+                            let start = i;
+                            while i < end
+                                && matches!(commands[i], DrawCommand::Analytic { .. })
+                                && commands[i].instance().kind_data[2]
+                                    == commands[start].instance().kind_data[2]
+                            {
+                                i += 1;
+                            }
+                            let pipeline = match commands[start].instance().kind_data[2] {
+                                1 => &self.ctx.multiply_pipeline,
+                                2 => &self.ctx.screen_pipeline,
+                                3 | 4 => &self.ctx.backdrop_blend_pipeline,
+                                _ => &self.ctx.pipeline,
+                            };
+                            pass.set_pipeline(pipeline);
+                            pass.draw(0..6, start as u32..i as u32);
+                        }
+                        DrawCommand::Mesh { indices, .. } => {
+                            let (vb, ib) =
+                                mesh_buffers[i].as_ref().expect("mesh buffers allocated");
+                            let pipeline = match commands[i].instance().kind_data[2] {
+                                1 => &self.ctx.multiply_mesh_pipeline,
+                                2 => &self.ctx.screen_mesh_pipeline,
+                                3 | 4 => &self.ctx.backdrop_blend_mesh_pipeline,
+                                _ => &self.ctx.mesh_pipeline,
+                            };
+                            pass.set_pipeline(pipeline);
+                            pass.set_vertex_buffer(0, vb.slice(..));
+                            pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                            pass.draw_indexed(0..indices.len() as u32, 0, i as u32..i as u32 + 1);
                             i += 1;
                         }
-                        let pipeline = match commands[start].instance().kind_data[2] {
-                            1 => &self.ctx.multiply_pipeline,
-                            2 => &self.ctx.screen_pipeline,
-                            3 => &self.ctx.darken_pipeline,
-                            4 => &self.ctx.lighten_pipeline,
-                            _ => &self.ctx.pipeline,
-                        };
-                        pass.set_pipeline(pipeline);
-                        pass.draw(0..6, start as u32..i as u32);
-                    }
-                    DrawCommand::Mesh { indices, .. } => {
-                        let (vb, ib) = mesh_buffers[i].as_ref().expect("mesh buffers allocated");
-                        let pipeline = match commands[i].instance().kind_data[2] {
-                            1 => &self.ctx.multiply_mesh_pipeline,
-                            2 => &self.ctx.screen_mesh_pipeline,
-                            3 => &self.ctx.darken_mesh_pipeline,
-                            4 => &self.ctx.lighten_mesh_pipeline,
-                            _ => &self.ctx.mesh_pipeline,
-                        };
-                        pass.set_pipeline(pipeline);
-                        pass.set_vertex_buffer(0, vb.slice(..));
-                        pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                        pass.draw_indexed(0..indices.len() as u32, 0, i as u32..i as u32 + 1);
-                        i += 1;
-                    }
-                    DrawCommand::Image { .. }
-                    | DrawCommand::Video { .. }
-                    | DrawCommand::Lottie { .. }
-                    | DrawCommand::Gif { .. }
-                    | DrawCommand::Emoji { .. }
-                    | DrawCommand::AudioVisualizer { .. }
-                    | DrawCommand::Text { .. } => {
-                        if matches!(commands[i], DrawCommand::Text { .. }) {
-                            let pipeline = match commands[i].instance().kind_data[2] {
-                                1 => &self.ctx.multiply_text_pipeline,
-                                2 => &self.ctx.screen_text_pipeline,
-                                3 => &self.ctx.darken_text_pipeline,
-                                4 => &self.ctx.lighten_text_pipeline,
-                                _ => &self.ctx.text_pipeline,
-                            };
-                            pass.set_pipeline(pipeline);
-                            pass.set_bind_group(2, &atlas_resource.bind_group, &[]);
-                        } else {
-                            let pipeline = match commands[i].instance().kind_data[2] {
-                                1 => &self.ctx.multiply_image_pipeline,
-                                2 => &self.ctx.screen_image_pipeline,
-                                3 => &self.ctx.darken_image_pipeline,
-                                4 => &self.ctx.lighten_image_pipeline,
-                                _ => &self.ctx.image_pipeline,
-                            };
-                            pass.set_pipeline(pipeline);
-                            pass.set_bind_group(
-                                2,
-                                &image_resources[i]
-                                    .as_ref()
-                                    .expect("image resource")
-                                    .bind_group,
-                                &[],
-                            );
+                        DrawCommand::Image { .. }
+                        | DrawCommand::Video { .. }
+                        | DrawCommand::Lottie { .. }
+                        | DrawCommand::Gif { .. }
+                        | DrawCommand::Emoji { .. }
+                        | DrawCommand::AudioVisualizer { .. }
+                        | DrawCommand::Text { .. } => {
+                            if matches!(commands[i], DrawCommand::Text { .. }) {
+                                let pipeline = match commands[i].instance().kind_data[2] {
+                                    1 => &self.ctx.multiply_text_pipeline,
+                                    2 => &self.ctx.screen_text_pipeline,
+                                    3 | 4 => &self.ctx.backdrop_blend_text_pipeline,
+                                    _ => &self.ctx.text_pipeline,
+                                };
+                                pass.set_pipeline(pipeline);
+                                pass.set_bind_group(2, &atlas_resource.bind_group, &[]);
+                            } else {
+                                let pipeline = match commands[i].instance().kind_data[2] {
+                                    1 => &self.ctx.multiply_image_pipeline,
+                                    2 => &self.ctx.screen_image_pipeline,
+                                    3 | 4 => &self.ctx.backdrop_blend_image_pipeline,
+                                    _ => &self.ctx.image_pipeline,
+                                };
+                                pass.set_pipeline(pipeline);
+                                pass.set_bind_group(
+                                    2,
+                                    &image_resources[i]
+                                        .as_ref()
+                                        .expect("image resource")
+                                        .bind_group,
+                                    &[],
+                                );
+                            }
+                            pass.draw(0..6, i as u32..i as u32 + 1);
+                            i += 1;
                         }
-                        pass.draw(0..6, i as u32..i as u32 + 1);
-                        i += 1;
                     }
                 }
             }
@@ -482,4 +534,72 @@ impl WgpuBackend {
             query_rx,
         })
     }
+}
+
+/// Splits the draw list into runs that do or do not read the destination
+/// copy. A reading run also ends before a draw that overlaps one already in
+/// it, so a darken layer drawn over another sees that layer's result. A frame
+/// never starts with a reading run: the copy would see the previous frame, so
+/// an empty clearing run goes first.
+fn backdrop_segments(commands: &[DrawCommand]) -> Vec<(std::ops::Range<usize>, bool)> {
+    let reads = |command: &DrawCommand| matches!(command.instance().kind_data[2], 3 | 4);
+    let mut segments: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
+    let mut drawn: Vec<[f32; 4]> = Vec::new();
+    for (index, command) in commands.iter().enumerate() {
+        let reading = reads(command);
+        let area = reading.then(|| device_bounds(command));
+        let overlaps = area.is_some_and(|a| drawn.iter().any(|d| rects_overlap(a, *d)));
+        match segments.last_mut() {
+            Some((range, last)) if *last == reading && !overlaps => range.end = index + 1,
+            _ => {
+                if segments.is_empty() && reading {
+                    segments.push((0..0, false));
+                }
+                segments.push((index..index + 1, reading));
+                drawn.clear();
+            }
+        }
+        if let Some(area) = area {
+            drawn.push(area);
+        }
+    }
+    if segments.is_empty() {
+        segments.push((0..0, false));
+    }
+    segments
+}
+
+/// Frame-space bounding box `[min_x, min_y, max_x, max_y]` of a draw. Every
+/// fragment of a draw lies inside its quad or mesh, so no padding is needed.
+fn device_bounds(command: &DrawCommand) -> [f32; 4] {
+    let instance = command.instance();
+    let [x, y, w, h] = instance.bounds;
+    let corners = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]];
+    let points: Box<dyn Iterator<Item = [f32; 2]>> = match command {
+        DrawCommand::Mesh { vertices, .. } => Box::new(vertices.iter().map(|v| v.position)),
+        _ => Box::new(corners.into_iter()),
+    };
+    let (tx, ty) = (instance.transform_x, instance.transform_y);
+    let mut area = [
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+    ];
+    for [px, py] in points {
+        let fx = tx[0] * px + tx[1] * py + tx[2];
+        let fy = ty[0] * px + ty[1] * py + ty[2];
+        area = [
+            area[0].min(fx),
+            area[1].min(fy),
+            area[2].max(fx),
+            area[3].max(fy),
+        ];
+    }
+    area
+}
+
+fn rects_overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+    // A box with no points (an empty mesh) is all infinities and overlaps nothing.
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
