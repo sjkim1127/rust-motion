@@ -66,7 +66,6 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
 - **Test coverage**: unit tests, the CPU/GPU parity tests and the differential tests run in CI on Linux (lavapipe) and Windows (WARP) with `RUST_MOTION_REQUIRE_GPU=1`, so a missing driver fails the job. Software adapters verify correctness only; they say nothing about hardware speed. The macOS job runs them when the runner exposes a Metal device. Without an adapter the tests print a skip notice and pass, so a plain `cargo test` works everywhere.
 - **Conformance suite**: `tests/conformance` renders fixtures for geometry, text, transforms, clipping, masks, alpha, blend modes, color filters, images, video and mixed fallback scenes on each backend, compares them with the CPU reference using per-operation tolerances, and checks hand-computed pixels, frame-order independence, cancellation and unsupported sizes. Set `RUST_MOTION_CONFORMANCE_DIR` to collect a JSON report per backend and diff images; CI uploads them as `conformance-*` artifacts.
 - **Known differences** (recorded in `tests/conformance/known.rs`, not yet fixed):
-  - `gpu`: the `Screen` blend mode renders much darker than the CPU.
   - `gpu`: translucent `Darken` and `Lighten` layers differ from the CPU.
   - `gpu`: `Vignette` is applied to each shape instead of the whole layer.
   - `gpu`: images and video frames are scaled with nearest sampling, not bilinear.

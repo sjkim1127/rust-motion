@@ -53,6 +53,7 @@
 - GPU: once the 2048x2048 text atlas filled up, every later frame with new text rendered on the CPU. The atlas is now reset and the frame retried.
 - GPU profiling counted frames rendered through the mixed GPU/CPU plan twice.
 - Metal: text using the default font rendered as solid blocks, because the executor rasterized with a font cache that loads no font. It now uses the bundled default font like the CPU backend.
+- GPU: the `Screen` blend mode left out the destination color, so screened layers came out much darker than on the CPU. It now matches the CPU render.
 
 ## 1.1.0 - 2026-11-23
 

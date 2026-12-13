@@ -26,15 +26,11 @@ const fn known(
     }
 }
 
-const SCREEN: &str = "screen blend state drops the destination term (dst_factor must be One)";
 const MIN_MAX: &str = "darken and lighten use Min/Max blend states, wrong for translucent sources";
 const VIGNETTE: &str = "vignette is applied to each primitive instead of the composited layer";
 const NEAREST: &str = "image and video textures are sampled nearest, the CPU samples bilinearly";
 
 const KNOWN: &[Known] = &[
-    known("wgpu", "screen", 15.0, SCREEN),
-    // The golden case of the same name uses an opaque source.
-    known("wgpu", "golden:screen", 240.0, SCREEN),
     known("wgpu", "darken", 3.0, MIN_MAX),
     known("wgpu", "lighten", 1.5, MIN_MAX),
     known("wgpu", "vignette", 9.0, VIGNETTE),

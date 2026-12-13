@@ -255,10 +255,11 @@ impl GpuContext {
             },
             alpha: wgpu::BlendComponent::OVER,
         };
+        // Premultiplied screen: src + dst - src * dst = src * (1 - dst) + dst.
         let screen = wgpu::BlendState {
             color: wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::OneMinusDst,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                dst_factor: wgpu::BlendFactor::One,
                 operation: wgpu::BlendOperation::Add,
             },
             alpha: wgpu::BlendComponent::OVER,
