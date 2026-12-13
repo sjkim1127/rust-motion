@@ -31,10 +31,10 @@ jobs:
         uses: ./.github/actions/setup-rust
 
       # ── 3. System dependencies ─────────────────────────────────────────────
-      - name: Install FFmpeg, ffprobe, and system dependencies
+      - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg libssl-dev
+          sudo apt-get install -y libssl-dev
 
       # ── 4. Build CLI binary ────────────────────────────────────────────────
       - name: Build rust-motion CLI binary
@@ -48,10 +48,9 @@ jobs:
             2>&1 | tee /tmp/e2e_output.log
 
       # ── 6. Verify positive outputs ────────────────────────────────────────
-      - name: Verify rendered MP4 with ffprobe
+      - name: Verify rendered MP4 with the built-in probe
         run: |
-          # Run a quick standalone ffprobe check on a freshly rendered file
-          # to double-verify outside the Rust test harness.
+          # Render and probe a file outside the Rust test harness. Neither step needs FFmpeg.
           TMPDIR=$(mktemp -d)
           ./target/debug/rust-motion render \
             --composition HelloWorld \
@@ -60,16 +59,14 @@ jobs:
             --fps 30 --duration 30 \
             --codec h264 --preset ultrafast --crf 28
 
-          ffprobe -v quiet -print_format json -show_streams "$TMPDIR/ci_check.mp4" \
+          ./target/debug/rust-motion probe "$TMPDIR/ci_check.mp4" --json \
             | python3 -c "
           import json, sys
           data = json.load(sys.stdin)
-          streams = data['streams']
-          video = next(s for s in streams if s['codec_type'] == 'video')
-          assert video['codec_name'] == 'h264',  f'codec mismatch: {video[\"codec_name\"]}'
-          assert video['width']  == 640,         f'width mismatch: {video[\"width\"]}'
-          assert video['height'] == 360,         f'height mismatch: {video[\"height\"]}'
-          print('ffprobe assertions passed: h264 640x360')
+          assert data['width'] == 640, f'width mismatch: {data[\"width\"]}'
+          assert data['height'] == 360, f'height mismatch: {data[\"height\"]}'
+          assert data['duration_in_frames'] == 30, f'frames mismatch: {data[\"duration_in_frames\"]}'
+          print('probe assertions passed: 640x360, 30 frames')
           "
           rm -rf "$TMPDIR"
 

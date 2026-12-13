@@ -18,5 +18,9 @@ rust-motion-hevc    = { workspace = true }
 serde_json          = { workspace = true }
 tempfile            = { workspace = true }
 
+[features]
+# Test-only: also cross-check against the `ffmpeg`/`ffprobe` command-line tools (must be on PATH).
+ffmpeg-cli = []
+
 [lints]
 workspace = true

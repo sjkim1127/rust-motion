@@ -20,6 +20,10 @@ pub struct TempDirCheck {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DoctorReport {
     pub ok: bool,
+    /// Whether this build includes the optional `ffmpeg-cli` feature. Without it `ffmpeg` and
+    /// `ffprobe` are never run and are always reported as unavailable.
+    #[serde(default)]
+    pub ffmpeg_cli: bool,
     pub ffmpeg: ToolCheck,
     pub ffprobe: ToolCheck,
     pub node: ToolCheck,
@@ -30,6 +34,10 @@ pub struct DoctorReport {
     pub supported_codecs: Vec<String>,
 }
 
+/// Run `cmd args` and report whether it succeeded and its first output line.
+///
+/// Only external tools that are optional features are checked this way: Node.js for the browser
+/// backend and, with the `ffmpeg-cli` feature, `ffmpeg`/`ffprobe`.
 pub(crate) fn check_command_output(cmd: &str, args: &[&str]) -> (bool, Option<String>) {
     match std::process::Command::new(cmd).args(args).output() {
         Ok(out) if out.status.success() => {
@@ -41,6 +49,7 @@ pub(crate) fn check_command_output(cmd: &str, args: &[&str]) -> (bool, Option<St
     }
 }
 
+#[cfg(feature = "ffmpeg-cli")]
 pub(crate) fn check_ffmpeg_encoder_supported(name: &str) -> bool {
     std::process::Command::new("ffmpeg")
         .args(["-v", "quiet", "-encoders"])
@@ -49,13 +58,26 @@ pub(crate) fn check_ffmpeg_encoder_supported(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Verify local environment, external dependencies (FFmpeg, FFprobe, Node), and hardware encoding capabilities.
+/// Whether an `ffmpeg` executable is usable. Always `false` without the `ffmpeg-cli` feature,
+/// in which case nothing is executed.
+pub(crate) fn ffmpeg_cli_tool(tool: &str) -> (bool, Option<String>) {
+    if cfg!(feature = "ffmpeg-cli") {
+        check_command_output(tool, &["-version"])
+    } else {
+        (false, None)
+    }
+}
+
+/// Verify local environment, optional external tools (Node, and FFmpeg/FFprobe in builds with
+/// the `ffmpeg-cli` feature), and hardware encoding capabilities.
 pub fn run_doctor() -> DoctorReport {
-    let (ffmpeg_avail, ffmpeg_ver) = check_command_output("ffmpeg", &["-version"]);
-    let (ffprobe_avail, ffprobe_ver) = check_command_output("ffprobe", &["-version"]);
+    let (ffmpeg_avail, ffmpeg_ver) = ffmpeg_cli_tool("ffmpeg");
+    let (ffprobe_avail, ffprobe_ver) = ffmpeg_cli_tool("ffprobe");
     let (node_avail, node_ver) = check_command_output("node", &["--version"]);
 
-    let mut encoders = Vec::new();
+    #[allow(unused_mut)]
+    let mut encoders: Vec<String> = Vec::new();
+    #[cfg(feature = "ffmpeg-cli")]
     if ffmpeg_avail {
         for enc in ["libx264", "libx265", "libvpx-vp9", "prores", "libsvtav1"] {
             if check_ffmpeg_encoder_supported(enc) {
@@ -72,14 +94,14 @@ pub fn run_doctor() -> DoctorReport {
     let temp_writable = std::fs::write(&temp_probe_file, b"ok").is_ok()
         && std::fs::remove_file(&temp_probe_file).is_ok();
 
-    let hw_accel = if cfg!(target_os = "macos") {
+    // Only VideoToolbox is wired into the built-in encoder. Other platforms encode on the CPU;
+    // NVENC is reachable only through FFmpeg.
+    let hw_accel = if rust_motion_media_hwaccel::is_videotoolbox_available() {
         "videotoolbox (hardware acceleration available)".into()
-    } else if cfg!(target_os = "windows") {
-        "d3d11va / nvenc (hardware acceleration available)".into()
-    } else if cfg!(target_os = "linux") {
-        "vaapi / nvenc (hardware acceleration available)".into()
+    } else if ffmpeg_avail && cfg!(not(target_os = "macos")) {
+        "none built in (cpu rasterizer and encoder; FFmpeg may offer nvenc/vaapi)".into()
     } else {
-        "none (cpu rasterizer)".into()
+        "none (cpu rasterizer and encoder)".into()
     };
 
     let vt_available = rust_motion_media_hwaccel::is_videotoolbox_available();
@@ -97,11 +119,13 @@ pub fn run_doctor() -> DoctorReport {
     if rust_motion_media_hwaccel::is_audiotoolbox_available() {
         native_encoders.push("aac (audiotoolbox)".into());
     }
+    native_encoders.push("aac (pure-rust)".into());
     if cfg!(all(target_os = "macos", feature = "metal")) {
         native_encoders.push("metal (apple-silicon zero-copy)".into());
     }
 
-    let mut supported_codecs = vec!["h264".into(), "png".into(), "jpeg".into(), "webp".into()];
+    let mut supported_codecs: Vec<String> =
+        vec!["h264".into(), "png".into(), "jpeg".into(), "webp".into()];
     if vt_available || ffmpeg_avail {
         supported_codecs.push("h265".into());
     }
@@ -109,12 +133,13 @@ pub fn run_doctor() -> DoctorReport {
         supported_codecs.extend(["vp9".into(), "av1".into(), "prores".into(), "gif".into()]);
     }
 
-    // Core H.264/MP4 and still image rendering are natively built into Rust Motion;
-    // FFmpeg and FFprobe remain optional for audio mixing and extended formats.
+    // H.264/MP4 (with AAC audio) and still image rendering are built into Rust Motion; FFmpeg and
+    // FFprobe exist only behind the optional `ffmpeg-cli` feature for extended formats.
     let ok = temp_writable;
 
     DoctorReport {
         ok,
+        ffmpeg_cli: cfg!(feature = "ffmpeg-cli"),
         ffmpeg: ToolCheck {
             available: ffmpeg_avail,
             path: if ffmpeg_avail {

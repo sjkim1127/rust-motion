@@ -3,7 +3,7 @@
 use crate::backend::RasterError;
 use std::path::{Path, PathBuf};
 
-/// Demuxers FFmpeg and FFprobe may use on a sandboxed input.
+/// Demuxers FFmpeg and FFprobe may use on a sandboxed input (`ffmpeg-cli` feature only).
 ///
 /// Each of these reads only the file it was given. Playlist and sequence
 /// demuxers (`hls`, `concat`, `dash`, `imf`, `image2`, ...) open further files
@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 /// is rejected. Add a demuxer only after checking that it opens nothing else.
 /// `mov` can follow external data references, but only with `-enable_drefs`,
 /// which is off by default and never passed.
+#[cfg(feature = "ffmpeg-cli")]
 const SANDBOXED_DEMUXERS: &str = concat!(
     // Video containers and elementary streams.
     "mov,matroska,avi,flv,live_flv,mpegts,mpeg,mpegvideo,m4v,h264,hevc,vvc,av1,obu,ivf,",
@@ -74,6 +75,7 @@ impl MediaSecurityPolicy {
     ///
     /// [`Self::validate_path`] only covers the path itself. These options keep a
     /// sandboxed FFmpeg from reading other files named inside it.
+    #[cfg(feature = "ffmpeg-cli")]
     pub(crate) fn ffmpeg_input_options(&self, path: &Path) -> Vec<&'static str> {
         if matches!(self, Self::Permissive) {
             return Vec::new();
@@ -178,6 +180,7 @@ mod tests {
             .is_err());
     }
 
+    #[cfg(feature = "ffmpeg-cli")]
     #[test]
     fn sandboxed_still_images_name_their_single_file_demuxer() {
         let policy = MediaSecurityPolicy::sandboxed([Path::new(env!("CARGO_MANIFEST_DIR"))]);

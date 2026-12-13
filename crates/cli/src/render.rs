@@ -323,8 +323,7 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
     match effective_backend {
         RenderBackend::Native => {
             use rust_motion_rasterizer::{
-                render_still_fallible_scaled, render_to_ffmpeg_pipe_fallible, PipeConfig,
-                TinySkiaBackend,
+                render_still_fallible_scaled, render_to_video_fallible, PipeConfig, TinySkiaBackend,
             };
 
             let rasterizer = TinySkiaBackend::new()
@@ -383,7 +382,7 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
                 .with_audio_tracks(audio_tracks.clone())
                 .with_control(control.clone())
                 .with_security_policy(security_policy.clone());
-                render_to_ffmpeg_pipe_fallible(&rasterizer, &pipe_config, move |frame| {
+                render_to_video_fallible(&rasterizer, &pipe_config, move |frame| {
                     if frame == 0 {
                         let mut cached = first_scene
                             .lock()
@@ -398,8 +397,8 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
         }
         RenderBackend::Browser => {
             use rust_motion_rasterizer::{
-                render_still_fallible_scaled, render_web_to_ffmpeg_pipe_fallible,
-                BrowserFrameBackend, PipeConfig,
+                render_still_fallible_scaled, render_web_to_video_fallible, BrowserFrameBackend,
+                PipeConfig,
             };
             let worker = resolve_browser_worker_path()?;
 
@@ -483,7 +482,7 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
                 .with_audio_tracks(audio_tracks.clone())
                 .with_control(control.clone())
                 .with_security_policy(security_policy.clone());
-                render_web_to_ffmpeg_pipe_fallible(&rasterizer, &pipe_config, props.clone())?;
+                render_web_to_video_fallible(&rasterizer, &pipe_config, props.clone())?;
             }
         }
         RenderBackend::Gpu => {
@@ -496,8 +495,7 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
             #[cfg(feature = "gpu")]
             {
                 use rust_motion_rasterizer::{
-                    render_still_fallible_scaled, render_to_ffmpeg_pipe_fallible, PipeConfig,
-                    WgpuBackend,
+                    render_still_fallible_scaled, render_to_video_fallible, PipeConfig, WgpuBackend,
                 };
 
                 let profile_enabled = std::env::var("RUST_MOTION_PROFILE")
@@ -563,7 +561,7 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
                     .with_audio_tracks(audio_tracks.clone())
                     .with_control(control.clone())
                     .with_security_policy(security_policy.clone());
-                    render_to_ffmpeg_pipe_fallible(&rasterizer, &pipe_config, move |frame| {
+                    render_to_video_fallible(&rasterizer, &pipe_config, move |frame| {
                         if frame == 0 {
                             let mut cached = first_scene
                                 .lock()
@@ -639,8 +637,6 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
                     };
                     let effective_encoder = if request.encoder == EncoderBackend::Auto
                         && matches!(video_codec, VideoCodec::H264 | VideoCodec::H265)
-                        && (audio_tracks.is_empty()
-                            || rust_motion_media_hwaccel::is_audiotoolbox_available())
                     {
                         EncoderBackend::Native
                     } else {

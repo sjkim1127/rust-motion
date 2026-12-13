@@ -1,81 +1,9 @@
-//! End-to-end encodes through FFmpeg: containers, GIF, cancellation and failure handling.
+//! End-to-end encodes through the built-in encoder: containers, cancellation and failure handling.
 
 use super::*;
 
 #[test]
-fn test_gif_pipe_writes_a_real_animation() {
-    if !ffmpeg_available() {
-        eprintln!("Skipping GIF pipe test: FFmpeg is unavailable");
-        return;
-    }
-    let temp = unique_temp_dir("gif");
-    std::fs::create_dir_all(&temp).unwrap();
-    let output = temp.join("animation.gif");
-    let config = PipeConfig::new(32, 24, 10.0, 2, &output).with_codec(VideoCodec::Gif);
-    render_to_ffmpeg_pipe(&TinySkiaBackend::headless(), &config, |frame| {
-        solid_scene(Color::rgb((frame * 100) as u8, 20, 30))(frame)
-    })
-    .unwrap();
-    let bytes = std::fs::read(&output).unwrap();
-    assert!(bytes.starts_with(b"GIF8"));
-    std::fs::remove_dir_all(temp).unwrap();
-}
-
-#[test]
-fn test_available_video_codecs_write_real_containers() {
-    if !ffmpeg_available() {
-        eprintln!("Skipping codec pipe test: FFmpeg is unavailable");
-        return;
-    }
-    let temp = unique_temp_dir("codecs");
-    std::fs::create_dir_all(&temp).unwrap();
-    let av1_encoder = if ffmpeg_has_encoder("libsvtav1") {
-        "libsvtav1"
-    } else {
-        "libaom-av1"
-    };
-    let cases = [
-        (VideoCodec::H264, "h264.mp4", "libx264"),
-        (VideoCodec::H265, "h265.mp4", "libx265"),
-        (VideoCodec::Vp9, "vp9.webm", "libvpx-vp9"),
-        (VideoCodec::Av1, "av1.webm", av1_encoder),
-        (VideoCodec::ProRes, "prores.mov", "prores_ks"),
-    ];
-
-    for (codec, file_name, encoder) in cases {
-        if !ffmpeg_has_encoder(encoder) {
-            eprintln!("Skipping {codec:?} pipe test: {encoder} is unavailable");
-            continue;
-        }
-        let output = temp.join(file_name);
-        let config = PipeConfig::new(64, 64, 1.0, 1, &output)
-            .with_codec(codec)
-            .with_concurrency(1)
-            .with_quality(35, "fast");
-        render_to_ffmpeg_pipe(
-            &TinySkiaBackend::headless(),
-            &config,
-            solid_scene(Color::rgb(40, 80, 120)),
-        )
-        .unwrap_or_else(|error| panic!("{codec:?} encode failed: {error}"));
-
-        let bytes = std::fs::read(&output).unwrap();
-        assert!(!bytes.is_empty(), "{codec:?} output is empty");
-        match codec {
-            VideoCodec::H264 | VideoCodec::H265 | VideoCodec::ProRes => {
-                assert_eq!(&bytes[4..8], b"ftyp", "{codec:?} is not ISO BMFF")
-            }
-            VideoCodec::Vp9 | VideoCodec::Av1 => {
-                assert!(bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]))
-            }
-            VideoCodec::Gif => unreachable!(),
-        }
-    }
-    std::fs::remove_dir_all(temp).unwrap();
-}
-
-#[test]
-fn test_cancelled_and_timed_out_render_stop_before_ffmpeg() {
+fn test_cancelled_and_timed_out_render_stop_before_encoding() {
     let temp = unique_temp_dir("control");
     std::fs::create_dir_all(&temp).unwrap();
     let cancelled_output = temp.join("cancelled.mp4");
@@ -83,7 +11,7 @@ fn test_cancelled_and_timed_out_render_stop_before_ffmpeg() {
     cancelled_control.cancellation_token().cancel();
     let cancelled =
         PipeConfig::new(32, 24, 30.0, 2, &cancelled_output).with_control(cancelled_control);
-    let error = render_to_ffmpeg_pipe(
+    let error = render_to_video(
         &TinySkiaBackend::headless(),
         &cancelled,
         solid_scene(Color::rgb(1, 2, 3)),
@@ -95,7 +23,7 @@ fn test_cancelled_and_timed_out_render_stop_before_ffmpeg() {
     let timeout_output = temp.join("timeout.mp4");
     let timed_out = PipeConfig::new(32, 24, 30.0, 2, &timeout_output)
         .with_control(RenderControl::new().with_timeout(Duration::ZERO));
-    let error = render_to_ffmpeg_pipe(
+    let error = render_to_video(
         &TinySkiaBackend::headless(),
         &timed_out,
         solid_scene(Color::rgb(1, 2, 3)),
@@ -116,7 +44,7 @@ fn test_cancelled_and_timed_out_render_stop_before_ffmpeg() {
         });
     let mid_render =
         PipeConfig::new(32, 24, 30.0, 30, &mid_render_output).with_control(mid_render_control);
-    let error = render_to_ffmpeg_pipe(
+    let error = render_to_video(
         &TinySkiaBackend::headless(),
         &mid_render,
         solid_scene(Color::rgb(1, 2, 3)),
@@ -131,7 +59,7 @@ fn test_cancelled_and_timed_out_render_stop_before_ffmpeg() {
     preserved_control.cancellation_token().cancel();
     let preserved =
         PipeConfig::new(32, 24, 30.0, 2, &preserved_output).with_control(preserved_control);
-    let error = render_to_ffmpeg_pipe(
+    let error = render_to_video(
         &TinySkiaBackend::headless(),
         &preserved,
         solid_scene(Color::rgb(1, 2, 3)),
@@ -154,7 +82,7 @@ fn failed_render_preserves_existing_output() {
     std::fs::write(&output, original).unwrap();
     let config = PipeConfig::new(32, 24, 30.0, 3, &output).with_concurrency(1);
 
-    let error = render_to_ffmpeg_pipe_fallible(&TinySkiaBackend::headless(), &config, |frame| {
+    let error = render_to_video_fallible(&TinySkiaBackend::headless(), &config, |frame| {
         if frame == 1 {
             Err(RasterError::Scene("intentional frame failure".into()))
         } else {
@@ -219,6 +147,7 @@ fn native_h264_streaming_pipe_renders_valid_faststart_mp4_without_ffmpeg() {
     assert!(bytes.windows(4).any(|w| w == b"nclx"));
     assert!(bytes.windows(4).any(|w| w == b"avcC"));
 
+    #[cfg(feature = "ffmpeg-cli")]
     if ffmpeg_available() {
         let probe = Command::new("ffprobe")
             .args([
@@ -312,7 +241,6 @@ fn native_h264_respects_cancellation_and_rejects_unsupported_inputs() {
     std::fs::remove_dir_all(temp).unwrap();
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn native_mp4_mixes_and_encodes_audio_tracks_without_ffmpeg() {
     let temp = unique_temp_dir("native_av_mux");
@@ -346,11 +274,12 @@ fn native_mp4_mixes_and_encodes_audio_tracks_without_ffmpeg() {
     assert_eq!(meta.audio_streams[0].sample_rate, 48_000);
     assert_eq!(meta.audio_streams[0].channels, 2);
 
-    if Command::new("ffmpeg")
-        .arg("-version")
-        .output()
-        .is_ok_and(|o| o.status.success())
-    {
+    // Decode the muxed AAC with the pure-Rust symphonia decoder: the mix must be audible.
+    let rms = decode_mp4_audio_rms(&out_mp4);
+    assert!(rms > 0.05, "expected audible mixed audio, RMS = {rms}");
+
+    #[cfg(feature = "ffmpeg-cli")]
+    if ffmpeg_available() {
         let dec = Command::new("ffmpeg")
             .args(["-v", "error", "-i"])
             .arg(&out_mp4)
@@ -448,4 +377,75 @@ fn write_stereo_sine_wav(
         wav.extend_from_slice(&q.to_le_bytes());
     }
     std::fs::write(path, wav).unwrap();
+}
+
+/// RMS of all samples of the first audio track of an MP4, decoded with symphonia.
+fn decode_mp4_audio_rms(path: &Path) -> f64 {
+    use symphonia::core::audio::SampleBuffer;
+    use symphonia::core::codecs::DecoderOptions;
+    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+    use symphonia::core::probe::Hint;
+
+    let file = std::fs::File::open(path).unwrap();
+    let stream = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    hint.with_extension("mp4");
+    let probed = symphonia::default::get_probe()
+        .format(
+            &hint,
+            stream,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
+        .unwrap();
+    let mut format = probed.format;
+    let track = format
+        .tracks()
+        .iter()
+        .find(|track| track.codec_params.codec != symphonia::core::codecs::CODEC_TYPE_NULL)
+        .expect("audio track")
+        .clone();
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&track.codec_params, &DecoderOptions::default())
+        .unwrap();
+    let (mut sum, mut count) = (0.0f64, 0usize);
+    while let Ok(packet) = format.next_packet() {
+        if packet.track_id() != track.id {
+            continue;
+        }
+        let decoded = decoder.decode(&packet).unwrap();
+        let mut samples = SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec());
+        samples.copy_interleaved_ref(decoded);
+        for sample in samples.samples() {
+            sum += f64::from(*sample) * f64::from(*sample);
+        }
+        count += samples.samples().len();
+    }
+    (sum / count.max(1) as f64).sqrt()
+}
+
+#[test]
+fn pure_rust_aac_encoder_emits_ordered_access_units_without_platform_encoders() {
+    use crate::render::native_h264::encode_pure_rust_aac;
+
+    let sample_rate = NATIVE_AUDIO_SAMPLE_RATE as usize;
+    let frames = sample_rate; // one second
+    let mut pcm = Vec::with_capacity(frames * 2);
+    for n in 0..frames {
+        let sample =
+            (2.0 * std::f32::consts::PI * 440.0 * n as f32 / sample_rate as f32).sin() * 0.5;
+        pcm.push(sample);
+        pcm.push(sample);
+    }
+    let (config, packets) = encode_pure_rust_aac(&pcm).unwrap();
+    assert_eq!(config.len(), 2, "AudioSpecificConfig");
+    assert!(packets.len() >= frames / 1024);
+    assert!(packets
+        .iter()
+        .all(|packet| packet.stream_index == 1 && packet.is_keyframe));
+    assert!(packets
+        .windows(2)
+        .all(|pair| pair[1].pts == pair[0].pts + 1024));
 }

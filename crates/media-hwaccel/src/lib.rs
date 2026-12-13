@@ -462,6 +462,7 @@ mod tests {
             VideoTrackConfig,
         };
         use std::io::Cursor;
+        #[cfg(feature = "ffmpeg-cli")]
         use std::process::Command;
 
         fn synthetic_rgba_frames(width: u32, height: u32, count: usize) -> Vec<Vec<u8>> {
@@ -560,6 +561,7 @@ mod tests {
             }
             muxer.finish().unwrap();
 
+            #[cfg(feature = "ffmpeg-cli")]
             if Command::new("ffprobe")
                 .arg("-version")
                 .output()
@@ -704,6 +706,7 @@ mod tests {
             }
         }
 
+        #[cfg(feature = "ffmpeg-cli")]
         #[test]
         fn videotoolbox_h264_decoder_matches_ffmpeg_with_bframes() {
             let ffmpeg_ok = Command::new("ffmpeg")
@@ -1009,6 +1012,7 @@ mod tests {
             assert_eq!(meta.audio_streams[0].sample_rate, 48_000);
             assert_eq!(meta.audio_streams[0].channels, 2);
 
+            #[cfg(feature = "ffmpeg-cli")]
             if Command::new("ffprobe")
                 .arg("-version")
                 .output()
@@ -1035,6 +1039,7 @@ mod tests {
                 assert!(txt.contains("channels=2"), "{txt}");
             }
 
+            #[cfg(feature = "ffmpeg-cli")]
             if Command::new("ffmpeg")
                 .arg("-version")
                 .output()

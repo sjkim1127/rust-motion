@@ -7,9 +7,16 @@
 - **Rasterizer**: declarative 3D scene documents in `scene3d::document` (#249). Nodes are addressed by id and positioned by relation (`place.on`, `place.next_to`). The camera can frame nodes with a margin from a chosen view. `inspect` reports world bounds, screen boxes, frame clipping and bounding-box interpenetration, and `apply_patch` applies atomic edits. Unresolvable documents fail with typed errors (`missing_id`, `relation_cycle`, `empty_bounds`, and others). See `docs/scene3d-documents.md`.
 - **MCP**: `scene3d_create`, `scene3d_apply` and `scene3d_inspect` tools for those documents. glTF files are read through the media root sandbox. The tools do not render images.
 - **Composition**: `Scene3DEmitter::from_scene`.
+- `rust-motion-h264dec`: a clean-room pure-Rust H.264/AVC decoder (progressive 4:2:0 8-bit Baseline/Main/High: CAVLC and CABAC, I/P/B slices, 8x8 transform, scaling matrices, weighted prediction, direct prediction). The rasterizer uses it for H.264 MP4/MOV input on every platform (VideoToolbox is still tried first on macOS), so H.264 sources no longer need `ffmpeg-cli`. Interlaced, 4:2:2/4:4:4, high bit depth, lossless, FMO/ASO and `cabac_init_idc` 1/2 streams are reported as unsupported.
+- `rust-motion-aacenc`: a pure-Rust AAC-LC encoder (long blocks, stereo/mono, no psychoacoustic model). Audio mixed into MP4 no longer needs macOS AudioToolbox or FFmpeg; AudioToolbox is still preferred on macOS.
+- Committed H.264 and HEVC MP4 fixtures let the default tests exercise the built-in decoders without FFmpeg. A separate CI job runs the `ffmpeg-cli` tests.
 
 ### Changed
 
+- FFmpeg and FFprobe are no longer required and the default build never runs them. FFmpeg now lives behind the optional `ffmpeg-cli` cargo feature (`rust-motion-rasterizer`, `-media`, `-renderer`, `-composition`, `-cli`), which keeps VP9, AV1, ProRes, GIF, WebM/MKV, H.265 outside macOS and non-MP4 probing available. Without it those formats fail with an error that names the feature; `--encoder ffmpeg` does too. See `docs/media-support.md`.
+- `rust-motion doctor --json` gains an `ffmpeg_cli` field. Without the feature `ffmpeg` and `ffprobe` are always reported unavailable and are never executed.
+- The built-in encoder only writes MP4 (`.mp4`, `.m4v`, `.mov`); other output extensions are rejected instead of getting MP4 bytes.
+- `render_to_video`, `render_to_video_fallible` and `render_web_to_video_fallible` are the canonical names; `render_to_ffmpeg_pipe*` remain as aliases.
 - **MCP (`rust-motion-mcp`)**: `preview_frame` decodes image and video assets instead of drawing every clip as a block. Register files with the new `asset_import` tool; only files inside the server's media root (its working directory by default, unless that is the file system root) can be read.
 - **MCP, breaking**: `clip_insert` rejects an `asset_id` that has not been registered with `asset_import`.
 - **MCP**: preview results list `preview_kind` (`media`, `mixed` or `schematic`), the media, placeholder and omitted clips, and the preview's limitations. The preview is still not a final render.

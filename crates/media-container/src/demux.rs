@@ -752,6 +752,7 @@ mod tests {
     use crate::{Mp4Muxer, Mp4MuxerOptions};
     use rust_motion_media_core::{ContainerMuxer, EncodedPacket, TrackConfig, VideoTrackConfig};
     use std::io::Cursor;
+    #[cfg(feature = "ffmpeg-cli")]
     use std::process::Command;
 
     #[test]
@@ -852,6 +853,7 @@ mod tests {
         assert!(expand_chunk_offsets(&[0; 4], &[10], &[5]).is_err());
     }
 
+    #[cfg(feature = "ffmpeg-cli")]
     #[test]
     fn demuxes_and_decodes_real_hevc_mp4_via_pure_rust_decoder() {
         let encoders = Command::new("ffmpeg")

@@ -1,7 +1,7 @@
 //! Native counterpart of benchmarks/remotion/scene.tsx.
 use rust_motion_animation::{spring_with_options, SpringConfig, SpringOptions};
 use rust_motion_rasterizer::{
-    render_to_ffmpeg_pipe, Color, FrameConfig, PipeConfig, RasterizerBackend, Scene, SceneNode,
+    render_to_video, Color, FrameConfig, PipeConfig, RasterizerBackend, Scene, SceneNode,
     TinySkiaBackend,
 };
 use std::time::Instant;
@@ -65,7 +65,7 @@ fn main() {
         .with_quality(18, "fast")
         .with_control(rust_motion_rasterizer::RenderControl::new().with_stderr_render_stats());
     let start = Instant::now();
-    render_to_ffmpeg_pipe(&backend, &config, scene).unwrap();
+    render_to_video(&backend, &config, scene).unwrap();
     println!(
         "{{\"render_ms\":{}}}",
         start.elapsed().as_secs_f64() * 1000.0

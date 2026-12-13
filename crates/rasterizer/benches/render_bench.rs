@@ -351,7 +351,8 @@ fn bench_gpu_image_cache(c: &mut Criterion) {
     group.finish();
 }
 
-#[cfg(feature = "gpu")]
+// The benchmark source video is generated with FFmpeg, so it needs the `ffmpeg-cli` feature.
+#[cfg(all(feature = "gpu", feature = "ffmpeg-cli"))]
 fn bench_gpu_video_frames(c: &mut Criterion) {
     use rust_motion_rasterizer::wgpu_backend::WgpuBackend;
 
@@ -806,7 +807,22 @@ criterion_group!(
     bench_cpu_text_atlas
 );
 
-#[cfg(feature = "gpu")]
+#[cfg(all(feature = "gpu", not(feature = "ffmpeg-cli")))]
+criterion_group!(
+    benches,
+    bench_cpu_scenes,
+    bench_cpu_resolutions,
+    bench_cpu_text_atlas,
+    bench_gpu_scenes,
+    bench_gpu_image_cache,
+    bench_gpu_resolutions,
+    bench_gpu_streaming,
+    bench_gpu_concurrent_resolutions,
+    bench_gpu_text_atlas,
+    bench_gpu_lottie
+);
+
+#[cfg(all(feature = "gpu", feature = "ffmpeg-cli"))]
 criterion_group!(
     benches,
     bench_cpu_scenes,

@@ -5,13 +5,16 @@ use crate::scene::{Color, Scene, SceneNode};
 use crate::tiny_skia_backend::TinySkiaBackend;
 use crate::{BackendCapabilities, FrameConfig, RasterizerBackend};
 use image::RgbaImage;
+#[cfg(feature = "ffmpeg-cli")]
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod audio;
 mod callbacks;
 mod encode;
-mod ffmpeg_args;
+#[cfg(feature = "ffmpeg-cli")]
+mod ffmpeg_cli;
 mod frames;
 mod still;
 mod streaming;
@@ -28,6 +31,7 @@ pub(super) fn unique_temp_dir(label: &str) -> PathBuf {
     ))
 }
 
+#[cfg(feature = "ffmpeg-cli")]
 pub(super) fn ffmpeg_available() -> bool {
     Command::new("ffmpeg")
         .arg("-version")

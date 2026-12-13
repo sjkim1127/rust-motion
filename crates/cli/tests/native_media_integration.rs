@@ -1,12 +1,58 @@
+// The FFmpeg-generated variants of these tests exist only with `ffmpeg-cli`; the default build runs
+// the committed-fixture tests below, which read H.264 with the built-in decoder.
+
+/// H.264 + AAC MP4 source decoded by the built-in H.264 decoder; the output is validated with the
+/// built-in MP4 probe, so no FFmpeg is involved.
+#[test]
+fn native_h264_fixture_source_is_decoded_and_re_encoded_without_ffmpeg() {
+    let source = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/h264_aac_64x64_5fps.mp4"
+    );
+    let temp_dir = tempfile::tempdir().unwrap();
+    let output = temp_dir.path().join("output.mp4");
+    let config =
+        rust_motion_rasterizer::PipeConfig::new(64, 64, 5.0, 5, &output).with_concurrency(2);
+    rust_motion_rasterizer::render_to_video(
+        &rust_motion_rasterizer::TinySkiaBackend::headless(),
+        &config,
+        move |frame| rust_motion_rasterizer::Scene {
+            nodes: vec![rust_motion_rasterizer::SceneNode::Video {
+                src: source.to_string(),
+                time: frame as f64 / 5.0,
+                looped: false,
+                x: 0.0,
+                y: 0.0,
+                w: 64.0,
+                h: 64.0,
+                fit: rust_motion_rasterizer::ImageFit::Cover,
+                opacity: 1.0,
+                interpolation: Default::default(),
+                time_remap: None,
+            }],
+        },
+    )
+    .unwrap();
+    let meta = rust_motion_media::get_video_metadata(&output).unwrap();
+    assert_eq!((meta.width, meta.height), (64, 64));
+    assert_eq!(meta.duration_in_frames, 5);
+    let probe = rust_motion_rasterizer::probe_video_metadata(source).unwrap();
+    assert_eq!(probe.codec_name.as_deref(), Some("h264"));
+    assert_eq!((probe.width, probe.height), (64, 64));
+}
+#[cfg(feature = "ffmpeg-cli")]
 use rust_motion_rasterizer::{
-    render_to_ffmpeg_pipe, AudioTrack, ImageFit, PipeConfig, Scene, SceneNode, TinySkiaBackend,
+    render_to_video, AudioTrack, ImageFit, PipeConfig, Scene, SceneNode, TinySkiaBackend,
 };
+#[cfg(feature = "ffmpeg-cli")]
 use std::fs;
+#[cfg(feature = "ffmpeg-cli")]
 use std::process::Command;
 
-#[cfg(feature = "rhai")]
+#[cfg(all(feature = "rhai", feature = "ffmpeg-cli"))]
 use rust_motion_cli::{execute_render_command, RenderBackend, RenderRequest};
 
+#[cfg(feature = "ffmpeg-cli")]
 fn command_available(name: &str) -> bool {
     Command::new(name)
         .arg("-version")
@@ -14,6 +60,8 @@ fn command_available(name: &str) -> bool {
         .is_ok_and(|output| output.status.success())
 }
 
+// Generates the H.264 + AAC source with FFmpeg and cross-checks the output with FFprobe.
+#[cfg(feature = "ffmpeg-cli")]
 #[test]
 fn native_video_frames_and_audio_are_encoded_together() {
     if !command_available("ffmpeg") || !command_available("ffprobe") {
@@ -65,7 +113,7 @@ fn native_video_frames_and_audio_are_encoded_together() {
         .with_concurrency(2)
         .with_audio_tracks([audio]);
     let source_for_frames = source.display().to_string();
-    render_to_ffmpeg_pipe(&TinySkiaBackend::headless(), &config, move |frame| Scene {
+    render_to_video(&TinySkiaBackend::headless(), &config, move |frame| Scene {
         nodes: vec![SceneNode::Video {
             src: source_for_frames.clone(),
             time: frame as f64 / 5.0,
@@ -124,7 +172,7 @@ fn native_video_frames_and_audio_are_encoded_together() {
     fs::remove_dir_all(temp_dir).unwrap();
 }
 
-#[cfg(feature = "rhai")]
+#[cfg(all(feature = "rhai", feature = "ffmpeg-cli"))]
 #[tokio::test]
 async fn rhai_media_nodes_flow_through_the_cli_renderer() {
     if !command_available("ffmpeg") || !command_available("ffprobe") {
@@ -279,6 +327,7 @@ async fn cli_metal_backend_renders_zero_copy_hevc_mp4_without_ffmpeg() {
     assert_eq!(meta.height, 180);
     assert!(meta.duration_in_seconds > 0.25);
     assert_eq!(meta.duration_in_frames, 10);
+    #[cfg(feature = "ffmpeg-cli")]
     if command_available("ffprobe") {
         let probe = Command::new("ffprobe")
             .args([

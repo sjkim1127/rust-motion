@@ -19,10 +19,10 @@ flowchart TD
     Dispatcher -->|"Three.js / WebGL / DOM / TSX"| ChromiumWorker["Headless Chromium Worker\n(Node.js + Playwright / Chrome)"]
     Dispatcher -->|"Motion Graphics / Subtitles / Shapes / Rhai"| RustNative["Rust Native Engine\n(tiny-skia / wgpu, 10x Speed)"]
     
-    ChromiumWorker -->|"Raw RGBA Frame Pipe"| FFmpegEncoder["Unified Rust FFmpeg Pipeline\n(H.264 / ProRes / VP9 / AV1)"]
-    RustNative -->|"Direct In-Memory Buffer"| FFmpegEncoder
+    ChromiumWorker -->|"Raw RGBA Frame Pipe"| Encoder["Unified Rust Encoder Pipeline\n(built-in H.264; optional ffmpeg-cli: ProRes / VP9 / AV1)"]
+    RustNative -->|"Direct In-Memory Buffer"| Encoder
     
-    FFmpegEncoder --> Output["Final Video (MP4 / MOV / WebM)"]
+    Encoder --> Output["Final Video (MP4; MOV / WebM with ffmpeg-cli)"]
 ```
 
 ---
@@ -49,7 +49,7 @@ For 3D graphics, Three.js scenes, Canvas animations, or migrated Remotion compon
 - **Worker**: Persistent headless Chromium worker (`scripts/three-render-worker.mjs`).
 - **Autodiscovery**: Automatically detects system Chrome/Chromium binaries across macOS, Linux, and Windows.
 - **Hardware Acceleration**: Full WebGL 2.0 and WebCodecs support.
-- **Shared Memory / File Pipe**: Directly transfers raw uncompressed RGBA pixel buffers into Rust's FFmpeg pipe.
+- **Shared Memory / File Pipe**: Directly transfers raw uncompressed RGBA pixel buffers into Rust's encoder pipeline.
 
 ```bash
 # Render Web & Three.js scenes with Chromium fidelity

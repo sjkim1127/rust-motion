@@ -1,7 +1,7 @@
 //! Tier 3: Subsystem Integration E2E Tests
 //!
 //! Validates contracts between HTTP server manager, Native CPU/GPU rasterizer,
-//! and FFmpeg MP4 encoding compiler.
+//! and MP4 encoding.
 
 use rust_motion_rasterizer::{
     render_all_frames, Color, NativeRenderConfig, Scene, SceneNode, TinySkiaBackend,
@@ -108,9 +108,9 @@ async fn test_subsystem_native_rasterizer_frame_capture() {
 }
 
 #[tokio::test]
-async fn test_subsystem_ffmpeg_mp4_encoding() {
+async fn test_subsystem_mp4_encoding() {
     let temp_dir = std::env::temp_dir().join(format!(
-        "rust_motion_tier3_ffmpeg_{}",
+        "rust_motion_tier3_mp4_{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -143,7 +143,7 @@ async fn test_subsystem_ffmpeg_mp4_encoding() {
 
     encode_frames(&encode_cfg)
         .await
-        .expect("FFmpeg encoding failed");
+        .expect("MP4 encoding failed");
 
     assert!(output_mp4.exists(), "Output MP4 file does not exist");
     let metadata = fs::metadata(&output_mp4).unwrap();

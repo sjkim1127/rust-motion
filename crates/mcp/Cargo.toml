@@ -23,6 +23,7 @@ tempfile = { workspace = true }
 
 [features]
 default = []
+ffmpeg-cli = ["rust-motion-rasterizer/ffmpeg-cli"]
 
 [lints]
 workspace = true

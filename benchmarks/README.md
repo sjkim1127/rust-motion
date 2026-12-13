@@ -39,7 +39,7 @@ frame rates, and fractional steps, with a 1e-9 tolerance.
 
 ```sh
 npm ci --prefix benchmarks/remotion --ignore-scripts --no-audit --no-fund
-cargo build --locked --release -p rust-motion-composition --example render_bench
+cargo build --locked --release -p rust-motion-composition --example render_bench --features ffmpeg-cli
 (cd benchmarks/remotion && npm install)
 IMAGE_FORMAT=png node benchmarks/remotion/render-bench.mjs
 IMAGE_FORMAT=jpeg node benchmarks/remotion/render-bench.mjs
@@ -71,7 +71,9 @@ cargo run --locked --release -p rust-motion-composition --example mesh3d_bench
 
 Both scene definitions render 32 opaque moving rectangles at 1280x720, 30 fps,
 180 frames, using the same spring parameters. Each uses four render workers,
-H.264, CRF 18, and the fast x264 preset. Both use the same system FFmpeg binary;
+H.264, CRF 18, and the fast x264 preset. Both use the same system FFmpeg binary (the
+Rust Motion example is built with the optional `ffmpeg-cli` feature for this; the default
+build encodes with its built-in H.264 encoder, which these numbers do not describe);
 Remotion's bundled FFmpeg lacks the rawvideo demuxer required by Rust Motion's pipe.
 Remotion keeps its own compositor libraries via `binariesDirectory`.
 
@@ -251,7 +253,8 @@ docker run --rm rust-motion:local render --help
 ```
 
 The builder compiles `rust-motion-cli` against musl inside Linux and the Alpine
-runtime keeps FFmpeg and CA certificates available for native exports.
+runtime keeps FFmpeg and CA certificates available; the image is built with the optional
+`ffmpeg-cli` feature so native exports encode through FFmpeg.
 
 
 ## Native buffer and export pipeline comparison

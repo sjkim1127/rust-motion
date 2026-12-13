@@ -70,7 +70,7 @@ pub fn read_encoded_samples(
                 )));
             }
             file.seek(SeekFrom::Start(sample.offset))
-                .map_err(|error| MediaMetadataError::FfprobeExecution(error.to_string()))?;
+                .map_err(|error| MediaMetadataError::Io(error.to_string()))?;
             let mut bytes = vec![0; (end - sample.offset) as usize];
             file.read_exact(&mut bytes)
                 .map_err(|error| MediaMetadataError::InvalidRange(error.to_string()))?;

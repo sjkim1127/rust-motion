@@ -9,8 +9,6 @@ class RustMotion < Formula
   version "1.1.0"
   license any_of: ["MIT", "Apache-2.0"]
 
-  depends_on "ffmpeg"
-
   on_macos do
     if Hardware::CPU.arm?
       url "https://github.com/sjkim1127/rust-motion/releases/download/v#{version}/rust-motion-cli-macos-aarch64.tar.gz"

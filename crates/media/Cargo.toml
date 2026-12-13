@@ -22,5 +22,10 @@ image              = { workspace = true }
 symphonia          = { workspace = true }
 thiserror          = { workspace = true }
 
+[features]
+default = []
+# Fall back to the `ffprobe` command-line tool for containers and codecs the built-in probes do not read.
+ffmpeg-cli = []
+
 [lints]
 workspace = true

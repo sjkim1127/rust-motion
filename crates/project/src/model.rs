@@ -44,10 +44,10 @@ pub struct ProjectSettings {
     /// Output scale applied after logical composition rendering.
     #[serde(default = "default_scale")]
     pub scale: f64,
-    /// Optional FFmpeg quality value; hosts use their default when omitted.
+    /// Optional encoder quality value (CRF); hosts use their default when omitted.
     #[serde(default)]
     pub crf: Option<u32>,
-    /// Optional FFmpeg encoder preset.
+    /// Optional encoder preset.
     #[serde(default)]
     pub preset: Option<String>,
     /// Optional render worker count. `None` lets the host choose automatically.

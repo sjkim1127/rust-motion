@@ -137,9 +137,6 @@ jobs:
                 test -f "$TARGET_DIR/lib/libssl.a"
               )
             fi
-      - name: Install FFmpeg
-        if: matrix.platform.target == 'x86_64-unknown-linux-gnu'
-        uses: ./.github/actions/install-ffmpeg
       - name: Checkout Python smoke test harness
         if: matrix.platform.target == 'x86_64-unknown-linux-gnu'
         uses: actions/checkout@v7
@@ -190,9 +187,6 @@ jobs:
           target: ${{ matrix.platform.target }}
           args: --release --out dist --manifest-path crates/python/Cargo.toml
           sccache: 'true'
-      - name: Install FFmpeg (macOS)
-        if: matrix.platform.target == 'aarch64-apple-darwin'
-        run: brew install ffmpeg
       - name: Checkout Python smoke test harness
         if: matrix.platform.target == 'aarch64-apple-darwin'
         uses: actions/checkout@v7
@@ -241,8 +235,6 @@ jobs:
           target: ${{ matrix.platform.target }}
           args: --release --out dist --manifest-path crates/python/Cargo.toml
           sccache: 'true'
-      - name: Install FFmpeg
-        uses: ./.github/actions/install-ffmpeg
       - name: Checkout Python smoke test harness
         uses: actions/checkout@v7
         with:

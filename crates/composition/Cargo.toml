@@ -17,5 +17,10 @@ serde_json           = { workspace = true }
 thiserror            = { workspace = true }
 taffy                = { workspace = true }
 
+[features]
+default = []
+# Forwarded to the rasterizer; the benchmark example uses it to encode through FFmpeg like the Remotion side.
+ffmpeg-cli = ["rust-motion-rasterizer/ffmpeg-cli"]
+
 [lints]
 workspace = true

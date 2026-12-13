@@ -40,13 +40,16 @@ fn tmp_dir(label: &str) -> PathBuf {
     dir
 }
 
-/// Returns `true` if `ffprobe` is available on `$PATH`.
+/// Returns `true` if `ffprobe` is available on `$PATH`. Cross-checks against FFprobe only run in
+/// the optional `ffmpeg-cli` test job; the default suite validates files with the built-in probe.
+#[allow(dead_code)]
 fn ffprobe_available() -> bool {
-    Command::new("ffprobe")
-        .arg("-version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    cfg!(feature = "ffmpeg-cli")
+        && Command::new("ffprobe")
+            .arg("-version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
 }
 
 // ── Positive path tests ───────────────────────────────────────────────────────
@@ -103,8 +106,57 @@ fn e2e_hello_world_mp4() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Full pipeline: HelloWorld composition → GIF output.
+/// Codecs the built-in encoder cannot produce fail with a clear error, exit code 3, and no output
+/// file. GIF, VP9, AV1 and ProRes need the optional `ffmpeg-cli` feature.
+#[cfg(not(feature = "ffmpeg-cli"))]
+#[test]
+fn e2e_unsupported_codecs_fail_clearly_without_ffmpeg_cli() {
+    for (codec, file_name) in [
+        ("gif", "out.gif"),
+        ("vp9", "out.webm"),
+        ("av1", "out_av1.webm"),
+        ("prores", "out.mov"),
+    ] {
+        let dir = tmp_dir("unsupported_codec");
+        let output = dir.join(file_name);
+        let result = Command::new(cli_bin())
+            .args([
+                "render",
+                "--composition",
+                "HelloWorld",
+                "--output",
+                output.to_str().unwrap(),
+                "--width",
+                "64",
+                "--height",
+                "64",
+                "--fps",
+                "10",
+                "--duration",
+                "3",
+                "--codec",
+                codec,
+            ])
+            .output()
+            .expect("Failed to spawn rust-motion CLI");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(
+            result.status.code(),
+            Some(3),
+            "{codec} should exit with EXIT_MISSING_DEPENDENCY: {stderr}"
+        );
+        assert!(
+            stderr.contains("ffmpeg-cli"),
+            "{codec} error should name the missing feature: {stderr}"
+        );
+        assert!(!output.exists(), "{codec} left an output file behind");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// Full pipeline: HelloWorld composition → GIF output (needs the `ffmpeg-cli` feature).
 /// Asserts exit code 0 and valid `GIF89a` magic header.
+#[cfg(feature = "ffmpeg-cli")]
 #[test]
 fn e2e_gif_output() {
     let dir = tmp_dir("gif_output");
@@ -200,7 +252,8 @@ fn e2e_still_png_output() {
 ///   - `width` = 640, `height` = 360
 ///   - at least 1 video stream
 ///
-/// Skipped automatically if `ffprobe` is not on PATH.
+/// Compiled only with the `ffmpeg-cli` feature; skipped if `ffprobe` is not on PATH.
+#[cfg(feature = "ffmpeg-cli")]
 #[test]
 fn e2e_ffprobe_video_stream_metadata() {
     if !ffprobe_available() {
@@ -456,6 +509,14 @@ fn e2e_ffmpeg_free_doctor_and_mp4_render() {
         serde_json::from_slice(&doctor.stdout).expect("doctor --json must return valid JSON");
     assert_eq!(doc_json["ok"], true);
     assert_eq!(doc_json["ffmpeg"]["available"], false);
+    assert_eq!(doc_json["ffmpeg_cli"], cfg!(feature = "ffmpeg-cli"));
+    assert!(
+        doc_json["native_encoders"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|v| v == "aac (pure-rust)")),
+        "expected aac (pure-rust) in doctor native_encoders: {}",
+        doc_json["native_encoders"]
+    );
     assert!(doc_json["native_encoders"]
         .as_array()
         .is_some_and(|arr| !arr.is_empty()));

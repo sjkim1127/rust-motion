@@ -34,7 +34,7 @@
 
 ## Rust Motion을 쓰는 이유
 
-Rust Motion은 프레임 번호의 함수를 영상으로 바꿉니다. 웹 브라우저를 구동하지 않습니다. 각 프레임은 타입이 있는 씬 그래프로 만들어져 네이티브로 래스터화된 뒤 FFmpeg로 스트리밍됩니다.
+Rust Motion은 프레임 번호의 함수를 영상으로 바꿉니다. 웹 브라우저를 구동하지 않습니다. 각 프레임은 타입이 있는 씬 그래프로 만들어져 네이티브로 래스터화된 뒤 내장 인코더로 인코딩됩니다. H.264 MP4 출력에는 외부 프로그램이 필요 없습니다.
 
 - **브라우저가 필요 없습니다.** Chromium, Puppeteer, Electron이 필요 없습니다. 시작은 프로세스 실행 한 번이고, 렌더링은 네이티브 프로세스 하나로 이루어집니다.
 - **결정적입니다.** CPU 래스터라이저(`tiny-skia`)가 기준 구현입니다. 순차적으로, 역순으로, 또는 임의의 순서로 렌더링하더라도 같은 프레임 인덱스는 항상 같은 픽셀을 만듭니다. [Backend Capabilities](docs/backends.md)를 참고하세요.
@@ -52,7 +52,7 @@ Rust Motion은 Remotion을 그대로 대체하는 제품이 아닙니다. 두 �
 | 렌더링 | React가 DOM을 렌더링하고 헤드리스 Chromium이 프레임을 캡처 | 씬 그래프를 네이티브로 래스터화(CPU, 선택적으로 GPU) |
 | 그릴 수 있는 것 | 브라우저가 그릴 수 있는 모든 것: 전체 CSS, SVG, Canvas, 웹 폰트, React 라이브러리 | Scene IR이 지원하는 것: 도형, 경로, 텍스트, 이미지, 비디오, 레이어, 필터, 블렌드 모드, Flexbox/Grid 레이아웃 |
 | 작성 방식 | TSX / React 컴포넌트 | Rust, Rhai, Python 또는 TypeScript SDK(일반 객체이며 JSX/React가 **아님**) |
-| 런타임 규모 | Node + Chromium | 네이티브 바이너리 하나 + FFmpeg |
+| 런타임 규모 | Node + Chromium | 네이티브 바이너리 하나(FFmpeg는 선택적 추가 포맷용) |
 | 생태계 | 큼(Studio, Lambda, 템플릿, 커뮤니티) | 아직 젊고 작음 |
 
 임의의 웹 콘텐츠나 React 생태계가 필요하다면 Remotion을 선택하세요. 장면을 Rust Motion의 씬 그래프로 표현할 수 있고, 메모리, 시작 시간, 결정성, 한 머신에서 여러 렌더링을 돌리는 것이 중요하다면 Rust Motion을 선택하세요. 무엇을 측정했고 무엇을 측정하지 않았는지는 [벤치마크](#벤치마크)를 참고하세요.
@@ -74,7 +74,7 @@ Rust Motion은 [SemVer 1.x](docs/stability.md)를 따릅니다.
 
 ## 설치
 
-영상을 인코딩하려면 `PATH`에 FFmpeg와 FFprobe가 있어야 합니다. FFmpeg가 없거나 실패하면 H.264 요청은 내장 순수 Rust 인코더(H.264 전용)로 대체됩니다. `rust-motion doctor`를 실행하여 환경을 확인하세요.
+FFmpeg나 FFprobe는 필요 없습니다. H.264 비디오(AAC 오디오 포함)는 내장 코드로 인코딩되며, H.264 및 HEVC MP4 파일도 내장 코드로 디코딩됩니다(progressive 8-bit 4:2:0 H.264; 제한 사항은 [코덱 및 컨테이너 지원](docs/media-support.md) 참고). VP9, AV1, ProRes, GIF, WebM/MKV 및 macOS 외 플랫폼의 H.265 출력에는 선택 기능 `ffmpeg-cli`를 켜서 빌드한 바이너리와 `PATH`상의 FFmpeg가 필요하며, 이 기능이 없으면 이를 알리는 오류로 실패합니다. [코덱 및 컨테이너 지원](docs/media-support.md)을 참고하고 `rust-motion doctor`로 환경을 확인하세요.
 
 ### CLI
 
@@ -331,8 +331,8 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
                   └──────────────────┬──────────────────┘
                                      ▼  ordered frames
  ┌────────────────────────────────────────────────────────────────────────┐
- │ Encoder: FFmpeg pipe (libx264/x265, VP9, AV1, ProRes, GIF; VideoToolbox │
- │ / NVENC when available) — or built-in pure-Rust H.264 fallback          │
+ │ Encoder: built-in pure-Rust H.264 + MP4 (VideoToolbox H.264/HEVC on    │
+ │ macOS); optional `ffmpeg-cli` feature: FFmpeg for VP9/AV1/ProRes/GIF   │
  │ Stills: PNG, JPEG, WebP                                                │
  └────────────────────────────────────────────────────────────────────────┘
 ```
@@ -356,8 +356,9 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 | [`rust-motion-media`](crates/media) | 미디어 프로빙, 샘플 추출, 오디오 시각화 |
 | [`rust-motion-audio-dsp`](crates/audio-dsp) | 오디오 이펙트와 다이내믹스 |
 | [`rust-motion-charts`](crates/charts) | 애니메이션 막대, 선, 원형 차트 |
-| [`rust-motion-renderer`](crates/renderer) | 프레임을 영상으로 인코딩(FFmpeg 및 순수 Rust 대체 경로), 정적 서버 |
-| [`rust-motion-h264enc`](crates/h264enc) / [`hevc`](crates/hevc) | 순수 Rust H.264 인코더. HEVC 지원 |
+| [`rust-motion-renderer`](crates/renderer) | 프레임을 영상으로 인코딩(순수 Rust H.264, 선택적 FFmpeg), 정적 서버 |
+| [`rust-motion-h264enc`](crates/h264enc) / [`h264dec`](crates/h264dec) / [`hevc`](crates/hevc) | 순수 Rust H.264 인코더. H.264 및 HEVC 디코더 |
+| [`rust-motion-aacenc`](crates/aacenc) | MP4 오디오용 순수 Rust AAC-LC 인코더 |
 | [`rust-motion-project`](crates/project) | `.rust_motion.json` 프로젝트 스키마([형식](docs/project-format.md)) |
 | [`rust-motion-ts`](crates/ts) | TypeScript SDK(`@rust-motion/remotion`)와 네이티브 브리지 |
 | [`rust-motion-python`](crates/python) | Python SDK(PyO3) |

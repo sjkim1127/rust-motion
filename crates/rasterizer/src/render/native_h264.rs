@@ -16,6 +16,51 @@ use rust_motion_media_hwaccel::{
     is_audiotoolbox_available, is_videotoolbox_available, HardwareAacEncoder, HardwareVideoEncoder,
 };
 
+const NATIVE_AAC_BITRATE: u32 = 192_000;
+
+/// Encode interleaved stereo `f32` PCM to AAC-LC access units.
+///
+/// Uses Apple AudioToolbox where available and the pure-Rust encoder everywhere else, so audio
+/// muxing never needs an external program. Returns the `AudioSpecificConfig` and the packets.
+fn encode_native_aac(pcm: &[f32]) -> Result<(Vec<u8>, Vec<EncodedPacket>), RasterError> {
+    if is_audiotoolbox_available() {
+        let mut encoder = HardwareAacEncoder::new(NATIVE_AUDIO_SAMPLE_RATE, 2, NATIVE_AAC_BITRATE)
+            .map_err(|e| {
+                RasterError::ImageEncode(format!("Failed to create native AAC encoder: {e}"))
+            })?;
+        let mut packets = encoder
+            .encode_interleaved_f32(pcm)
+            .map_err(|e| RasterError::ImageEncode(format!("Native AAC encode error: {e}")))?;
+        packets.extend(
+            encoder
+                .flush()
+                .map_err(|e| RasterError::ImageEncode(format!("Native AAC flush error: {e}")))?,
+        );
+        return Ok((encoder.audio_specific_config(), packets));
+    }
+    encode_pure_rust_aac(pcm)
+}
+
+/// Pure-Rust AAC-LC encode of interleaved stereo `f32` PCM at [`NATIVE_AUDIO_SAMPLE_RATE`].
+pub(super) fn encode_pure_rust_aac(
+    pcm: &[f32],
+) -> Result<(Vec<u8>, Vec<EncodedPacket>), RasterError> {
+    let mut encoder =
+        rust_motion_aacenc::AacEncoder::new(NATIVE_AUDIO_SAMPLE_RATE, 2, NATIVE_AAC_BITRATE)
+            .map_err(|e| {
+                RasterError::ImageEncode(format!("Failed to create pure-Rust AAC encoder: {e}"))
+            })?;
+    let mut packets = encoder
+        .encode_interleaved_f32(pcm)
+        .map_err(|e| RasterError::ImageEncode(format!("AAC encode error: {e}")))?;
+    packets.extend(
+        encoder
+            .flush()
+            .map_err(|e| RasterError::ImageEncode(format!("AAC flush error: {e}")))?,
+    );
+    Ok((encoder.audio_specific_config(), packets))
+}
+
 use super::audio::{mix_audio_tracks_pcm, NATIVE_AUDIO_SAMPLE_RATE};
 use super::*;
 
@@ -57,23 +102,37 @@ impl<'a> NativeH264FrameSink<'a> {
     ) -> Result<Self, RasterError> {
         if !matches!(config.codec, VideoCodec::H264 | VideoCodec::H265) {
             return Err(RasterError::ImageEncode(format!(
-                "built-in native encoder currently supports H.264 and H.265 output, got {:?}",
+                "the built-in encoder cannot produce {:?} output; it supports H.264 (all platforms) \
+                 and H.265 (macOS VideoToolbox) in MP4. Other codecs and containers need a build \
+                 with the optional `ffmpeg-cli` feature and FFmpeg on PATH",
                 config.codec
             )));
         }
         if config.codec == VideoCodec::H265 && !is_videotoolbox_available() {
             return Err(RasterError::ImageEncode(
-                "built-in native H.265 encoding requires Apple VideoToolbox on macOS".into(),
-            ));
-        }
-
-        let has_audio = !active_audio_tracks(config).is_empty();
-        if has_audio && !is_audiotoolbox_available() {
-            return Err(RasterError::ImageEncode(
-                "built-in native MP4 audio mixing requires Apple AudioToolbox on macOS; install FFmpeg or render without audio tracks"
+                "the built-in H.265 encoder requires Apple VideoToolbox (macOS); on this platform \
+                 H.265 needs a build with the optional `ffmpeg-cli` feature and FFmpeg on PATH"
                     .into(),
             ));
         }
+        let container_supported = config
+            .output
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                ["mp4", "m4v", "mov"]
+                    .iter()
+                    .any(|supported| extension.eq_ignore_ascii_case(supported))
+            });
+        if !container_supported {
+            return Err(RasterError::ImageEncode(format!(
+                "the built-in encoder only writes MP4 (.mp4, .m4v, .mov); {} needs a build with the \
+                 optional `ffmpeg-cli` feature and FFmpeg on PATH",
+                config.output.display()
+            )));
+        }
+
+        let has_audio = !active_audio_tracks(config).is_empty();
 
         let effective_fps = config.fps / f64::from(config.frame_step.max(1));
         let rational_fps = Rational::from_fps(effective_fps);
@@ -86,24 +145,13 @@ impl<'a> NativeH264FrameSink<'a> {
 
         let (audio_track_cfg, audio_packets) = if has_audio {
             let mixed_pcm = mix_audio_tracks_pcm(config, NATIVE_AUDIO_SAMPLE_RATE)?;
-            let mut aac_enc = HardwareAacEncoder::new(NATIVE_AUDIO_SAMPLE_RATE, 2, 192_000)
-                .map_err(|e| {
-                    RasterError::ImageEncode(format!("Failed to create native AAC encoder: {e}"))
-                })?;
-            let mut pkts = aac_enc
-                .encode_interleaved_f32(&mixed_pcm)
-                .map_err(|e| RasterError::ImageEncode(format!("Native AAC encode error: {e}")))?;
-            pkts.extend(
-                aac_enc.flush().map_err(|e| {
-                    RasterError::ImageEncode(format!("Native AAC flush error: {e}"))
-                })?,
-            );
+            let (audio_specific_config, pkts) = encode_native_aac(&mixed_pcm)?;
             let cfg = AudioTrackConfig {
                 codec: AudioCodecId::Aac,
                 sample_rate: NATIVE_AUDIO_SAMPLE_RATE,
                 channels: 2,
                 timescale: NATIVE_AUDIO_SAMPLE_RATE,
-                codec_config: aac_enc.audio_specific_config(),
+                codec_config: audio_specific_config,
             };
             (Some(cfg), VecDeque::from(pkts))
         } else {

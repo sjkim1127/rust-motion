@@ -35,7 +35,8 @@ mod cabac_mb;
 mod cavlc;
 mod deblock;
 mod dsp;
-mod intra;
+#[doc(hidden)]
+pub mod intra;
 mod lookahead;
 mod mbinfo;
 mod nal;
@@ -43,8 +44,10 @@ mod picture;
 mod ratecontrol;
 mod slice;
 mod syntax;
-mod tables;
-mod transform;
+#[doc(hidden)]
+pub mod tables;
+#[doc(hidden)]
+pub mod transform;
 
 use std::collections::VecDeque;
 

@@ -803,6 +803,7 @@ mod tests {
     use super::*;
     use rust_motion_media_core::Rational;
     use std::io::Cursor;
+    #[cfg(feature = "ffmpeg-cli")]
     use std::process::Command;
 
     fn find_box_offset(buf: &[u8], kind: &[u8; 4]) -> Option<usize> {
@@ -980,6 +981,7 @@ mod tests {
         assert_eq!(&file[a1..a1 + 5], &[0xEE; 5]);
     }
 
+    #[cfg(feature = "ffmpeg-cli")]
     #[test]
     fn differential_conformance_with_h264enc_and_ffprobe() {
         let ffprobe_ok = Command::new("ffprobe")

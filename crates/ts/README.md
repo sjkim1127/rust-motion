@@ -17,7 +17,7 @@
 
 ## Requirements
 
-The `rust-motion` binary must be installed and on `PATH` (or point `RUST_MOTION_BIN` at it), plus FFmpeg for video encoding. Check your setup with `rust-motion doctor`.
+The `rust-motion` binary must be installed and on `PATH` (or point `RUST_MOTION_BIN` at it), FFmpeg is not required for H.264 MP4 output (see [codec support](../../docs/media-support.md)). Check your setup with `rust-motion doctor`.
 
 ---
 

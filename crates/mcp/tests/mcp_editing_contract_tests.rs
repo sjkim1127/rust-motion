@@ -610,22 +610,35 @@ fn preview_shows_the_source_video_frame_the_clip_points_at() {
         let (mut server, track, root) = media_project();
         step("generate video");
         // One second of red followed by one second of blue.
-        let generated = std::process::Command::new("ffmpeg")
-            .args(["-nostdin", "-y", "-hide_banner", "-loglevel", "error"])
-            .args(["-f", "lavfi", "-i", "color=c=red:s=64x36:r=30:d=1"])
-            .args(["-f", "lavfi", "-i", "color=c=blue:s=64x36:r=30:d=1"])
-            .args(["-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0"])
-            .args(["-c:v", "ffv1"])
-            .arg(root.path().join("two.mkv"))
-            .stdin(std::process::Stdio::null())
-            .status();
-        let Ok(generated) = generated else {
-            eprintln!("skipping video preview test: FFmpeg is unavailable");
-            return;
-        };
-        assert!(generated.success());
+        let mp4 = root.path().join("two.mp4");
+        let pipe_config = rust_motion_rasterizer::PipeConfig::new(64, 36, 30.0, 60, &mp4)
+            .with_encoder_backend(rust_motion_rasterizer::EncoderBackend::Native);
+        rust_motion_rasterizer::render_to_video(
+            &rust_motion_rasterizer::TinySkiaBackend::headless(),
+            &pipe_config,
+            |frame| {
+                let mut scene = rust_motion_rasterizer::Scene::new();
+                let fill = if frame < 30 {
+                    rust_motion_rasterizer::Color::rgb(255, 0, 0)
+                } else {
+                    rust_motion_rasterizer::Color::rgb(0, 0, 255)
+                };
+                scene.push(rust_motion_rasterizer::SceneNode::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 64.0,
+                    h: 36.0,
+                    fill,
+                    stroke: None,
+                    stroke_width: 0.0,
+                    corner_radius: 0.0,
+                });
+                scene
+            },
+        )
+        .expect("render native H.264 MP4 fixture");
         step("import");
-        import(&mut server, "two.mkv", "video", "two");
+        import(&mut server, "two.mp4", "video", "two");
         let clip = insert_media(&mut server, &track, "two", 2.0, 2.0);
 
         let center = |server: &mut McpServer, time| {

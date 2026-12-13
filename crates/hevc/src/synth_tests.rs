@@ -3,7 +3,7 @@
 //! multiple slices, dependent slice segments, long-term reference pictures and reference list
 //! modification. A small CABAC encoder (9.3.5, informative) writes the slice data. The expected output
 //! is known exactly where the in-loop filters leave the samples alone, and every stream is also checked
-//! against ffmpeg (when present).
+//! against ffmpeg (with the test-only `ffmpeg-cli` feature).
 
 use crate::cabac::{init_contexts, Contexts, NEXT_STATE, RANGE_TAB_LPS};
 use crate::spec_tables::*;
@@ -589,6 +589,7 @@ fn as_u8(p: &crate::Plane) -> &[u8] {
 }
 
 /// Compare with ffmpeg's decode of the same stream (skipped when ffmpeg is absent).
+#[cfg(feature = "ffmpeg-cli")]
 fn check_ffmpeg(name: &str, stream: &[u8], pics: &[crate::Picture]) {
     let ff = match which_ffmpeg() {
         Some(f) => f,
@@ -639,6 +640,7 @@ fn check_ffmpeg(name: &str, stream: &[u8], pics: &[crate::Picture]) {
     let _ = std::fs::remove_file(&src);
 }
 
+#[cfg(feature = "ffmpeg-cli")]
 fn which_ffmpeg() -> Option<std::path::PathBuf> {
     std::process::Command::new("ffmpeg")
         .arg("-version")
@@ -666,6 +668,7 @@ fn run(name: &str, tiles: Tiles, pcm_lf_disabled: bool, segments: Vec<Segment>) 
                 );
             }
         }
+        #[cfg(feature = "ffmpeg-cli")]
         if threads == 1 {
             check_ffmpeg(name, &stream, &pics);
         }

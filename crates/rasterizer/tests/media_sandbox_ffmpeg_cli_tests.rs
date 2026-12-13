@@ -1,7 +1,10 @@
 //! The media sandbox must also hold for files FFmpeg reaches *through* a container.
+//! Compiled only with the optional `ffmpeg-cli` feature (needs `ffmpeg` and `ffprobe` on PATH).
 //!
 //! `MediaSecurityPolicy` validates the path a scene names, but playlist and
 //! sequence demuxers open further files on their own.
+
+#![cfg(feature = "ffmpeg-cli")]
 
 use image::RgbaImage;
 use rust_motion_rasterizer::{
