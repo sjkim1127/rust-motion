@@ -90,25 +90,39 @@ pub fn layout_text_box_with_policy(
     if matches!(policy, MediaSecurityPolicy::Permissive) {
         return layout_text_box(request);
     }
-    // The layout cache is shared and has no policy of its own, so hand it only
-    // paths that passed the check.
     let mut checked = request.clone();
-    for source in &mut checked.font_sources {
-        let trimmed = source.trim();
-        let name = trimmed.strip_prefix("file://").unwrap_or(trimmed);
-        if name.starts_with("<bundled:") {
-            continue;
-        }
-        let file = permitted_font_file(trimmed, policy)?;
-        *source = file
-            .into_os_string()
-            .into_string()
-            .map_err(|_| RasterError::FontAsset {
-                path: source.clone(),
-                reason: "font path is not valid UTF-8".into(),
-            })?;
-    }
+    checked.font_sources = checked_font_sources(&request.font_sources, policy)?;
     layout_text_box(&checked)
+}
+
+/// Check every file in `sources` against `policy` and return the paths to read.
+///
+/// The layout cache is shared and has no policy of its own, so it must only be
+/// handed paths that passed this check.
+pub(super) fn checked_font_sources(
+    sources: &[String],
+    policy: &MediaSecurityPolicy,
+) -> Result<Vec<String>, RasterError> {
+    if matches!(policy, MediaSecurityPolicy::Permissive) {
+        return Ok(sources.to_vec());
+    }
+    sources
+        .iter()
+        .map(|source| {
+            let trimmed = source.trim();
+            let name = trimmed.strip_prefix("file://").unwrap_or(trimmed);
+            if name.starts_with("<bundled:") {
+                return Ok(source.clone());
+            }
+            permitted_font_file(trimmed, policy)?
+                .into_os_string()
+                .into_string()
+                .map_err(|_| RasterError::FontAsset {
+                    path: source.clone(),
+                    reason: "font path is not valid UTF-8".into(),
+                })
+        })
+        .collect()
 }
 
 /// Measure a shaped single line using the same font chain as native rendering.

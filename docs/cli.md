@@ -116,7 +116,7 @@ rust-motion render [OPTIONS]
 #### Key Options:
 - **Composition Source**:
   - `--composition <ID>`: Name of registered Rust composition.
-  - `--script <PATH>`: Path to Rhai script.
+  - `--script <PATH>`: Path to Rhai script ([Rhai reference](rhai.md)).
   - `--props <PATH>`: JSON props file.
 - **Output**:
   - `-o, --output <PATH>`: Output media path (default: `out.mp4`).

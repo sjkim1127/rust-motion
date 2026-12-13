@@ -1,6 +1,7 @@
 //! Font cache: discovery, loading, glyph-run shaping data and the rasterized-bitmap caches.
 
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Platform-specific font search paths, in preference order.
 #[cfg(target_os = "macos")]
@@ -58,11 +59,44 @@ pub(super) struct ShapedGlyph {
     pub(super) glyph: ab_glyph::Glyph,
 }
 
+/// Pixels by which synthetic bold thickens glyphs to the right and downwards.
+pub fn synthetic_bold_radius(font_weight: u16) -> u32 {
+    if font_weight <= 400 {
+        return 0;
+    }
+    u32::from(font_weight - 400).div_ceil(200).min(3)
+}
+
+/// Whether no font in the chain has a glyph for a visible character.
+fn has_missing_glyph(text: &str, fonts: &[Arc<LoadedFont>]) -> bool {
+    text.chars()
+        .filter(|&ch| {
+            !(ch.is_control()
+                || ch.is_whitespace()
+                || matches!(ch, '\u{200B}'..='\u{200F}' | '\u{FE00}'..='\u{FE0F}')
+                || crate::emoji::is_emoji_char(ch))
+        })
+        .any(|ch| fonts.iter().all(|font| font.raster.glyph_id(ch).0 == 0))
+}
+
+/// Say once per process why text renders as empty boxes.
+fn warn_missing_glyph(text: &str, fonts: &[Arc<LoadedFont>]) {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if !WARNED.load(Ordering::Relaxed)
+        && has_missing_glyph(text, fonts)
+        && !WARNED.swap(true, Ordering::Relaxed)
+    {
+        tracing::warn!(
+            text = %text.chars().take(40).collect::<String>(),
+            "no loaded font has some of these characters, so they render as empty boxes; \
+             the bundled font has no CJK glyphs. Pass a font file to text_font/text_box \
+             or set RUST_MOTION_FONT_PATH"
+        );
+    }
+}
+
 fn apply_synthetic_bold(pixels: &mut [u8], width: u32, height: u32, weight: u16) {
-    let radius = u32::from(weight)
-        .saturating_sub(400)
-        .div_ceil(200)
-        .clamp(1, 3);
+    let radius = synthetic_bold_radius(weight).max(1);
     let original = pixels.to_vec();
     for y in 0..height {
         for x in 0..width {
@@ -401,6 +435,7 @@ impl FontCache {
         if fonts.is_empty() {
             return Ok(None);
         }
+        warn_missing_glyph(text, &fonts);
         let metric_ascent = fonts
             .iter()
             .map(|font| font.raster.as_scaled(font.em_scale(font_size)).ascent())
@@ -597,4 +632,16 @@ pub struct RenderedText {
     pub height: u32,
     /// Row index of the baseline within the pixel buffer.
     pub baseline: u32,
+}
+
+#[cfg(test)]
+mod missing_glyph_tests {
+    use super::*;
+
+    #[test]
+    fn bundled_font_reports_hangul_as_missing() {
+        let fonts = FontCache::bundled().font_chain(&[]).expect("bundled font");
+        assert!(has_missing_glyph("한글", &fonts));
+        assert!(!has_missing_glyph("Latin, \n\u{200D}👍", &fonts));
+    }
 }

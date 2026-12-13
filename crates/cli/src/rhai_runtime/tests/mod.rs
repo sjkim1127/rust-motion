@@ -363,3 +363,89 @@ fn script_renders_extended_drawing_primitives() {
     ));
     assert!(matches!(&scene.nodes[3], SceneNode::Path { .. }));
 }
+
+fn render_first_frame(body: &str) -> Result<Scene, CompositionError> {
+    let script = format!("fn render(ctx, props) {{ let output = scene(); {body} output }}");
+    let composition = RhaiComposition::from_source("inline", &script).unwrap();
+    let prepared = composition
+        .prepare(&serde_json::json!({}), context())
+        .unwrap();
+    prepared.render(0)
+}
+
+#[test]
+fn script_has_layout_math_on_floats_and_integers() {
+    let scene = render_first_frame(
+        r##"
+            output.rect(ceil(2.1), 2.9.floor(), pow(2.0, 3), pow(3.0, 2.0), "#ffffff");
+            output.rect(ceil(7).to_float(), floor(7).to_float(), round(7).to_float(), atan2(0.0, 1.0), "#ffffff");
+        "##,
+    )
+    .unwrap();
+    assert!(matches!(
+        scene.nodes[0],
+        SceneNode::Rect { x, y, w, h, .. } if (x, y, w, h) == (3.0, 2.0, 8.0, 9.0)
+    ));
+    assert!(matches!(
+        scene.nodes[1],
+        SceneNode::Rect { x, y, w, h, .. } if (x, y, w, h) == (7.0, 7.0, 7.0, 0.0)
+    ));
+}
+
+#[test]
+fn styled_text_draws_the_outline_under_the_fill() {
+    let scene = render_first_frame(
+        r##"output.text(10.0, 60.0, "AV", 40.0, "#ffffff", #{ stroke_width: 3 });"##,
+    )
+    .unwrap();
+    assert_eq!(scene.nodes.len(), 2);
+    assert!(matches!(
+        &scene.nodes[0],
+        SceneNode::Path { d, fill: Some(fill), stroke: None, .. }
+            if d.starts_with('M') && *fill == Color::BLACK
+    ));
+    assert!(matches!(&scene.nodes[1], SceneNode::Text { content, .. } if content == "AV"));
+}
+
+#[test]
+fn shadowed_text_box_shares_one_layer() {
+    let scene = render_first_frame(
+        r##"
+            output.text_box(0.0, 0.0, 100.0, 100.0, "one two three four", 24.0, 24.0, 2,
+                "#ffffff", "", "start", #{ shadow_blur: 2.0 });
+        "##,
+    )
+    .unwrap();
+    assert_eq!(scene.nodes.len(), 1);
+    assert!(matches!(
+        &scene.nodes[0],
+        SceneNode::Layer { shadow: Some(shadow), children, .. }
+            if shadow.blur_sigma == 2.0 && children.len() == 2
+    ));
+}
+
+#[test]
+fn unknown_text_style_keys_are_rejected() {
+    let error =
+        render_first_frame(r##"output.text(0.0, 20.0, "a", 20.0, "#ffffff", #{ outline: 2 });"##)
+            .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("unknown text style key 'outline'"));
+}
+
+#[test]
+fn measure_text_grows_with_the_content() {
+    let scene = render_first_frame(
+        r##"
+            let short = measure_text("a", 40.0);
+            let long = measure_text("aaaa", 40.0);
+            output.rect(short.width, long.width, short.height, short.ascent, "#ffffff");
+        "##,
+    )
+    .unwrap();
+    assert!(matches!(
+        scene.nodes[0],
+        SceneNode::Rect { x, y, w, h, .. } if x > 0.0 && y > 3.0 * x && w > h && h > 0.0
+    ));
+}

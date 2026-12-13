@@ -17,6 +17,7 @@ pub(super) fn hardened_engine() -> Engine {
 }
 
 pub(super) fn register_scene_api(engine: &mut Engine) {
+    register_math(engine);
     engine.register_type_with_name::<SceneBuilder>("Scene");
     engine.register_fn("scene", SceneBuilder::new);
     engine.register_fn("rect", SceneBuilder::rect);
@@ -29,7 +30,7 @@ pub(super) fn register_scene_api(engine: &mut Engine) {
     engine.register_fn("text", SceneBuilder::text);
     engine.register_fn("text_bold", SceneBuilder::text_bold);
     engine.register_fn("text_font", SceneBuilder::text_font);
-    register_text_box(engine, MediaSecurityPolicy::default());
+    register_font_api(engine, MediaSecurityPolicy::default());
     engine.register_fn("image", SceneBuilder::image);
     engine.register_fn("video", SceneBuilder::video);
     engine.register_fn("video", SceneBuilder::video_looped);
@@ -223,10 +224,87 @@ pub(super) fn register_scene_api(engine: &mut Engine) {
     });
 }
 
-/// Register `text_box`, which reads font files while the script runs.
+/// Math that Rhai's standard package lacks or names differently.
+fn register_math(engine: &mut Engine) {
+    engine.register_fn("ceil", |value: FLOAT| value.ceil());
+    // Layout code often calls these on values that are already whole.
+    engine.register_fn("floor", |value: INT| value);
+    engine.register_fn("ceil", |value: INT| value);
+    engine.register_fn("round", |value: INT| value);
+    engine.register_fn("pow", |base: FLOAT, exponent: FLOAT| base.powf(exponent));
+    engine.register_fn("pow", |base: FLOAT, exponent: INT| {
+        base.powf(exponent as FLOAT)
+    });
+    engine.register_fn("atan2", |y: FLOAT, x: FLOAT| y.atan2(x));
+}
+
+/// Register the functions that read font files while the script runs:
+/// `text_box`, styled `text` and `measure_text`.
 ///
 /// Registering again replaces the earlier policy.
-pub(super) fn register_text_box(engine: &mut Engine, security: MediaSecurityPolicy) {
+pub(super) fn register_font_api(engine: &mut Engine, security: MediaSecurityPolicy) {
+    let policy = security.clone();
+    engine.register_fn(
+        "text",
+        move |scene: &mut SceneBuilder,
+              x: FLOAT,
+              y: FLOAT,
+              content: ImmutableString,
+              font_size: FLOAT,
+              color: &str,
+              style: Map| {
+            scene.text_styled(&policy, x, y, content, font_size, color, style)
+        },
+    );
+    let policy = security.clone();
+    engine.register_fn(
+        "text_box",
+        move |scene: &mut SceneBuilder,
+              x: FLOAT,
+              y: FLOAT,
+              width: FLOAT,
+              height: FLOAT,
+              content: ImmutableString,
+              font_size: FLOAT,
+              min_font_size: FLOAT,
+              max_lines: INT,
+              color: &str,
+              font_source: ImmutableString,
+              align: &str,
+              style: Map| {
+            let effects = TextEffects::from_map(&style, &[])?;
+            let start = scene.scene.nodes.len();
+            scene.text_box(
+                &policy,
+                x,
+                y,
+                width,
+                height,
+                content,
+                font_size,
+                min_font_size,
+                max_lines,
+                color,
+                font_source,
+                align,
+            )?;
+            scene.apply_text_effects(&policy, start, &effects)
+        },
+    );
+    let policy = security.clone();
+    engine.register_fn(
+        "measure_text",
+        move |content: ImmutableString, font_size: FLOAT| {
+            measure_text_map(&policy, &content, font_size, "")
+        },
+    );
+    let policy = security.clone();
+    engine.register_fn(
+        "measure_text",
+        move |content: ImmutableString, font_size: FLOAT, font_source: ImmutableString| {
+            measure_text_map(&policy, &content, font_size, &font_source)
+        },
+    );
     engine.register_fn(
         "text_box",
         move |scene: &mut SceneBuilder,

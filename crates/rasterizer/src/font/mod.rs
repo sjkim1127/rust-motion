@@ -33,11 +33,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use unicode_linebreak::{linebreaks, BreakOpportunity};
 use unicode_segmentation::UnicodeSegmentation;
 
-const MAX_FONT_BYTES: u64 = 32 * 1024 * 1024;
+// Large enough for system CJK collections (AppleSDGothicNeo.ttc is ~55 MB).
+const MAX_FONT_BYTES: u64 = 128 * 1024 * 1024;
 
 mod box_fit;
 mod cache;
 mod layout;
+mod outline;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -46,5 +48,6 @@ mod wrap;
 pub use box_fit::*;
 pub use cache::*;
 pub use layout::*;
+pub use outline::*;
 pub use types::*;
 use wrap::*;
