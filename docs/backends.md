@@ -70,7 +70,6 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
   - `gpu`: translucent `Darken` and `Lighten` layers differ from the CPU.
   - `gpu`: `Vignette` is applied to each shape instead of the whole layer.
   - `gpu`: images and video frames are scaled with nearest sampling, not bilinear.
-  - `metal`: text that uses the default font renders as solid blocks.
 - **Measuring**: `cargo run --release -p rust-motion-rasterizer --features gpu --example gpu_profile` renders several scenes through `render_stream`, prints the per-stage time table and compares each with the single-threaded CPU render on your machine.
 
 ### 3.3 `browser` — Headless Browser & WebCodecs

@@ -271,7 +271,8 @@ impl MetalComputeExecutor {
             composite_over_pipeline,
             surface_out_pipeline,
             texture_cache: Mutex::new(texture_cache),
-            cpu_ref: TinySkiaBackend::headless(),
+            // Raster passes draw text, so this needs the bundled default font.
+            cpu_ref: TinySkiaBackend::new(),
             gpu_frames: AtomicU64::new(0),
             cpu_fallback_frames: AtomicU64::new(0),
             zero_copy_frames: AtomicU64::new(0),

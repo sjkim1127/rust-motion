@@ -218,7 +218,7 @@ fn render_order_corpus<B: RasterizerBackend>(backend: &B) -> Vec<Vec<RgbaImage>>
 
 #[test]
 fn cpu_sequential_reverse_and_random_frame_order_are_bit_exact() {
-    let cpu = TinySkiaBackend::headless();
+    let cpu = TinySkiaBackend::new();
     let outputs = render_order_corpus(&cpu);
     // Verify animation progression across frames (frame 0 vs frame 4 differs).
     for (kind, imgs) in outputs.iter().enumerate() {
@@ -233,7 +233,7 @@ fn cpu_sequential_reverse_and_random_frame_order_are_bit_exact() {
 #[cfg(feature = "gpu")]
 #[test]
 fn wgpu_matches_cpu_and_is_order_deterministic() {
-    let cpu = TinySkiaBackend::headless();
+    let cpu = TinySkiaBackend::new();
     let wgpu = match rust_motion_rasterizer::WgpuBackend::new() {
         Ok(wgpu) => wgpu,
         Err(error) => {
@@ -266,7 +266,7 @@ fn wgpu_matches_cpu_and_is_order_deterministic() {
 #[cfg(all(target_os = "macos", feature = "metal"))]
 #[test]
 fn metal_matches_cpu_and_wgpu_and_is_order_deterministic() {
-    let cpu = TinySkiaBackend::headless();
+    let cpu = TinySkiaBackend::new();
     let metal = rust_motion_rasterizer::MetalComputeExecutor::new()
         .expect("Metal device required on macOS");
     let cpu_outputs = render_order_corpus(&cpu);
