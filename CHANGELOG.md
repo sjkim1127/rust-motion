@@ -54,6 +54,9 @@
 - GPU profiling counted frames rendered through the mixed GPU/CPU plan twice.
 - Metal: text using the default font rendered as solid blocks, because the executor rasterized with a font cache that loads no font. It now uses the bundled default font like the CPU backend.
 - GPU: the `Screen` blend mode left out the destination color, so screened layers came out much darker than on the CPU. It now matches the CPU render.
+- GPU: translucent `Darken` and `Lighten` layers differed from the CPU, because Min/Max blend states ignore source alpha. These draws now read a copy of the destination and match the CPU render.
+- GPU: a `Vignette` layer filter darkened each shape toward its own edges. It is now measured across the whole frame, like the CPU layer.
+- GPU: images and video frames were scaled with nearest sampling, which left hard pixel steps. They are now sampled bilinearly.
 
 ## 1.1.0 - 2026-11-23
 

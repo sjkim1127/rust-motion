@@ -65,10 +65,9 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
 - **Driver Caveats**: Driver-level floating point rounding differences may cause sub-pixel differences between different GPU hardware vendors (e.g. Apple Silicon vs NVIDIA vs AMD). `tests/gpu_cpu_parity.rs` bounds the mean per-channel difference from the CPU render; it does not promise identical bytes.
 - **Test coverage**: unit tests, the CPU/GPU parity tests and the differential tests run in CI on Linux (lavapipe) and Windows (WARP) with `RUST_MOTION_REQUIRE_GPU=1`, so a missing driver fails the job. Software adapters verify correctness only; they say nothing about hardware speed. The macOS job runs them when the runner exposes a Metal device. Without an adapter the tests print a skip notice and pass, so a plain `cargo test` works everywhere.
 - **Conformance suite**: `tests/conformance` renders fixtures for geometry, text, transforms, clipping, masks, alpha, blend modes, color filters, images, video and mixed fallback scenes on each backend, compares them with the CPU reference using per-operation tolerances, and checks hand-computed pixels, frame-order independence, cancellation and unsupported sizes. Set `RUST_MOTION_CONFORMANCE_DIR` to collect a JSON report per backend and diff images; CI uploads them as `conformance-*` artifacts.
-- **Known differences** (recorded in `tests/conformance/known.rs`, not yet fixed):
-  - `gpu`: translucent `Darken` and `Lighten` layers differ from the CPU.
-  - `gpu`: `Vignette` is applied to each shape instead of the whole layer.
-  - `gpu`: images and video frames are scaled with nearest sampling, not bilinear.
+- **Known differences**: none recorded. A bug the suite finds is listed in `tests/conformance/known.rs` until it is fixed.
+  - The GPU scales images and video frames bilinearly, while the CPU resamples images with Lanczos3 and video with a triangle filter. Hard edges in a scaled image can differ by a few levels; the conformance tolerances allow for it.
+  - `Darken` and `Lighten` read the destination, so each run of such draws ends the render pass and copies the frame once. Frames without them are unaffected.
 - **Measuring**: `cargo run --release -p rust-motion-rasterizer --features gpu --example gpu_profile` renders several scenes through `render_stream`, prints the per-stage time table and compares each with the single-threaded CPU render on your machine.
 
 ### 3.3 `browser` — Headless Browser & WebCodecs

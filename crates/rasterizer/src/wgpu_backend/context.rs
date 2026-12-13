@@ -20,7 +20,8 @@ pub(crate) struct GpuContext {
     pub(crate) text_pipeline: wgpu::RenderPipeline,
     pub(crate) compute: GpuComputePipelines,
     _dummy_image_texture: wgpu::Texture,
-    _dummy_image_view: wgpu::TextureView,
+    /// 1x1 texture, also bound as the backdrop when no draw reads one.
+    pub(crate) dummy_image_view: wgpu::TextureView,
     _dummy_image_sampler: wgpu::Sampler,
     pub(crate) dummy_image_bg: wgpu::BindGroup,
     _default_path_mask_texture: wgpu::Texture,
@@ -35,14 +36,11 @@ pub(crate) struct GpuContext {
     pub(crate) screen_mesh_pipeline: wgpu::RenderPipeline,
     pub(crate) screen_image_pipeline: wgpu::RenderPipeline,
     pub(crate) screen_text_pipeline: wgpu::RenderPipeline,
-    pub(crate) darken_pipeline: wgpu::RenderPipeline,
-    pub(crate) darken_mesh_pipeline: wgpu::RenderPipeline,
-    pub(crate) darken_image_pipeline: wgpu::RenderPipeline,
-    pub(crate) darken_text_pipeline: wgpu::RenderPipeline,
-    pub(crate) lighten_pipeline: wgpu::RenderPipeline,
-    pub(crate) lighten_mesh_pipeline: wgpu::RenderPipeline,
-    pub(crate) lighten_image_pipeline: wgpu::RenderPipeline,
-    pub(crate) lighten_text_pipeline: wgpu::RenderPipeline,
+    /// Darken and lighten: blended in the shader against a destination copy.
+    pub(crate) backdrop_blend_pipeline: wgpu::RenderPipeline,
+    pub(crate) backdrop_blend_mesh_pipeline: wgpu::RenderPipeline,
+    pub(crate) backdrop_blend_image_pipeline: wgpu::RenderPipeline,
+    pub(crate) backdrop_blend_text_pipeline: wgpu::RenderPipeline,
     pub(crate) globals_layout: wgpu::BindGroupLayout,
     pub(crate) instance_layout: wgpu::BindGroupLayout,
     pub(crate) image_layout: wgpu::BindGroupLayout,
@@ -118,16 +116,29 @@ impl GpuContext {
 
         let globals_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("globals_bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                // Destination copy read by the darken/lighten pipelines.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        multisampled: false,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    },
+                    count: None,
+                },
+            ],
         });
 
         let instance_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -296,53 +307,32 @@ impl GpuContext {
         );
         let screen_text_pipeline =
             make_blend_pipeline("rust_motion_screen_text_pipeline", "fs_text", false, screen);
-        let darken = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Min,
-            },
-            alpha: wgpu::BlendComponent::OVER,
-        };
-        let lighten = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Max,
-            },
-            alpha: wgpu::BlendComponent::OVER,
-        };
-        let darken_pipeline =
-            make_blend_pipeline("rust_motion_darken_pipeline", "fs_main", false, darken);
-        let darken_mesh_pipeline =
-            make_blend_pipeline("rust_motion_darken_mesh_pipeline", "fs_solid", true, darken);
-        let darken_image_pipeline = make_blend_pipeline(
-            "rust_motion_darken_image_pipeline",
-            "fs_image",
+        // Darken and lighten compute the blend in the shader from a copy of
+        // the destination and return a premultiplied source-over color.
+        let backdrop_blend = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
+        let backdrop_blend_pipeline = make_blend_pipeline(
+            "rust_motion_backdrop_blend_pipeline",
+            "fs_main",
             false,
-            darken,
+            backdrop_blend,
         );
-        let darken_text_pipeline =
-            make_blend_pipeline("rust_motion_darken_text_pipeline", "fs_text", false, darken);
-        let lighten_pipeline =
-            make_blend_pipeline("rust_motion_lighten_pipeline", "fs_main", false, lighten);
-        let lighten_mesh_pipeline = make_blend_pipeline(
-            "rust_motion_lighten_mesh_pipeline",
+        let backdrop_blend_mesh_pipeline = make_blend_pipeline(
+            "rust_motion_backdrop_blend_mesh_pipeline",
             "fs_solid",
             true,
-            lighten,
+            backdrop_blend,
         );
-        let lighten_image_pipeline = make_blend_pipeline(
-            "rust_motion_lighten_image_pipeline",
+        let backdrop_blend_image_pipeline = make_blend_pipeline(
+            "rust_motion_backdrop_blend_image_pipeline",
             "fs_image",
             false,
-            lighten,
+            backdrop_blend,
         );
-        let lighten_text_pipeline = make_blend_pipeline(
-            "rust_motion_lighten_text_pipeline",
+        let backdrop_blend_text_pipeline = make_blend_pipeline(
+            "rust_motion_backdrop_blend_text_pipeline",
             "fs_text",
             false,
-            lighten,
+            backdrop_blend,
         );
 
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -671,7 +661,7 @@ impl GpuContext {
             text_pipeline,
             compute,
             _dummy_image_texture: dummy_image_texture,
-            _dummy_image_view: dummy_image_view,
+            dummy_image_view,
             _dummy_image_sampler: dummy_image_sampler,
             dummy_image_bg,
             _default_path_mask_texture: default_path_mask_texture,
@@ -686,14 +676,10 @@ impl GpuContext {
             screen_mesh_pipeline,
             screen_image_pipeline,
             screen_text_pipeline,
-            darken_pipeline,
-            darken_mesh_pipeline,
-            darken_image_pipeline,
-            darken_text_pipeline,
-            lighten_pipeline,
-            lighten_mesh_pipeline,
-            lighten_image_pipeline,
-            lighten_text_pipeline,
+            backdrop_blend_pipeline,
+            backdrop_blend_mesh_pipeline,
+            backdrop_blend_image_pipeline,
+            backdrop_blend_text_pipeline,
             globals_layout,
             instance_layout,
             image_layout,

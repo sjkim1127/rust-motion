@@ -4706,3 +4706,83 @@ fn gpu_keeps_rendering_text_after_atlas_exhaustion() {
     );
     assert_eq!(stats.gpu_frames, 60);
 }
+
+#[test]
+fn gpu_translucent_darken_and_lighten_layers_match_cpu() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping darken/lighten GPU test");
+        return;
+    };
+    let rect = |x: f32, color: Color| SceneNode::Rect {
+        x,
+        y: 8.0,
+        w: 24.0,
+        h: 16.0,
+        fill: color,
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 0.0,
+    };
+    let layer = |mode, x: f32, color: Color| SceneNode::Layer {
+        opacity: 0.7,
+        blend_mode: mode,
+        clip: None,
+        mask: None,
+        mask_mode: crate::scene::MaskMode::Alpha,
+        filters: Vec::new(),
+        shadow: None,
+        children: vec![rect(x, color)],
+    };
+    let base = SceneNode::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 48.0,
+        h: 32.0,
+        fill: Color::rgba(40, 160, 220, 200),
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 0.0,
+    };
+    let darken = crate::scene::BlendMode::Darken;
+    let lighten = crate::scene::BlendMode::Lighten;
+    let scenes = [
+        // Nothing drawn before the layer: the destination is transparent.
+        (
+            "darken on an empty frame",
+            vec![layer(darken, 4.0, Color::rgb(200, 90, 30))],
+        ),
+        // The second layer must blend with the first one's result.
+        (
+            "overlapping darken layers",
+            vec![
+                base.clone(),
+                layer(darken, 4.0, Color::rgb(200, 90, 30)),
+                layer(darken, 16.0, Color::rgb(90, 220, 120)),
+            ],
+        ),
+        (
+            "lighten then darken",
+            vec![
+                base.clone(),
+                layer(lighten, 4.0, Color::rgb(250, 60, 30)),
+                layer(darken, 16.0, Color::rgb(30, 240, 90)),
+            ],
+        ),
+    ];
+    let config = FrameConfig::new(48, 32, 0, 30.0);
+    let cpu = TinySkiaBackend::new();
+    for (name, nodes) in scenes {
+        let scene = Scene { nodes };
+        assert!(gpu_supports_scene(&scene), "{name}: left the GPU path");
+        let gpu_image = gpu.render_frame(&scene, &config).unwrap();
+        let cpu_image = cpu.render_frame(&scene, &config).unwrap();
+        let max_diff = gpu_image
+            .pixels()
+            .zip(cpu_image.pixels())
+            .flat_map(|(g, c)| (0..4).map(move |i| g[i].abs_diff(c[i])))
+            .max()
+            .unwrap();
+        assert!(max_diff <= 2, "{name}: GPU differs from CPU by {max_diff}");
+    }
+    assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+}
