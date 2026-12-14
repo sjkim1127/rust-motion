@@ -191,13 +191,13 @@ impl LayoutBox {
 
     /// Set cross-axis alignment (`align-items`).
     pub fn align_items(mut self, align: AlignItems) -> Self {
-        self.style.align_items = Some(align);
+        self.style.align_items = align;
         self
     }
 
     /// Set main-axis justification (`justify-content`).
     pub fn justify_content(mut self, justify: JustifyContent) -> Self {
-        self.style.justify_content = Some(justify);
+        self.style.justify_content = justify;
         self
     }
 
