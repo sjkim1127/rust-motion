@@ -471,8 +471,10 @@ pub(crate) fn render_node(
                 .map(|s| tiny_skia::GradientStop::new(s.position, apply_opacity(s.color, opacity)))
                 .collect();
 
+            // A circle growing from radius 0 at the center, as tiny-skia 0.11 drew it.
             if let Some(shader) = tiny_skia::RadialGradient::new(
                 tiny_skia::Point::from_xy(*cx, *cy),
+                0.0,
                 tiny_skia::Point::from_xy(*cx, *cy),
                 *r,
                 sk_stops,
