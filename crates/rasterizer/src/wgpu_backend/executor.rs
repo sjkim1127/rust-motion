@@ -39,7 +39,7 @@ impl WgpuBackend {
             || config.height > self.ctx.max_texture_dimension_2d
         {
             let reason = "frame dimensions exceed the GPU texture limit";
-            self.record_cpu_fallback(reason);
+            self.record_cpu_fallback(config.frame, reason)?;
             let fallback_scene = full_scene_for_fallback.unwrap_or(scene);
             let img = self.fallback.render_frame(fallback_scene, config)?;
             return Ok((img, 1, Some(reason.to_string())));
@@ -88,7 +88,7 @@ impl WgpuBackend {
             if reason == "overlapping texture layer requires offscreen compositing" {
                 let _ = self.offscreen_layer_slot(config.width, config.height);
             }
-            self.record_cpu_fallback(reason);
+            self.record_cpu_fallback(config.frame, reason)?;
             let fb_start = if is_profiling {
                 Some(Instant::now())
             } else {
@@ -423,6 +423,7 @@ impl WgpuBackend {
                     } else {
                         // Local pass-level CPU fallback if compile_scene_with_path_mask declines.
                         let reason = gpu_fallback_reason(&effective_scene);
+                        self.check_cpu_island(config.frame, reason)?;
                         let img = self.fallback.render_frame(
                             &effective_scene,
                             &FrameConfig::new(dst_w, dst_h, config.frame, config.fps),
@@ -711,6 +712,7 @@ impl WgpuBackend {
                     bounds,
                     reason,
                 } => {
+                    self.check_cpu_island(config.frame, reason)?;
                     let Some(Surface::GpuTexture(dst_surf)) = surfaces.get(&dst_id) else {
                         return Err(ExecutionError::SubmissionFailed {
                             pass: pid,
@@ -774,7 +776,7 @@ impl WgpuBackend {
             self.gpu_frame_count.fetch_add(1, Ordering::Relaxed);
         } else if cpu_island_passes > 0 {
             if let Some(first_reason) = fallback_reasons.first() {
-                self.record_cpu_fallback(first_reason.as_str());
+                self.record_cpu_fallback(config.frame, first_reason.as_str())?;
             }
         }
 
@@ -867,7 +869,7 @@ impl RenderExecutor for WgpuBackend {
                 reason,
             } = &pass.op
             {
-                self.record_cpu_fallback(reason.as_str());
+                self.record_cpu_fallback(config.frame, reason.as_str())?;
                 let is_profiling = self.is_profiling_enabled();
                 let frame_started = Instant::now();
                 let fb_start = if is_profiling {
@@ -1027,7 +1029,7 @@ impl RenderExecutor for WgpuBackend {
                     if reason == "overlapping texture layer requires offscreen compositing" {
                         let _ = self.offscreen_layer_slot(config.width, config.height);
                     }
-                    self.record_cpu_fallback(reason);
+                    self.record_cpu_fallback(config.frame, reason)?;
                     let img = self.fallback.render_frame(&combined_scene, config)?;
                     return Ok((
                         img,

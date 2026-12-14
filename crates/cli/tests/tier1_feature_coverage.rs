@@ -363,6 +363,31 @@ fn test_cli_webcodecs_drift_accepts_validation_options() {
 }
 
 #[test]
+fn test_cli_strict_gpu_flag() {
+    let cli = Cli::try_parse_from(["rust-motion", "render", "-c", "HelloWorld"])
+        .expect("Failed to parse default CLI args");
+    let Commands::Render { strict_gpu, .. } = cli.command else {
+        panic!("Expected Commands::Render");
+    };
+    assert!(!strict_gpu, "strict GPU mode must be opt-in");
+
+    let cli = Cli::try_parse_from([
+        "rust-motion",
+        "render",
+        "-c",
+        "HelloWorld",
+        "--backend",
+        "gpu",
+        "--strict-gpu",
+    ])
+    .expect("Failed to parse --strict-gpu CLI arg");
+    let Commands::Render { strict_gpu, .. } = cli.command else {
+        panic!("Expected Commands::Render");
+    };
+    assert!(strict_gpu);
+}
+
+#[test]
 fn test_cli_profile_flag() {
     let cli = Cli::try_parse_from(["rust-motion", "render", "-c", "ProfileComp", "--profile"])
         .expect("Failed to parse --profile CLI arg");

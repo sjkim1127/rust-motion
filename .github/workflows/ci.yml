@@ -196,7 +196,18 @@ jobs:
         env:
           RUST_MOTION_CONFORMANCE_DIR: ${{ github.workspace }}/conformance
 
-      - name: Upload conformance report and diffs
+      # Checks that the benchmark runs and writes its JSON artifact. Software adapters and a
+      # debug build: these numbers say nothing about speed.
+      - name: GPU benchmark artifact (smoke)
+        shell: bash
+        run: |
+          if ! cargo run --locked -p rust-motion-rasterizer --features gpu --example gpu_profile -- \
+              --resolutions 720p --frames 3 --runs 2 --out conformance/gpu-bench.json; then
+            if [ -n "$RUST_MOTION_REQUIRE_GPU" ]; then exit 1; fi
+            echo "No GPU adapter; skipping the benchmark smoke run."
+          fi
+
+      - name: Upload conformance report, diffs and benchmark
         if: always()
         uses: actions/upload-artifact@v7
         with:

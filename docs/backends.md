@@ -62,13 +62,28 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
   - a blend mode other than Normal, Multiply, Screen, Darken and Lighten;
   - a frame larger than the adapter's maximum texture size.
   A scene that falls back on every frame renders at CPU speed, and on the GPU path those frames use worker threads instead of the native backend's frame-parallel renderer, so `--backend native` can be faster for such compositions. Check `cpu_fallback_frames` before choosing.
+- **Fallback categories**: `WgpuBackend::fallback_breakdown()` counts whole-frame fallbacks as `texture_limit`, `offscreen_composite` or `unsupported_content`. Frames that render on the GPU with a bounded CPU island are counted apart, in `cpu_island_frames()`. With `--json`, a GPU render adds a `gpu` object to the result: the adapter, `gpu_frames`, `cpu_fallback_frames`, the breakdown under `fallback`, the last reason, and the island counts.
+- **Strict GPU mode** (experimental): `--strict-gpu`, `RenderControl::with_strict_gpu` or `WgpuBackend::with_strict_gpu`. A frame that would use the CPU fallback or a CPU island fails with `RasterError::Frame`, which names the category and reason, instead of rendering. The CLI also refuses strict mode when the render would not use the GPU backend, and when the adapter is a software one. Use it to check that a composition is fully GPU-accelerated before relying on it.
 - **Driver Caveats**: Driver-level floating point rounding differences may cause sub-pixel differences between different GPU hardware vendors (e.g. Apple Silicon vs NVIDIA vs AMD). `tests/gpu_cpu_parity.rs` bounds the mean per-channel difference from the CPU render; it does not promise identical bytes.
 - **Test coverage**: unit tests, the CPU/GPU parity tests and the differential tests run in CI on Linux (lavapipe) and Windows (WARP) with `RUST_MOTION_REQUIRE_GPU=1`, so a missing driver fails the job. Software adapters verify correctness only; they say nothing about hardware speed. The macOS job runs them when the runner exposes a Metal device. Without an adapter the tests print a skip notice and pass, so a plain `cargo test` works everywhere.
 - **Conformance suite**: `tests/conformance` renders fixtures for geometry, text, transforms, clipping, masks, alpha, blend modes, color filters, images, video and mixed fallback scenes on each backend, compares them with the CPU reference using per-operation tolerances, and checks hand-computed pixels, frame-order independence, cancellation and unsupported sizes. Set `RUST_MOTION_CONFORMANCE_DIR` to collect a JSON report per backend and diff images; CI uploads them as `conformance-*` artifacts.
 - **Known differences**: none recorded. A bug the suite finds is listed in `tests/conformance/known.rs` until it is fixed.
   - The GPU scales images and video frames bilinearly, while the CPU resamples images with Lanczos3 and video with a triangle filter. Hard edges in a scaled image can differ by a few levels; the conformance tolerances allow for it.
   - `Darken` and `Lighten` read the destination, so each run of such draws ends the render pass and copies the frame once. Frames without them are unaffected.
-- **Measuring**: `cargo run --release -p rust-motion-rasterizer --features gpu --example gpu_profile` renders several scenes through `render_stream`, prints the per-stage time table and compares each with the single-threaded CPU render on your machine.
+- **Measuring**: the `gpu_profile` example writes a JSON benchmark artifact:
+
+  ```sh
+  cargo run --release -p rust-motion-rasterizer --features gpu --example gpu_profile -- \
+      --resolutions 720p,1080p,4k --frames 30 --runs 3 --out gpu-bench.json
+  ```
+
+  - **Scenes**: vector shapes, text, images, a GPU blur layer, a GPU color effect, a bounded CPU island and a whole-frame CPU fallback. `--scenes` picks a subset.
+  - **Runs**: each scene and resolution gets a cold run on fresh backends (GPU device creation is reported apart as `init_ms`), then `--runs` warm runs paired with the same inputs. Pairs alternate which backend goes first. The GPU side goes through `render_stream`, like `--backend gpu`. The CPU side renders frames in parallel on every core, like `--backend native`.
+  - **Per run**: wall-clock FPS, frame-time p50/p95, upload and readback bytes, GPU frame coverage, fallback categories, CPU island area, GPU execution time from timestamp queries when the adapter has them, and the full stage profile.
+  - **Metadata**: commit, build profile, features, OS, architecture and adapter. Video encoding and hardware utilization are not measured, and the artifact says so.
+  - **Summary**: a case is called `gpu_faster` or `cpu_faster` only with at least three warm pairs whose FPS ranges are more than 5% apart. Otherwise it is `inconclusive`.
+
+  CI runs a short 720p pass on lavapipe and WARP and uploads it with the conformance artifacts. Those numbers check that the benchmark works; they say nothing about speed.
 
 ### 3.3 `browser` — Headless Browser & WebCodecs
 

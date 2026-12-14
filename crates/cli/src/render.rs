@@ -277,6 +277,18 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
     #[cfg(not(feature = "gpu"))]
     let backend_fallback_reason: Option<String> = None;
 
+    if control.strict_gpu() && effective_backend != RenderBackend::Gpu {
+        let why = backend_fallback_reason
+            .as_deref()
+            .map(|reason| format!(" ({reason})"))
+            .unwrap_or_default();
+        anyhow::bail!(
+            "--strict-gpu needs the GPU backend, but this render would use the {} backend{why}. \
+             Pass `--backend gpu` or `--backend auto`.",
+            format!("{effective_backend:?}").to_ascii_lowercase()
+        );
+    }
+
     let browser_fallback = BrowserComposition {
         id: request
             .composition
@@ -368,6 +380,8 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
 
     #[cfg(feature = "gpu")]
     let mut gpu_profile_summary: Option<rust_motion_rasterizer::ProfilingSummary> = None;
+    #[cfg(feature = "gpu")]
+    let mut gpu_report: Option<serde_json::Value> = None;
 
     match effective_backend {
         RenderBackend::Native => {
@@ -566,7 +580,16 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
                         .unwrap_or(rust_motion_rasterizer::DEFAULT_IMAGE_CACHE_BYTES),
                 )
                 .with_security_policy(security_policy.clone())
-                .with_profiling(profile_enabled);
+                .with_profiling(profile_enabled)
+                .with_strict_gpu(control.strict_gpu());
+                if control.strict_gpu() && rasterizer.adapter_info().is_software {
+                    let info = rasterizer.adapter_info();
+                    anyhow::bail!(
+                        "--strict-gpu needs a hardware GPU, but adapter '{}' ({}) renders on the CPU",
+                        info.name,
+                        info.backend
+                    );
+                }
                 if let Some(format) = request.codec.still_format() {
                     let first_scene = std::sync::Arc::clone(&first_scene_cache);
                     render_still_fallible_scaled(
@@ -635,6 +658,17 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
                     eprintln!("\n{}", summary.render_table());
                     gpu_profile_summary = Some(summary);
                 }
+                let stats = rasterizer.render_stats();
+                gpu_report = Some(serde_json::json!({
+                    "adapter": rasterizer.adapter_info(),
+                    "strict": rasterizer.is_strict_gpu(),
+                    "gpu_frames": stats.gpu_frames,
+                    "cpu_fallback_frames": stats.cpu_fallback_frames,
+                    "fallback": rasterizer.fallback_breakdown(),
+                    "last_fallback_reason": rasterizer.last_cpu_fallback_reason(),
+                    "cpu_island_frames": rasterizer.cpu_island_frames(),
+                    "cpu_island_pixels": rasterizer.cpu_island_pixels(),
+                }));
             }
         }
         RenderBackend::Metal => {
@@ -759,7 +793,12 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
             "elapsed_ms": render_started.elapsed().as_secs_f64() * 1000.0,
             "effective_backend": format!("{effective_backend:?}").to_ascii_lowercase(),
             "backend_fallback_reason": backend_fallback_reason,
+            "strict_gpu": control.strict_gpu(),
         });
+        #[cfg(feature = "gpu")]
+        if let (Some(gpu), Some(map)) = (gpu_report, json_obj.as_object_mut()) {
+            map.insert("gpu".to_string(), gpu);
+        }
         #[cfg(feature = "gpu")]
         if let Some(ref prof) = gpu_profile_summary {
             if let Some(map) = json_obj.as_object_mut() {

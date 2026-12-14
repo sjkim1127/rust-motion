@@ -4786,3 +4786,139 @@ fn gpu_translucent_darken_and_lighten_layers_match_cpu() {
     }
     assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
 }
+
+fn unsharp_layer_scene() -> Scene {
+    Scene {
+        nodes: vec![SceneNode::Layer {
+            opacity: 1.0,
+            blend_mode: crate::scene::BlendMode::Normal,
+            clip: None,
+            mask: None,
+            mask_mode: crate::scene::MaskMode::Alpha,
+            filters: vec![crate::scene::SceneFilter::UnsharpMask {
+                amount: 1.0,
+                radius: 2.0,
+                threshold: 0.0,
+            }],
+            shadow: None,
+            children: vec![SceneNode::Rect {
+                x: 8.0,
+                y: 8.0,
+                w: 32.0,
+                h: 32.0,
+                fill: Color::rgb(240, 160, 40),
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: 0.0,
+            }],
+        }],
+    }
+}
+
+fn noise_island_scene() -> Scene {
+    Scene {
+        nodes: vec![
+            SceneNode::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 64.0,
+                h: 64.0,
+                fill: Color::rgb(15, 22, 38),
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: 0.0,
+            },
+            SceneNode::FractalNoise {
+                x: 8.0,
+                y: 8.0,
+                w: 24.0,
+                h: 24.0,
+                noise_type: Default::default(),
+                fractal_type: Default::default(),
+                contrast: 1.0,
+                brightness: 0.0,
+                complexity: 2,
+                scale_x: 12.0,
+                scale_y: 12.0,
+                evolution: 0.0,
+                seed: 3,
+                opacity: 1.0,
+            },
+        ],
+    }
+}
+
+#[test]
+fn fallback_breakdown_counts_whole_frame_fallbacks_by_category() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping fallback breakdown test");
+        return;
+    };
+    let cfg = FrameConfig::new(64, 64, 0, 30.0);
+    gpu.render_frame(&unsharp_layer_scene(), &cfg).unwrap();
+    gpu.render_frame(&noise_island_scene(), &cfg).unwrap();
+
+    let breakdown = gpu.fallback_breakdown();
+    assert_eq!(breakdown.unsupported_content, 1, "{breakdown:?}");
+    assert_eq!(breakdown.total(), gpu.render_stats().cpu_fallback_frames);
+    // The island frame still rendered on the GPU, so it is not a fallback.
+    assert_eq!(gpu.cpu_island_frames(), 1);
+}
+
+#[test]
+fn strict_gpu_mode_refuses_cpu_fallback_and_cpu_islands() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping strict GPU mode test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    assert!(gpu.is_strict_gpu());
+    let cfg = FrameConfig::new(64, 64, 7, 30.0);
+
+    let supported = Scene {
+        nodes: vec![SceneNode::Rect {
+            x: 4.0,
+            y: 4.0,
+            w: 40.0,
+            h: 40.0,
+            fill: Color::rgb(60, 200, 140),
+            stroke: None,
+            stroke_width: 0.0,
+            corner_radius: 6.0,
+        }],
+    };
+    gpu.render_frame(&supported, &cfg)
+        .expect("strict mode must render GPU-supported scenes");
+
+    let error = gpu
+        .render_frame(&unsharp_layer_scene(), &cfg)
+        .expect_err("strict mode must refuse a whole-frame CPU fallback");
+    let message = error.to_string();
+    assert!(
+        matches!(error, RasterError::Frame { frame: 7, .. }),
+        "{message}"
+    );
+    assert!(message.contains("strict GPU mode"), "{message}");
+    assert!(message.contains("unsupported_content"), "{message}");
+
+    let message = gpu
+        .render_frame(&noise_island_scene(), &cfg)
+        .expect_err("strict mode must refuse a bounded CPU island")
+        .to_string();
+    assert!(message.contains("cpu_island"), "{message}");
+
+    let stream_error = gpu
+        .render_stream(
+            3,
+            &|_| Ok(unsharp_layer_scene()),
+            &|f| FrameConfig::new(64, 64, f, 30.0),
+            &mut |_f, _rgba: &[u8]| Ok(()),
+        )
+        .expect_err("strict mode must refuse CPU fallback while streaming");
+    assert!(stream_error.to_string().contains("strict GPU mode"));
+
+    let stats = gpu.render_stats();
+    assert_eq!(stats.cpu_fallback_frames, 0);
+    assert_eq!(gpu.cpu_island_frames(), 0);
+    assert_eq!(gpu.fallback_breakdown().total(), 0);
+}
