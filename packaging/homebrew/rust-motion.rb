@@ -12,17 +12,17 @@ class RustMotion < Formula
   on_macos do
     if Hardware::CPU.arm?
       url "https://github.com/sjkim1127/rust-motion/releases/download/v#{version}/rust-motion-cli-macos-aarch64.tar.gz"
-      sha256 "8504cdd72e050af6283f9b088c64c54fde0d16ca9243c9638c2725fcd8534a8d"
+      sha256 "3fb518ffa32bc90c5a22b24559784277e302508dc0b0f7b86e69df86e7788efa"
     else
       url "https://github.com/sjkim1127/rust-motion/releases/download/v#{version}/rust-motion-cli-macos-x86_64.tar.gz"
-      sha256 "161e5688e705cede717c99f6c2349df57a03b13f154ff647b1b149ca5257e2a3"
+      sha256 "83db93a82c321d24e56541e874a70bfa568e1fa6f205203efa0ac781b7306b2b"
     end
   end
 
   on_linux do
     if Hardware::CPU.intel?
       url "https://github.com/sjkim1127/rust-motion/releases/download/v#{version}/rust-motion-cli-linux-x86_64.tar.gz"
-      sha256 "50af9cf6b1dd7af1753adf76b66458e4e43129cd0c25d49b38108964b702eef8"
+      sha256 "459676ccf8cd915c534f5536a13268f7a47239b5bc9fc300b799f89c4c5fb250"
     end
   end
 
