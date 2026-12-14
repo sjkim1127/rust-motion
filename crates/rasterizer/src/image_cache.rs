@@ -54,7 +54,6 @@ fn rasterize_svg(
             resolve_data: ImageHrefResolver::default_data_resolver(),
             resolve_string: svg_file_resolver(policy, &violation),
         },
-        ..Resolvers::default()
     };
     let parsed = Tree::from_data(bytes, &options, &resolvers);
     drop(resolvers);

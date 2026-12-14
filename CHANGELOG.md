@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Dependencies: `tiny-skia` 0.12, `resvg` 0.51, `taffy` 0.16, `reqwest` 0.13 and `metal` 0.33 (#230-#234). Rendering output is unchanged.
+- **Composition**: `rust_motion_composition::layout::prelude` re-exports `taffy` 0.16. Code that uses those types directly may need updating: `Style::align_items` and `Style::justify_content` are no longer `Option`, and the default `Normal` replaces `None`.
+- `reqwest` keeps the native TLS stack (OpenSSL on Linux) rather than 0.13's default, rustls with aws-lc-rs, which needs a C and CMake build.
+
 ## 1.2.0 - 2026-12-14
 
 ### Added
