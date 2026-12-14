@@ -7,6 +7,13 @@ rust-motion-color
 rust-motion-dng
 rust-motion-geom
 rust-motion-h264enc
+rust-motion-bitstream
+rust-motion-hevc
+rust-motion-h264dec
+rust-motion-media-core
+rust-motion-aacenc
+rust-motion-media-container
+rust-motion-media-hwaccel
 rust-motion-inpaint
 rust-motion-lensdb
 rust-motion-noise

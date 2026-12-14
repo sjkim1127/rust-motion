@@ -1,9 +1,13 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 - 2026-12-14
 
 ### Added
 
+- **Metal backend** (`--backend metal`, macOS, cargo feature `metal`): a native Metal executor that hands frames to VideoToolbox through IOSurface without copying them back to the CPU. Release binaries are built without it (#163-#165, #225).
+- **Render IR**: render passes are described as a graph (`render_ir`) that executors run, with WGPU compute kernels for blur and color matrix passes and CPU islands for passes a GPU executor does not implement (#161, #162, #225).
+- New crates `rust-motion-media-core`, `rust-motion-media-container` and `rust-motion-media-hwaccel`: streaming MP4 mux, demux and probe, and VideoToolbox/AudioToolbox access (#225).
+- CPU/WGPU/Metal differential and frame-order determinism tests (#166, #225).
 - **Rhai**: `text` and `text_box` take an optional style map for outlines and drop shadows, and `measure_text` returns the size of a line (#253).
 - **Rhai**: `ceil`, `pow`, `atan2`, and `floor`/`ceil`/`round` on integers (#251). `floor`, `round`, `abs`, `min` and `max` were already available.
 - **Rasterizer**: `text_outline_path_with_policy`, `measure_text_line_with_policy` and `synthetic_bold_radius`.
@@ -20,11 +24,15 @@
 - `rust-motion doctor` and `inspect --backends` report the GPU adapter, graphics API, device type and driver, and whether the binary was built with the `gpu` feature.
 - Python: `backend="auto"`.
 - `WgpuBackend::adapter_info`, `probe_gpu_adapter` and `GpuAdapterInfo`; the example `gpu_profile` prints per-stage GPU timings next to the CPU render of the same scene.
-- A renderer conformance suite (`crates/rasterizer/tests/conformance`) for CPU, WGPU and Metal with JSON reports and diff images (#166). The differences it found are listed in `docs/backends.md`.
+- A renderer conformance suite (`crates/rasterizer/tests/conformance`) for CPU, WGPU and Metal with JSON reports and diff images (#166). The backend differences it found are fixed in this release (see Fixed).
 - CI job `GPU backend`: runs the GPU tests and the new CPU/GPU parity tests (`tests/gpu_cpu_parity.rs`) on Linux with lavapipe and on Windows with WARP, and on macOS when the runner has a Metal device. `RUST_MOTION_REQUIRE_GPU=1` makes a missing adapter fail instead of skip.
 
 ### Changed
 
+- First crates.io release of `rust-motion-aacenc`, `-bitstream`, `-h264dec`, `-hevc`, `-media-container`, `-media-core` and `-media-hwaccel`, which the rasterizer and media crates now depend on.
+- **MCP, breaking**: tool arguments are type and range checked. Requests that used to be adjusted silently now fail with an error that names the field: zero or negative durations, out-of-range grades, LUT preset names, caption styles other than `plain`, grading an unknown clip, and trimming a media clip before its source start (#156, #216).
+- **MCP**: `clip_split` cuts only the requested clip, and split or inserted clips get unique ids (#153). The NLE timeline is canonical and a rejected edit changes nothing (#154). `render_composition` returns an unsupported error instead of reporting a render that never ran (#152). All in #216.
+- **Preview server**: frames render on blocking threads, at most 4 at a time; a newer seek replaces a pending one, and failures show in the player (#157). A cached frame is served only while the script, props and every file the scene references are unchanged; the `notify` dependency is removed (#158). Both in #216.
 - FFmpeg and FFprobe are no longer required and the default build never runs them. FFmpeg now lives behind the optional `ffmpeg-cli` cargo feature (`rust-motion-rasterizer`, `-media`, `-renderer`, `-composition`, `-cli`), which keeps VP9, AV1, ProRes, GIF, WebM/MKV, H.265 outside macOS and non-MP4 probing available. Without it those formats fail with an error that names the feature; `--encoder ffmpeg` does too. See `docs/media-support.md`.
 - `rust-motion doctor --json` gains an `ffmpeg_cli` field. Without the feature `ffmpeg` and `ffprobe` are always reported unavailable and are never executed.
 - The built-in encoder only writes MP4 (`.mp4`, `.m4v`, `.mov`); other output extensions are rejected instead of getting MP4 bytes.
@@ -57,6 +65,11 @@
 - GPU: translucent `Darken` and `Lighten` layers differed from the CPU, because Min/Max blend states ignore source alpha. These draws now read a copy of the destination and match the CPU render.
 - GPU: a `Vignette` layer filter darkened each shape toward its own edges. It is now measured across the whole frame, like the CPU layer.
 - GPU: images and video frames were scaled with nearest sampling, which left hard pixel steps. They are now sampled bilinearly.
+
+### Security
+
+- The media sandbox (`--sandbox-root` / `--media-root`) also covers SVG image references, media loaded by the GPU backend, font sources, WASM plugin files and the fonts `text_box` reads. Under a sandboxed policy a font or plugin outside the allowed roots is now an error; the permissive default is unchanged (#227).
+- Under a sandboxed policy, FFmpeg and FFprobe may only use the `file` protocol and demuxers that read nothing but the named file, so an HLS playlist, concat script or image-sequence pattern disguised as media cannot reach files outside the allowed roots (#228).
 
 ## 1.1.0 - 2026-11-23
 
