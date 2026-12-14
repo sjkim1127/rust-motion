@@ -4,7 +4,7 @@ use crate::backend::RasterError;
 use crate::security::MediaSecurityPolicy;
 use base64::Engine as _;
 use image::RgbaImage;
-use resvg::usvg::{ImageHrefResolver, ImageHrefStringResolverFn, Options, Tree};
+use resvg::usvg::{ImageHrefResolver, ImageHrefStringResolverFn, Options, Resolvers, Tree};
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -20,14 +20,14 @@ fn svg_file_resolver<'a>(
     violation: &'a OnceLock<RasterError>,
 ) -> ImageHrefStringResolverFn<'a> {
     let read_file = ImageHrefResolver::default_string_resolver();
-    Box::new(move |href, options| {
+    Box::new(move |href, options, resolvers| {
         if matches!(policy, MediaSecurityPolicy::Permissive) {
-            return read_file(href, options);
+            return read_file(href, options, resolvers);
         }
         let path = options.get_abs_path(Path::new(href));
         match policy.validate_path(path.to_str()?) {
             // Read the canonical path that was checked, not the original href.
-            Ok(canonical) => read_file(canonical.to_str()?, options),
+            Ok(canonical) => read_file(canonical.to_str()?, options, resolvers),
             Err(error @ RasterError::SecurityViolation { .. }) => {
                 let _ = violation.set(error);
                 None
@@ -46,15 +46,18 @@ fn rasterize_svg(
     policy: &MediaSecurityPolicy,
 ) -> Result<RgbaImage, RasterError> {
     let violation = OnceLock::new();
-    let options = Options {
-        image_href_resolver: ImageHrefResolver {
+    let options = Options::default();
+    // Nested SVG images are parsed with these same resolvers, so the policy
+    // also applies to references inside them.
+    let resolvers = Resolvers {
+        image_href: ImageHrefResolver {
             resolve_data: ImageHrefResolver::default_data_resolver(),
             resolve_string: svg_file_resolver(policy, &violation),
         },
-        ..Options::default()
+        ..Resolvers::default()
     };
-    let parsed = Tree::from_data(bytes, &options);
-    drop(options);
+    let parsed = Tree::from_data(bytes, &options, &resolvers);
+    drop(resolvers);
     if let Some(error) = violation.into_inner() {
         return Err(error);
     }
