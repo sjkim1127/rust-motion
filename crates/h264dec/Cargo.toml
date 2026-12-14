@@ -1,10 +1,10 @@
 [package]
 name = "rust-motion-h264dec"
-publish = false
 description = "Clean-room pure-Rust H.264/AVC decoder (ITU-T H.264): Baseline/Main/High, 4:2:0 8-bit, progressive"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [features]
 # Test-only: also cross-check against the `ffmpeg`/`ffprobe` command-line tools (must be on PATH).

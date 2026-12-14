@@ -29,6 +29,10 @@ PLAIN_FILES = [
     "crates/ts/package.json",
     "docs/python.md",
     "README.md",
+    "README.ja.md",
+    "README.ko.md",
+    "README.zh-CN.md",
+    ".github/ISSUE_TEMPLATE/bug_report.yml",
 ]
 HOMEBREW = "packaging/homebrew/rust-motion.rb"
 # Skipped when looking for leftovers: history, generated files, and the lockfile (handled by cargo).
