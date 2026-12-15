@@ -36,3 +36,25 @@ macro_rules! ensure {
     };
 }
 pub(crate) use ensure;
+
+/// `value + offset` for a syntax element coded with an offset (`*_minus1`, `*_minus8`,
+/// `log2_diff_*`, ...). A corrupt stream can code values up to `u32::MAX`, so the sum is checked:
+/// overflowing would panic in debug builds and wrap to an in-range value in release builds.
+pub(crate) fn plus(value: u32, offset: u32, name: &str) -> Result<u32> {
+    value
+        .checked_add(offset)
+        .ok_or_else(|| Error::Invalid(format!("{name} out of range")))
+}
+
+/// Signed version of [`plus`], for `se(v)` elements such as `init_qp_minus26`.
+pub(crate) fn plus_i32(value: i32, offset: i32, name: &str) -> Result<i32> {
+    value
+        .checked_add(offset)
+        .ok_or_else(|| Error::Invalid(format!("{name} out of range")))
+}
+
+/// [`plus`] narrowed to `i32`, for picture order count deltas.
+pub(crate) fn plus_as_i32(value: u32, offset: u32, name: &str) -> Result<i32> {
+    i32::try_from(plus(value, offset, name)?)
+        .map_err(|_| Error::Invalid(format!("{name} out of range")))
+}
