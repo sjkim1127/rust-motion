@@ -424,3 +424,25 @@ fn extreme_exp_golomb_values_return_invalid_without_overflow() {
         ),
     }
 }
+
+/// Inputs found by `fuzz/fuzz_targets/annexb.rs` that used to panic:
+/// - `slice-sps-size-change-*`: a later slice of a picture whose PPS points at an SPS with a
+///   different picture size wrote macroblocks past the end of the picture's buffers.
+/// - `frame-num-gap-after-sps-change-*`: a `frame_num` gap after switching to an SPS with a
+///   smaller `MaxFrameNum` underflowed in `fill_frame_num_gap`.
+/// - `poc-overflow-*`: picture order count arithmetic overflowed `i32`.
+#[test]
+fn fuzz_regressions_decode_without_panicking() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fuzz_regressions");
+    let mut paths: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    paths.sort();
+    assert!(!paths.is_empty());
+    for path in paths {
+        let data = std::fs::read(&path).unwrap();
+        let result = std::panic::catch_unwind(|| run(&data));
+        assert!(result.is_ok(), "{} panicked", path.display());
+    }
+}

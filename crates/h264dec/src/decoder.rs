@@ -230,6 +230,13 @@ impl Decoder {
         let Some(cur) = self.cur.as_mut() else {
             return invalid("no current picture");
         };
+        // The picture's buffers are sized from the SPS active when it started. Every slice of a
+        // picture must use that SPS; a slice whose PPS points at an SPS of another size would
+        // write macroblocks past the end of those buffers.
+        ensure!(
+            sps.mb_width == cur.sps.mb_width && sps.mb_height == cur.sps.mb_height,
+            "slice uses a sequence parameter set with a different picture size than its picture"
+        );
         let slice_idx = cur.state.slices.len() as i32;
         cur.state.slices.push(SliceInfo {
             disable_deblocking_filter_idc: hdr.disable_deblocking_filter_idc,
@@ -299,18 +306,26 @@ impl Decoder {
     }
 
     /// Returns (top, bottom, poc_msb, frame_num_offset).
+    ///
+    /// Conforming streams keep every picture order count within `i32`, but a corrupt stream can
+    /// push any of these sums past it (large `delta_poc_*` or `offset_for_*` values, or offsets
+    /// that keep growing across pictures). The arithmetic is done in `i128`, where none of it can
+    /// overflow, and each result is checked.
     fn compute_poc(&self, hdr: &SliceHeader, sps: &Sps) -> Result<(i32, i32, i32, i32)> {
-        let max_fn = 1i32 << sps.log2_max_frame_num;
-        let frame_num = hdr.frame_num as i32;
+        fn narrow(v: i128) -> Result<i32> {
+            i32::try_from(v).map_err(|_| Error::Invalid("picture order count out of range".into()))
+        }
+        let max_fn = 1i128 << sps.log2_max_frame_num;
+        let frame_num = i128::from(hdr.frame_num);
         match sps.poc_type {
             0 => {
                 let (pm, pl) = if hdr.idr {
                     (0, 0)
                 } else {
-                    (self.prev_poc_msb, self.prev_poc_lsb)
+                    (i128::from(self.prev_poc_msb), i128::from(self.prev_poc_lsb))
                 };
-                let max_lsb = 1i32 << sps.log2_max_poc_lsb;
-                let lsb = hdr.poc_lsb as i32;
+                let max_lsb = 1i128 << sps.log2_max_poc_lsb;
+                let lsb = i128::from(hdr.poc_lsb);
                 let msb = if lsb < pl && pl - lsb >= max_lsb / 2 {
                     pm + max_lsb
                 } else if lsb > pl && lsb - pl > max_lsb / 2 {
@@ -319,15 +334,16 @@ impl Decoder {
                     pm
                 };
                 let top = msb + lsb;
-                Ok((top, top + hdr.delta_poc_bottom, msb, 0))
+                let bottom = top + i128::from(hdr.delta_poc_bottom);
+                Ok((narrow(top)?, narrow(bottom)?, narrow(msb)?, 0))
             }
             1 | 2 => {
                 let fno = if hdr.idr {
                     0
-                } else if self.prev_frame_num as i32 > frame_num {
-                    self.prev_frame_num_offset + max_fn
+                } else if i128::from(self.prev_frame_num) > frame_num {
+                    i128::from(self.prev_frame_num_offset) + max_fn
                 } else {
-                    self.prev_frame_num_offset
+                    i128::from(self.prev_frame_num_offset)
                 };
                 if sps.poc_type == 2 {
                     let temp = if hdr.idr {
@@ -337,29 +353,36 @@ impl Decoder {
                     } else {
                         2 * (fno + frame_num)
                     };
-                    return Ok((temp, temp, 0, fno));
+                    let temp = narrow(temp)?;
+                    return Ok((temp, temp, 0, narrow(fno)?));
                 }
-                let n = sps.offset_for_ref_frame.len() as i32;
+                let n = sps.offset_for_ref_frame.len() as i128;
                 let mut abs = if n != 0 { fno + frame_num } else { 0 };
                 if hdr.nal_ref_idc == 0 && abs > 0 {
                     abs -= 1;
                 }
-                let mut expected = 0i32;
+                let mut expected = 0i128;
                 if abs > 0 {
                     let cycle = (abs - 1) / n;
                     let in_cycle = (abs - 1) % n;
-                    let per_cycle: i32 = sps.offset_for_ref_frame.iter().sum();
+                    let per_cycle: i128 = sps
+                        .offset_for_ref_frame
+                        .iter()
+                        .map(|&o| i128::from(o))
+                        .sum();
                     expected = cycle * per_cycle;
-                    for i in 0..=in_cycle {
-                        expected += sps.offset_for_ref_frame[i as usize];
+                    for &offset in &sps.offset_for_ref_frame[..=in_cycle as usize] {
+                        expected += i128::from(offset);
                     }
                 }
                 if hdr.nal_ref_idc == 0 {
-                    expected += sps.offset_for_non_ref_pic;
+                    expected += i128::from(sps.offset_for_non_ref_pic);
                 }
-                let top = expected + hdr.delta_poc[0];
-                let bottom = top + sps.offset_for_top_to_bottom_field + hdr.delta_poc[1];
-                Ok((top, bottom, 0, fno))
+                let top = expected + i128::from(hdr.delta_poc[0]);
+                let bottom = top
+                    + i128::from(sps.offset_for_top_to_bottom_field)
+                    + i128::from(hdr.delta_poc[1]);
+                Ok((narrow(top)?, narrow(bottom)?, 0, narrow(fno)?))
             }
             _ => invalid("pic_order_cnt_type"),
         }
@@ -367,10 +390,13 @@ impl Decoder {
 
     fn fill_frame_num_gap(&mut self, hdr: &SliceHeader, sps: &Arc<Sps>) -> Result<()> {
         let max = 1u32 << sps.log2_max_frame_num;
-        let mut missing = (hdr.frame_num + max - self.prev_ref_frame_num - 1) % max;
+        // `prev_ref_frame_num` can come from an earlier SPS with a larger `MaxFrameNum`, so it is
+        // reduced first; otherwise the subtraction below underflows.
+        let prev = self.prev_ref_frame_num % max;
+        let mut missing = (hdr.frame_num + max - prev - 1) % max;
         // Only the most recent frames can still matter for reference.
         let keep = sps.max_num_ref_frames.max(1);
-        let mut fnum = (self.prev_ref_frame_num + 1) % max;
+        let mut fnum = (prev + 1) % max;
         if missing > keep {
             fnum = (fnum + (missing - keep)) % max;
             missing = keep;
