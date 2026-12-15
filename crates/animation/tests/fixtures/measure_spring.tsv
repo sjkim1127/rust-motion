@@ -1,5 +1,5 @@
-# Generated from vendor/remotion-4.0.495 spring/measure-spring.ts
-# fps damping mass stiffness clamp threshold expected
+# Frozen output of rust_motion_animation; see tests/spring_fixtures.rs to regenerate.
+# fps damping mass stiffness clamp threshold frames
 15	10	1	100	false	0.001	20
 15	10	1	100	false	0.005	15
 15	10	1	100	false	0.05	9

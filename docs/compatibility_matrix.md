@@ -12,7 +12,7 @@ This document records the source-backed compatibility and capability inventory o
 | Remotion Package / Feature | Status | Native Rust Motion Path | Verification / Evidence |
 | :--- | :---: | :--- | :--- |
 | `remotion` (`Composition`, `Sequence`, `Series`, `Loop`, `Freeze`) | **Supported** | `crates/composition`, `crates/core` | `crates/core/tests/remotion_parity_tests.rs` |
-| `spring()`, `measureSpring()`, `interpolate()`, `interpolateColors()` | **Supported** | `crates/animation` | `crates/animation/tests/spring_parity.rs` |
+| `spring()`, `measureSpring()`, `interpolate()`, `interpolateColors()` | **Supported** | `crates/animation` | `crates/animation/tests/spring_fixtures.rs` |
 | `@remotion/shapes` (`Rect`, `Circle`, `Triangle`, `Star`, `Polygon`, `Pie`) | **Supported** | `crates/shapes` | `crates/shapes/tests/e2e_shapes_tier1_tier2.rs` |
 | `@remotion/paths` (`parsePath`, `interpolatePath`, `evolvePath`, `getPointAtLength`) | **Supported** | `crates/paths` | `crates/paths/src/lib.rs` unit & parity tests |
 | `@remotion/transitions` (`fade`, `slide`, `wipe`, `flip`, `clockWipe`, `iris`) | **Supported** | `crates/transitions` | `crates/transitions/tests/e2e_transitions_tier1_tier2.rs` |
