@@ -1,19 +1,32 @@
 name: Benchmark
 
-# Remotion vs Rust Motion on a GitHub-hosted runner, with the commit and runner recorded in the
-# result. Hosted VMs are shared, so trust the ratio of the two engines (they alternate within one
-# job) rather than the absolute times, and never compare those against another machine.
+# A/B benchmark of this branch against a base commit with the `gpu_profile` example: the CPU
+# reference renderer (`TinySkiaBackend`, the project's oracle) and the GPU path on the same
+# scenes, both commits built and run on one runner, alternating, for several rounds. Hosted VMs
+# are shared, so read each change next to its round-to-round spread, and never compare absolute
+# numbers with another machine. The Linux runner has only a software Vulkan driver (lavapipe):
+# its GPU column measures CPU time. Real GPU numbers come from a hardware adapter (see
+# docs/backends.md, "Measuring").
 #
 # Run it from the Actions tab (workflow_dispatch), or push a branch named bench/<anything>.
-# The result is uploaded as an artifact; commit it with `git add -f` to back a documented number.
 
 on:
   workflow_dispatch:
     inputs:
-      repeats:
-        description: Measured renders per engine
+      base:
+        description: Base commit, branch or tag to compare against
         required: false
-        default: "5"
+        default: origin/main
+        type: string
+      resolutions:
+        description: Resolutions (gpu_profile --resolutions)
+        required: false
+        default: 720p,1080p
+        type: string
+      rounds:
+        description: Alternating base/head rounds
+        required: false
+        default: "2"
         type: string
   push:
     branches: ["bench/**"]
@@ -29,58 +42,69 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  render-png:
-    name: Remotion vs Rust Motion (PNG path)
+  gpu-profile:
+    name: gpu_profile A/B (CPU reference and GPU path)
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
+    env:
+      BASE: ${{ inputs.base || 'origin/main' }}
+      RESOLUTIONS: ${{ inputs.resolutions || '720p,1080p' }}
+      ROUNDS: ${{ inputs.rounds || '2' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: ./.github/actions/setup-rust
 
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-
-      # The benchmark encodes both engines through the same system FFmpeg, so it needs `ffmpeg-cli`.
-      - name: Install FFmpeg and system dependencies
+      - name: Install software Vulkan driver
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg libssl-dev
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
+          vulkaninfo --summary
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 24
+      - name: Build head and base
+        run: |
+          set -euo pipefail
+          base_sha=$(git rev-parse --verify "${BASE}^{commit}")
+          echo "BASE_SHA=$base_sha" >> "$GITHUB_ENV"
+          mkdir -p bench
+          cargo build --locked --release -p rust-motion-rasterizer --features gpu --example gpu_profile
+          cp target/release/examples/gpu_profile bench/gpu_profile-head
+          git worktree add --detach ../base "$base_sha"
+          (cd ../base && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" \
+            cargo build --locked --release -p rust-motion-rasterizer --features gpu --example gpu_profile)
+          cp target/release/examples/gpu_profile bench/gpu_profile-base
 
-      - name: Build the native renderer
-        run: cargo build --release --locked -p rust-motion-composition --example render_bench --features ffmpeg-cli
-
-      # `npm ci` rejects this lockfile on Linux: Remotion's optional @rspack/binding-wasm32-wasi
-      # needs @emnapi/*, which npm does not record when the lockfile is generated on macOS.
-      # `npm install` follows the same lockfile and fills in only what is missing.
-      - name: Install Remotion
-        working-directory: benchmarks/remotion
-        run: npm install --no-audit --no-fund
-
+      # Alternate which commit goes first, so drift during the job does not favour one side.
+      # Each binary runs its own scene list; scenes only one side has are reported, not compared.
       - name: Run the benchmark
-        env:
-          CHROME_PATH: /usr/bin/google-chrome
-          REPEATS: ${{ inputs.repeats || '5' }}
-        run: node benchmarks/remotion/render-bench.mjs
+        run: |
+          set -euo pipefail
+          for round in $(seq 1 "$ROUNDS"); do
+            order="base head"
+            if (( round % 2 == 0 )); then order="head base"; fi
+            for side in $order; do
+              (cd "$([[ $side == base ]] && echo ../base || echo .)" && \
+                "$GITHUB_WORKSPACE/bench/gpu_profile-$side" --resolutions "$RESOLUTIONS" \
+                  --frames 20 --runs 3 --out "$GITHUB_WORKSPACE/bench/$side-$round.json")
+            done
+          done
 
       - name: Summarize
         if: always()
         run: |
-          if [[ -f benchmarks/render-png.json ]]; then
-            jq -r '"| | |\n|---|---|\n| commit | \(.commit) |\n| runner | \(.runner) |\n| cpu | \(.cpu) x\(.logical_cpus), \(.memory_gb) GB |\n| Rust Motion median | \(.median_ms["rust-motion"] | . / 1000 | tostring) s |\n| Remotion median | \(.median_ms.remotion | . / 1000 | tostring) s |\n| speedup | \(.speedup) |"' benchmarks/render-png.json >> "$GITHUB_STEP_SUMMARY"
+          if compgen -G "bench/base-*.json" >/dev/null && compgen -G "bench/head-*.json" >/dev/null; then
+            python3 scripts/ci/bench_compare.py --base bench/base-*.json --head bench/head-*.json \
+              | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Upload the raw result
+      - name: Upload the raw artifacts
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: render-png-${{ github.sha }}
-          path: benchmarks/render-png.json
+          name: gpu-profile-${{ github.sha }}
+          path: bench/*.json
           if-no-files-found: warn

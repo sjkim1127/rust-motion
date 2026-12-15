@@ -60,9 +60,14 @@ clippy. To upgrade: fix the new lints, then bump `channel` in `rust-toolchain.to
 ## Required checks and secrets
 
 - Branch protection on `main` requires: `Code Quality (Fmt & Clippy)`, `Test (ubuntu-latest)`,
-  `Test (macos-latest)`, `Test (windows-latest)`, `TypeScript SDK & Remotion Bridge`, and
+  `Test (macos-latest)`, `Test (windows-latest)`, `TypeScript SDK`, and
   `WebAssembly (WASM Engine & Browser Canvas)`. The test job names come from the matrix `label`
   in `ci.yml`; renaming a check there means updating both the rule and the `require-ci` action.
+- Releases additionally require the checks against the CPU reference renderer, the project's
+  test oracle (see [CI](ci.md)): `GPU backend (linux-lavapipe)`, `GPU backend (windows-warp)`,
+  `GPU backend (macos-metal)`, `Render Visual Snapshots (HelloWorld)` and
+  `E2E CLI Subprocess Tests`. The GitHub Release attaches their conformance reports as
+  `conformance-reports.zip`.
 - `CRATES_IO_TOKEN`: crates.io publishing. crates.io trusted publishing issues tokens that expire
   after about 30 minutes, which is shorter than publishing every crate takes, so a token stays.
 - PyPI: the publish step uses OIDC when `PYPI_API_TOKEN` is empty. To switch, register a trusted
