@@ -3,13 +3,9 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// The `rust-motion` binary Cargo built for this test run (see `e2e_cli_subprocess.rs`).
 fn cli_bin() -> PathBuf {
-    std::env::var("CARGO_BIN_EXE_rust_motion")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            manifest.join("../../target/debug/rust-motion")
-        })
+    PathBuf::from(env!("CARGO_BIN_EXE_rust-motion"))
 }
 
 fn tmp_dir(label: &str) -> PathBuf {
