@@ -1,5 +1,11 @@
 name: CI
 
+# Test oracle: the CPU reference renderer (`TinySkiaBackend`). It is pinned by committed golden
+# frames and hand-computed pixels (the conformance golden cases and visual.yml), and every other
+# backend is checked against it: WGPU and Metal in the conformance suite, CPU/GPU parity and the
+# differential tests (the `gpu` job). Codecs and file formats are checked against their own
+# reference implementations in their crates' tests. Remotion is not an oracle.
+
 on:
   push:
     branches: [ main ]
@@ -218,9 +224,9 @@ jobs:
       - name: Report the adapter
         run: cargo run --locked -p rust-motion-cli --features gpu -- doctor
 
-  # ── 3. TypeScript SDK and Remotion Bridge tests ───────────────────────────
+  # ── 3. TypeScript SDK and render bridge tests ─────────────────────────────
   typescript_sdk:
-    name: TypeScript SDK & Remotion Bridge
+    name: TypeScript SDK
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

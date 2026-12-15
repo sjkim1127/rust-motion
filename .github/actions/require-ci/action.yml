@@ -13,13 +13,20 @@ inputs:
     required: true
   checks:
     description: Newline-separated names of the check runs that must succeed.
+    # The merge requirements, plus the checks against the CPU reference renderer (the test
+    # oracle): backend conformance and parity, golden frames, and the CLI end to end.
     default: |
       Code Quality (Fmt & Clippy)
       Test (ubuntu-latest)
       Test (macos-latest)
       Test (windows-latest)
-      TypeScript SDK & Remotion Bridge
+      TypeScript SDK
       WebAssembly (WASM Engine & Browser Canvas)
+      GPU backend (linux-lavapipe)
+      GPU backend (windows-warp)
+      GPU backend (macos-metal)
+      Render Visual Snapshots (HelloWorld)
+      E2E CLI Subprocess Tests
   timeout-minutes:
     description: How long to wait for unfinished checks before failing.
     default: "90"

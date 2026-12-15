@@ -34,6 +34,8 @@ jobs:
     permissions:
       contents: read
       checks: read
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -260,12 +262,14 @@ jobs:
   github_release:
     name: Create GitHub Release
     needs:
+      - validate
       - publish_crates
       - build_release
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
     steps:
       - name: Download release assets
         uses: actions/download-artifact@v8
@@ -273,6 +277,24 @@ jobs:
           pattern: release-*
           path: dist
           merge-multiple: true
+
+      # The release gate already required these checks; attach what they measured. Each report
+      # compares a backend (WGPU on lavapipe and WARP, Metal) with the CPU reference renderer,
+      # and includes the benchmark smoke run (software adapters: not speed figures).
+      - name: Attach the conformance reports of the tagged commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ needs.validate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          run_id=$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$SHA" \
+            --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+          if [[ -z "$run_id" || "$run_id" == "null" ]]; then
+            echo "::error::No successful CI run for $SHA"
+            exit 1
+          fi
+          gh run download "$run_id" -R "$GITHUB_REPOSITORY" -p 'conformance-*' -D conformance
+          (cd conformance && zip -qr "$GITHUB_WORKSPACE/dist/conformance-reports.zip" .)
 
       - name: Generate SHA-256 checksums
         working-directory: dist
