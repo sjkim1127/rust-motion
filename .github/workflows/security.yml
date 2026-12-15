@@ -6,6 +6,7 @@ on:
       - "Cargo.lock"
       - "**/Cargo.toml"
       - ".cargo/audit.toml"
+      - "deny.toml"
       - ".github/workflows/security.yml"
   push:
     branches: [main]
@@ -13,6 +14,7 @@ on:
       - "Cargo.lock"
       - "**/Cargo.toml"
       - ".cargo/audit.toml"
+      - "deny.toml"
       - ".github/workflows/security.yml"
   schedule:
     # New advisories land independently of our commits, so audit on a schedule too.
@@ -40,3 +42,21 @@ jobs:
       # accepted exceptions live in .cargo/audit.toml with their justification.
       - name: Audit Cargo.lock
         run: cargo audit
+
+  deny:
+    name: cargo deny
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
+      # Licences, banned crates and allowed sources, per deny.toml. Advisories stay with
+      # cargo audit above.
+      - name: Check licences, bans and sources
+        run: cargo deny --locked check licenses bans sources

@@ -5,6 +5,13 @@
 ### Added
 
 - **Micro-benchmarks for every crate**: each crate except `rust-motion-python` has a criterion suite in `benches/micro.rs`, run with `cargo bench -p <crate> --bench micro`. The suites cover 43 crates and time codecs, file formats, image and colour processing, vector and paint operations, animation, composition, captions and the front ends. Their inputs are fixed and built in memory. CI runs each benchmark once as a smoke test; see [docs/ci.md](docs/ci.md#micro-benchmarks).
+- **Contributor and security docs**: `AGENTS.md` (layout, verification levels and project rules for contributors and coding agents), `CONTRIBUTING.md` and a root `SECURITY.md`.
+- **Licence and source checks**: `deny.toml` lists the allowed licences and package sources, and `security.yml` runs `cargo deny check licenses bans sources` next to `cargo audit`.
+
+### Changed
+
+- Removed dependencies that no crate used: `anyhow`, `serde`, `serde_json`, `thiserror`, `tokio`, `tracing`, `taffy` and `num-traits` from 12 crates, plus five unused internal crate dependencies (`rust-motion-ts` on composition, paths and shapes, `rust-motion-mcp` on color, `rust-motion-shapes` on animation). `num-traits` is no longer a workspace dependency. `rust-motion-bitstream` now inherits its version, edition and licence from the workspace like every other crate.
+- Removed the stale planning files `PROJECT.md`, `TEST_INFRA.md` and `TEST_READY.md`, and the unused root `data.json`.
 
 ### Fixed
 

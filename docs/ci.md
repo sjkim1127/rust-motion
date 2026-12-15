@@ -28,7 +28,7 @@ behaviour, and the Remotion comparison scripts under `benchmarks/` are not run i
 | `e2e.yml` | PRs, `main`, tags | the CLI as a subprocess, including a rendered MP4 |
 | `benchmark.yml` | manual, `bench/**` branches | `gpu_profile` A/B of the branch against a base commit; see below |
 | `release.yml`, `pypi.yml` | `v*` tags, manual dry runs | gated on the CI checks of the tagged commit; see [Releasing](RELEASING.md) |
-| `security.yml` | dependency changes, daily | `cargo audit` |
+| `security.yml` | dependency changes, daily | `cargo audit` for advisories, and `cargo deny` for licences, banned crates and sources (`deny.toml`) |
 | `toolchain-canary.yml` | weekly | clippy on the newest stable Rust |
 
 ## Benchmarks
