@@ -67,13 +67,17 @@ metal = ["dep:metal"]
 ffmpeg-cli = []
 
 [dev-dependencies]
-criterion = { version = "0.8", features = ["html_reports"] }
+criterion = { workspace = true, features = ["html_reports"] }
 rust-motion-lensdb = { workspace = true }
 
 [[bench]]
 name = "render_bench"
 harness = false
 required-features = []
+
+[[bench]]
+name = "micro"
+harness = false
 
 [lints]
 workspace = true

@@ -22,6 +22,11 @@ rayon = { workspace = true }
 
 [dev-dependencies]
 wat = "1.228"
+criterion = { workspace = true }
+
+[[bench]]
+name = "micro"
+harness = false
 
 [lints]
 workspace = true

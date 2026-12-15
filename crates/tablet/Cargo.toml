@@ -28,5 +28,12 @@ objc2-core-graphics = { version = "=0.3.2", default-features = false, features =
 name = "monitor_macos"
 harness = false
 
+[dev-dependencies]
+criterion = { workspace = true }
+
+[[bench]]
+name = "micro"
+harness = false
+
 [lints]
 workspace = true

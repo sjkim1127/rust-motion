@@ -217,7 +217,7 @@ pub fn synthesize_speech(
         let phase_inc = pitch / sr;
 
         // Simple PRNG for fricatives/plosives
-        let mut prng_state: u32 = (w_idx as u32 * 1103515245) ^ 12345;
+        let mut prng_state: u32 = (w_idx as u32).wrapping_mul(1103515245) ^ 12345;
 
         for i in 0..word_samples_count {
             let t_frac = i as f32 / word_samples_count as f32;
@@ -292,6 +292,18 @@ mod tests {
 
         assert!(speech.word_tokens[0].end_ms > speech.word_tokens[0].start_ms);
         assert!(speech.word_tokens[1].start_ms >= speech.word_tokens[0].end_ms);
+    }
+
+    #[test]
+    fn test_speech_synthesis_handles_five_or_more_words() {
+        // The noise seed for word 5 onwards overflowed `u32` and panicked in debug builds.
+        let speech = synthesize_speech(
+            "one two three four five six seven",
+            &VoiceOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(speech.word_tokens.len(), 7);
+        assert!(speech.audio_samples.iter().all(|s| s.is_finite()));
     }
 
     #[test]

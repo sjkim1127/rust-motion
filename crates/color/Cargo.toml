@@ -10,5 +10,12 @@ repository.workspace = true
 rust-motion-cms = { workspace = true }
 serde = { workspace = true }
 
+[dev-dependencies]
+criterion = { workspace = true }
+
+[[bench]]
+name = "micro"
+harness = false
+
 [lints]
 workspace = true

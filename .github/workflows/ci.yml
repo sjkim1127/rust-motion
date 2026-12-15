@@ -115,6 +115,14 @@ jobs:
         if: runner.os != 'Windows'
         run: cargo test --locked --workspace --exclude rust-motion-python --doc
 
+      # Every crate's `benches/micro.rs` runs once per benchmark in test mode (debug build, no
+      # timing), so a benchmark that no longer builds or panics fails CI. `--bench micro` keeps
+      # cargo from running the lib unit tests a second time. affinity's benchmarks build their
+      # inputs with its `synth` feature.
+      - name: Micro-benchmark smoke
+        if: runner.os == 'Linux'
+        run: cargo test --locked --workspace --exclude rust-motion-python --features rust-motion-affinity/synth --bench micro
+
       - name: Run All Workspace Tests (Windows)
         if: runner.os == 'Windows'
         run: cargo test --locked --workspace --exclude rust-motion-python

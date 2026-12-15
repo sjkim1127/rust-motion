@@ -17,5 +17,12 @@ threads = ["dep:rayon"]
 rayon = { workspace = true, optional = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+criterion = { workspace = true }
+
+[[bench]]
+name = "micro"
+harness = false
+
 [lints]
 workspace = true

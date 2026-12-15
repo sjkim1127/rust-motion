@@ -14,5 +14,12 @@ rust-motion-raster = { workspace = true }
 rust-motion-doc = { workspace = true }
 rayon = { workspace = true }
 
+[dev-dependencies]
+criterion = { workspace = true }
+
+[[bench]]
+name = "micro"
+harness = false
+
 [lints]
 workspace = true

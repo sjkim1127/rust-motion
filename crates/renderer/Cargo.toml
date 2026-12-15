@@ -27,6 +27,11 @@ image              = { workspace = true }
 
 [dev-dependencies]
 image              = "0.25"
+criterion          = { workspace = true }
+
+[[bench]]
+name    = "micro"
+harness = false
 
 
 [features]

@@ -75,6 +75,9 @@ rhai              = { version = "1.25", features = ["serde", "sync"] }
 tracing           = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+# Benchmarks (dev-dependency of every crate's `benches/micro.rs`)
+criterion         = "0.8"
+
 # Math / utilities
 num-traits        = "0.2"
 base64            = "0.23"

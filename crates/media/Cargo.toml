@@ -27,5 +27,12 @@ default = []
 # Fall back to the `ffprobe` command-line tool for containers and codecs the built-in probes do not read.
 ffmpeg-cli = []
 
+[dev-dependencies]
+criterion = { workspace = true }
+
+[[bench]]
+name = "micro"
+harness = false
+
 [lints]
 workspace = true

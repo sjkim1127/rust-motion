@@ -16,8 +16,13 @@ rust-motion-bitstream = { workspace = true }
 rust-motion-h264enc = { workspace = true }
 thiserror = { workspace = true }
 
+[[bench]]
+name = "micro"
+harness = false
+
 [lints]
 workspace = true
 
 [dev-dependencies]
 rust-motion-bitstream = { workspace = true }
+criterion = { workspace = true }
