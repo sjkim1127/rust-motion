@@ -201,7 +201,7 @@ impl WgpuBackend {
         let upload_start = Instant::now();
         queue.write_texture(
             texture.as_image_copy(),
-            &snapshot.pixels,
+            &snapshot.pixels[..],
             wgpu::ImageDataLayout {
                 offset: 0,
                 bytes_per_row: Some(snapshot.width),

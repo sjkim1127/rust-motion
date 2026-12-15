@@ -9,7 +9,8 @@
 //!
 //! * `--frames N`: frames per run (default 30).
 //! * `--runs N`: warm paired runs per scene and resolution (default 3).
-//! * `--resolutions LIST`: comma-separated `720p`, `1080p`, `4k` or `WxH` (default all three presets).
+//! * `--resolutions LIST`: comma-separated `720p`, `1080p`, `4k`, `8k` or `WxH`
+//!   (default 720p, 1080p and 4k; 8k is opt-in because its CPU reference is slow).
 //! * `--scenes LIST`: comma-separated scene names (default all; see `SCENES`).
 //! * `--out PATH`: write the JSON artifact to `PATH` instead of stdout.
 //!
@@ -270,6 +271,7 @@ mod bench {
             "720p" => Some((1280, 720)),
             "1080p" => Some((1920, 1080)),
             "4k" | "2160p" => Some((3840, 2160)),
+            "8k" | "4320p" => Some((7680, 4320)),
             _ => None,
         };
         if let Some((w, h)) = preset {
@@ -279,7 +281,9 @@ mod bench {
             .split_once('x')
             .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
             .filter(|&(w, h): &(u32, u32)| w > 0 && h > 0)
-            .ok_or_else(|| format!("invalid resolution '{value}' (use 720p, 1080p, 4k or WxH)"))?;
+            .ok_or_else(|| {
+                format!("invalid resolution '{value}' (use 720p, 1080p, 4k, 8k or WxH)")
+            })?;
         Ok((format!("{w}x{h}"), w, h))
     }
 
@@ -442,7 +446,37 @@ mod bench {
         readback_bytes: u64,
         /// GPU execution time from timestamp queries, when the adapter supports them.
         gpu_exec_p50_ms: Option<f64>,
+        /// Per-frame p50 of each host-side stage, to show where frame time goes.
+        stages_p50_ms: StageP50s,
         profile: ProfilingSummary,
+    }
+
+    /// Per-frame p50 of the host-side stages of the GPU path, in milliseconds.
+    /// Stages overlap across frames in flight, so they need not sum to the
+    /// frame interval.
+    #[derive(Serialize)]
+    struct StageP50s {
+        scene_eval: f64,
+        scene_compile: f64,
+        upload: f64,
+        encode_submit: f64,
+        cpu_render: f64,
+        submission_wait: f64,
+        readback: f64,
+    }
+
+    impl StageP50s {
+        fn from_profile(profile: &ProfilingSummary) -> Self {
+            Self {
+                scene_eval: profile.scene_eval.p50_ms,
+                scene_compile: profile.scene_compile.p50_ms,
+                upload: profile.upload.p50_ms,
+                encode_submit: profile.encode_submit.p50_ms,
+                cpu_render: profile.cpu_render.p50_ms,
+                submission_wait: profile.submission_wait.p50_ms,
+                readback: profile.readback.p50_ms,
+            }
+        }
     }
 
     #[derive(Serialize)]
@@ -641,6 +675,7 @@ mod bench {
                 upload_bytes: profile.upload.total_bytes,
                 readback_bytes: profile.readback.total_bytes,
                 gpu_exec_p50_ms: profile.gpu_exec.as_ref().map(|stage| stage.p50_ms),
+                stages_p50_ms: StageP50s::from_profile(&profile),
                 profile,
             }),
         })

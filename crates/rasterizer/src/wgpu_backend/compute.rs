@@ -4,6 +4,10 @@ use super::*;
 use crate::backend::RasterError;
 use wgpu::util::DeviceExt;
 
+/// Pixels one box blur invocation covers along the blur axis; matches
+/// `BLUR_SEGMENT` in the WGSL below.
+const BLUR_SEGMENT: u32 = 64;
+
 const COMPUTE_WGSL: &str = r#"
 struct BlurParams {
     width: u32,
@@ -26,40 +30,64 @@ struct ColorMatrixParams {
 @group(0) @binding(1) var dst_tex: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(2) var<uniform> blur_params: BlurParams;
 
+// Pixels one invocation blurs along the blur axis. Each invocation sums the
+// full window once, then slides it: one add and one subtract per pixel, so the
+// cost per pixel barely depends on the radius. The radius grows with the
+// frame size (sigma scales with it), which made the direct (2r + 1)-tap loop
+// cost pixels x radius.
+const BLUR_SEGMENT: i32 = 64;
+
+// Byte value of the pixel `index` along the blur axis of `line`, or zero
+// outside the image (edge taps count as transparent, as the CPU reference does).
+fn blur_tap(index: i32, line: i32, axis_len: i32, horizontal: bool) -> vec4<u32> {
+    if index < 0 || index >= axis_len {
+        return vec4<u32>(0u);
+    }
+    var coord = vec2<i32>(index, line);
+    if !horizontal {
+        coord = vec2<i32>(line, index);
+    }
+    let px = textureLoad(src_tex, coord, 0);
+    return vec4<u32>(round(clamp(px, vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0));
+}
+
+// Horizontal: gid.x is the segment and gid.y the row. Vertical: gid.x is the
+// column and gid.y the segment, so neighbouring invocations read neighbouring
+// pixels in both passes.
 @compute @workgroup_size(8, 8, 1)
 fn cs_box_blur(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if gid.x >= blur_params.width || gid.y >= blur_params.height {
+    let horizontal = blur_params.axis == 0u;
+    var axis_len = i32(blur_params.width);
+    var lines = blur_params.height;
+    var segment = gid.x;
+    var line = gid.y;
+    if !horizontal {
+        axis_len = i32(blur_params.height);
+        lines = blur_params.width;
+        segment = gid.y;
+        line = gid.x;
+    }
+    let start = i32(segment) * BLUR_SEGMENT;
+    if line >= lines || start >= axis_len {
         return;
     }
+    let row = i32(line);
+    let end = min(start + BLUR_SEGMENT, axis_len);
     let r = i32(blur_params.radius);
-    let kernel = 2u * blur_params.radius + 1u;
+    let kernel = vec4<u32>(2u * blur_params.radius + 1u);
     var acc = vec4<u32>(0u);
-    if blur_params.axis == 0u {
-        let w = i32(blur_params.width);
-        let y = i32(gid.y);
-        let cx = i32(gid.x);
-        for (var dx = -r; dx <= r; dx = dx + 1) {
-            let sx = cx + dx;
-            if sx >= 0 && sx < w {
-                let px = textureLoad(src_tex, vec2<i32>(sx, y), 0);
-                acc = acc + vec4<u32>(round(clamp(px, vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0));
-            }
-        }
-    } else {
-        let h = i32(blur_params.height);
-        let x = i32(gid.x);
-        let cy = i32(gid.y);
-        for (var dy = -r; dy <= r; dy = dy + 1) {
-            let sy = cy + dy;
-            if sy >= 0 && sy < h {
-                let px = textureLoad(src_tex, vec2<i32>(x, sy), 0);
-                acc = acc + vec4<u32>(round(clamp(px, vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0));
-            }
-        }
+    for (var i = start - r; i <= start + r; i = i + 1) {
+        acc = acc + blur_tap(i, row, axis_len, horizontal);
     }
-    let avg = acc / vec4<u32>(kernel);
-    let out_f = vec4<f32>(avg) / 255.0;
-    textureStore(dst_tex, vec2<i32>(gid.xy), out_f);
+    for (var i = start; i < end; i = i + 1) {
+        let out_f = vec4<f32>(acc / kernel) / 255.0;
+        var coord = vec2<i32>(i, row);
+        if !horizontal {
+            coord = vec2<i32>(row, i);
+        }
+        textureStore(dst_tex, coord, out_f);
+        acc = acc + blur_tap(i + r + 1, row, axis_len, horizontal) - blur_tap(i - r, row, axis_len, horizontal);
+    }
 }
 
 @group(0) @binding(0) var cm_src_tex: texture_2d<f32>;
@@ -293,7 +321,13 @@ impl WgpuBackend {
         });
         pass.set_pipeline(&self.ctx.compute.box_blur_pipeline);
         pass.set_bind_group(0, &bg, &[]);
-        pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        // One invocation per BLUR_SEGMENT pixels along the axis, per line.
+        let (x_invocations, y_invocations) = if vertical {
+            (width, height.div_ceil(BLUR_SEGMENT))
+        } else {
+            (width.div_ceil(BLUR_SEGMENT), height)
+        };
+        pass.dispatch_workgroups(x_invocations.div_ceil(8), y_invocations.div_ceil(8), 1);
     }
 
     pub(crate) fn encode_color_matrix_compute(
@@ -352,19 +386,29 @@ impl WgpuBackend {
         pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
     }
 
+    /// Copy `texture` to host memory, waiting for the queue to finish. Returns
+    /// the image with the time spent waiting for the GPU and the time spent
+    /// copying the mapped rows out.
     pub(crate) fn readback_texture(
         &self,
         texture: &wgpu::Texture,
         width: u32,
         height: u32,
-    ) -> Result<image::RgbaImage, RasterError> {
+    ) -> Result<(image::RgbaImage, ReadbackTiming), RasterError> {
         let bytes_per_row = align_to_256(width * 4);
-        let staging = self.ctx.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("compute_readback_buffer"),
-            size: u64::from(bytes_per_row) * u64::from(height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+        let size = u64::from(bytes_per_row) * u64::from(height);
+        // Readbacks block until mapped and unmap before returning, so one
+        // buffer of the right size can serve every call. Take it out of the
+        // cache while in use so a concurrent caller allocates its own.
+        let staging = match self.readback_staging.lock().ok().and_then(|mut c| c.take()) {
+            Some((cached_size, buffer)) if cached_size == size => buffer,
+            _ => self.ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("compute_readback_buffer"),
+                size,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }),
+        };
         let mut encoder = self
             .ctx
             .device
@@ -392,20 +436,46 @@ impl WgpuBackend {
         staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
+        let wait_start = std::time::Instant::now();
         self.ctx.device.poll(wgpu::Maintain::Wait);
         rx.recv()
             .map_err(|e| RasterError::Scene(format!("readback channel failed: {e}")))?
             .map_err(|e| RasterError::Scene(format!("readback map failed: {e}")))?;
+        let wait_ns = wait_start.elapsed().as_nanos() as u64;
+        let copy_start = std::time::Instant::now();
         let mapped = staging.slice(..).get_mapped_range();
-        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
         let row_bytes = (width * 4) as usize;
-        for row in 0..height {
-            let start = (row * bytes_per_row) as usize;
-            pixels.extend_from_slice(&mapped[start..start + row_bytes]);
-        }
+        let total_bytes = row_bytes * height as usize;
+        let pixels = if bytes_per_row as usize == row_bytes {
+            mapped[..total_bytes].to_vec()
+        } else {
+            let mut pixels = Vec::with_capacity(total_bytes);
+            for row in 0..height {
+                let start = (row * bytes_per_row) as usize;
+                pixels.extend_from_slice(&mapped[start..start + row_bytes]);
+            }
+            pixels
+        };
         drop(mapped);
         staging.unmap();
+        if let Ok(mut cache) = self.readback_staging.lock() {
+            *cache = Some((size, staging));
+        }
+        let timing = ReadbackTiming {
+            wait_ns,
+            copy_ns: copy_start.elapsed().as_nanos() as u64,
+        };
         image::RgbaImage::from_raw(width, height, pixels)
+            .map(|image| (image, timing))
             .ok_or_else(|| RasterError::ImageEncode("invalid texture readback".into()))
     }
+}
+
+/// Host-side timing of one blocking texture readback.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ReadbackTiming {
+    /// Waiting for the queue to finish all work submitted before the copy.
+    pub(crate) wait_ns: u64,
+    /// Copying the mapped rows into the output image.
+    pub(crate) copy_ns: u64,
 }

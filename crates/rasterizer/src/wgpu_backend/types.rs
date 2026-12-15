@@ -6,6 +6,9 @@ use tiny_skia::Transform;
 
 pub(crate) const MAX_GRADIENT_STOPS: usize = 16;
 pub(crate) const SAMPLE_COUNT: u32 = 4;
+/// Largest side the shared text atlas may grow to (an 8192² R8 atlas is
+/// 64 MiB). It starts at 2048² and grows only when one frame needs more room.
+pub(crate) const TEXT_ATLAS_MAX_DIMENSION: u32 = 8192;
 pub(crate) const RENDER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub(crate) const MESH_ATTRIBUTES: [wgpu::VertexAttribute; 1] =
     wgpu::vertex_attr_array![0 => Float32x2];

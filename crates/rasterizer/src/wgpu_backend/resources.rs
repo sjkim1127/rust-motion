@@ -143,6 +143,8 @@ pub(crate) struct InFlight {
     pub(crate) upload_ns: u64,
     pub(crate) upload_bytes: u64,
     pub(crate) compile_encode_ns: u64,
+    pub(crate) scene_compile_ns: u64,
+    pub(crate) encode_submit_ns: u64,
 }
 
 /// A frame rendered by the CPU fallback on a worker thread. The stream keeps

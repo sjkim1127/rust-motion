@@ -1,6 +1,7 @@
 //! CPU-side packed text coverage atlas shared by native and future GPU paths.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AtlasEntry {
@@ -18,7 +19,9 @@ pub(crate) struct TextAtlasSnapshot {
     pub height: u32,
     pub generation: u64,
     pub dirty: Option<AtlasRect>,
-    pub pixels: Vec<u8>,
+    /// Shared with the atlas until its next insert, so taking a snapshot every
+    /// frame does not copy the whole atlas.
+    pub pixels: Arc<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +36,7 @@ pub(crate) struct AtlasRect {
 pub(crate) struct TextAtlas {
     width: u32,
     height: u32,
-    pixels: Vec<u8>,
+    pixels: Arc<Vec<u8>>,
     cursor_x: u32,
     cursor_y: u32,
     row_height: u32,
@@ -45,6 +48,10 @@ pub(crate) struct TextAtlas {
     /// atlas never frees space on its own, so consumers use this to decide
     /// when to reset it between frames.
     exhausted: bool,
+    /// Largest width and height [`TextAtlas::grow_if_exhausted`] may reach.
+    /// Only the GPU path grows the atlas.
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    max_dimension: u32,
 }
 
 impl TextAtlas {
@@ -58,7 +65,7 @@ impl TextAtlas {
         Self {
             width,
             height,
-            pixels: vec![0; (width * height) as usize],
+            pixels: Arc::new(vec![0; (width * height) as usize]),
             cursor_x: 0,
             cursor_y: 0,
             row_height: 0,
@@ -67,7 +74,34 @@ impl TextAtlas {
             dirty: None,
             max_entries,
             exhausted: false,
+            max_dimension: width.max(height),
         }
+    }
+
+    /// Allow [`TextAtlas::grow_if_exhausted`] to enlarge the atlas up to
+    /// `max_dimension` pixels on a side.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn set_max_dimension(&mut self, max_dimension: u32) {
+        self.max_dimension = max_dimension.max(self.width).max(self.height);
+    }
+
+    /// Double the atlas, up to the maximum dimension, if an insert ran out of
+    /// space. Use it when a single frame needs more room than the atlas has,
+    /// which a reset cannot fix. The atlas starts empty at the new size and
+    /// entries handed out before are invalidated, so call this only between
+    /// frames. Returns whether the atlas grew.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn grow_if_exhausted(&mut self) -> bool {
+        if !self.exhausted
+            || (self.width >= self.max_dimension && self.height >= self.max_dimension)
+        {
+            return false;
+        }
+        self.width = self.width.saturating_mul(2).min(self.max_dimension);
+        self.height = self.height.saturating_mul(2).min(self.max_dimension);
+        self.pixels = Arc::new(vec![0; (self.width * self.height) as usize]);
+        self.clear();
+        true
     }
 
     pub(crate) fn insert(
@@ -108,11 +142,13 @@ impl TextAtlas {
             height: glyph_height,
             baseline,
         };
+        // Copies only while a snapshot of the previous pixels is still alive.
+        let pixels = Arc::make_mut(&mut self.pixels);
         for row in 0..glyph_height {
             let source =
                 &coverage[(row * glyph_width) as usize..((row + 1) * glyph_width) as usize];
             let target_start = ((entry.y + row) * self.width + entry.x) as usize;
-            self.pixels[target_start..target_start + glyph_width as usize].copy_from_slice(source);
+            pixels[target_start..target_start + glyph_width as usize].copy_from_slice(source);
         }
         self.cursor_x = self.cursor_x.saturating_add(glyph_width);
         self.row_height = self.row_height.max(glyph_height);
@@ -157,7 +193,10 @@ impl TextAtlas {
 
     pub(crate) fn clear(&mut self) {
         self.exhausted = false;
-        self.pixels.fill(0);
+        match Arc::get_mut(&mut self.pixels) {
+            Some(pixels) => pixels.fill(0),
+            None => self.pixels = Arc::new(vec![0; (self.width * self.height) as usize]),
+        }
         self.cursor_x = 0;
         self.cursor_y = 0;
         self.row_height = 0;
@@ -178,7 +217,7 @@ impl TextAtlas {
             height: self.height,
             generation: self.generation,
             dirty: self.dirty,
-            pixels: self.pixels.clone(),
+            pixels: Arc::clone(&self.pixels),
         }
     }
 
@@ -270,6 +309,50 @@ mod tests {
                 height: 2
             })
         );
+    }
+
+    #[test]
+    fn snapshots_share_pixels_until_the_next_insert() {
+        let mut atlas = TextAtlas::new(4, 2);
+        atlas.insert("a".into(), &[7], 1, 1, 0).unwrap();
+        let first = atlas.take_snapshot();
+        let second = atlas.take_snapshot();
+        assert!(Arc::ptr_eq(&first.pixels, &second.pixels));
+
+        atlas.insert("b".into(), &[5], 1, 1, 0).unwrap();
+        let third = atlas.snapshot();
+        assert_eq!(&first.pixels[..2], &[7, 0]);
+        assert_eq!(&third.pixels[..2], &[7, 5]);
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn grows_only_when_exhausted_and_up_to_the_maximum() {
+        let mut atlas = TextAtlas::new(2, 2);
+        atlas.set_max_dimension(4);
+        assert!(!atlas.grow_if_exhausted());
+        atlas.insert("a".into(), &[1, 2, 3, 4], 2, 2, 0).unwrap();
+        assert!(atlas.insert("b".into(), &[1, 2, 3, 4], 2, 2, 0).is_none());
+
+        assert!(atlas.grow_if_exhausted());
+        assert!(atlas.entry("a").is_none());
+        let snapshot = atlas.snapshot();
+        assert_eq!((snapshot.width, snapshot.height), (4, 4));
+        assert_eq!(snapshot.pixels.len(), 16);
+        assert_eq!(
+            snapshot.dirty,
+            Some(AtlasRect {
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 4
+            })
+        );
+        for key in ["a", "b", "c", "d"] {
+            assert!(atlas.insert(key.into(), &[9, 9, 9, 9], 2, 2, 0).is_some());
+        }
+        assert!(atlas.insert("e".into(), &[9, 9, 9, 9], 2, 2, 0).is_none());
+        assert!(!atlas.grow_if_exhausted(), "already at the maximum");
     }
 
     #[test]

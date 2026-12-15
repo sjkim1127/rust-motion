@@ -16,9 +16,16 @@ pub(crate) fn compile_scene_with_path_mask(
     // every later frame with new text would fall back to the CPU. Frames
     // compile one at a time per backend, so resetting between attempts cannot
     // invalidate entries of another compiled frame; retry once on a clean
-    // atlas. A single frame larger than the atlas still falls back.
-    if compiled.is_none() && font.reset_exhausted_text_atlas() {
-        return compile_scene_once(scene, font);
+    // atlas.
+    if compiled.is_some() || !font.reset_exhausted_text_atlas() {
+        return compiled;
+    }
+    let mut compiled = compile_scene_once(scene, font);
+    // A single frame with more text than the atlas holds (dense text at 4K,
+    // say) fails even on a clean atlas. Grow it, up to the device limit, rather
+    // than rendering every such frame on the CPU.
+    while compiled.is_none() && font.grow_exhausted_text_atlas() {
+        compiled = compile_scene_once(scene, font);
     }
     compiled
 }

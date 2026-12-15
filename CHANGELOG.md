@@ -7,10 +7,24 @@
 - **GPU strict mode** (experimental): `rust-motion render --backend gpu --strict-gpu`, `RenderControl::with_strict_gpu` and `WgpuBackend::with_strict_gpu`. A frame that would render on the CPU fails, with the reason, instead of rendering. The CLI also refuses strict mode when the GPU backend is not in use or the adapter is a software one (#160).
 - **GPU fallback categories**: `WgpuBackend::fallback_breakdown()` counts whole-frame CPU fallbacks as texture limit, offscreen compositing or unsupported content. The `--json` render result of a GPU render now includes a `gpu` object with the adapter, frame counts, fallback categories and CPU island counts (#160).
 - **GPU benchmark artifact**: the `gpu_profile` example covers 720p, 1080p and 4K, cold and warm runs, paired CPU/GPU runs, and vector, text, image, effect and fallback scenes. It writes a JSON artifact with the commit, adapter and per-run measurements. CI uploads a short run (#160).
+- **GPU profiling stages**: `FrameProfileSample` and `ProfilingSummary` add `scene_compile`, `encode_submit` and `cpu_render`, which split the old `compile_encode` stage. Frames that go through the multi-pass executor (blur and other layer effects) now record their submit time, GPU wait and readback copy. Before, they recorded almost nothing. The benchmark artifact reports the per-stage p50 as `stages_p50_ms`, and `--resolutions 8k` adds 7680×4320.
+
+### Changed
+
+- **GPU 2D shaders read only the instance fields they use.** The fragment shaders copied the whole per-draw instance record, about 1.4 KB, for every pixel. That made per-pixel cost, not the scene, the limit: a full-screen rectangle took 4.8 ms of GPU time at 4K on an Apple M4 Pro. Measured with the `gpu_profile` benchmark on that machine at 4K, before → after:
+  - vector shapes: 124 → 415 fps (the CPU reference renders 178 fps);
+  - images: 124 → 444 fps;
+  - hue rotate: 176 → 503 fps.
+  Rendered output is unchanged; the CPU/GPU parity and conformance tests pass as before.
+- **GPU box blur cost no longer grows with the radius.** Each invocation now slides a running sum along a 64-pixel segment, instead of summing all 2r + 1 taps for every pixel. The radius scales with the frame size, so this matters most at 4K and above. The result is identical to the direct sum, byte for byte.
+- **GPU multi-pass frames reuse their readback buffer.** They allocated a fresh staging buffer every frame (132 MB at 8K) and copied it row by row. Together with the blur and shader changes, a blurred layer on the same M4 Pro went from 51 to 145 fps at 4K (the CPU reference renders 27 fps), and renders at 32 fps at 8K (CPU: 2.5 fps).
+- Taking the text atlas snapshot for a GPU frame no longer copies the whole atlas. The snapshot shares the pixels until the next insert.
 
 ### Fixed
 
 - **GPU**: a stream larger than the adapter's texture limit now counts its frames as CPU fallbacks. They were not counted before.
+- **GPU text**: a frame with more text than the 2048² text atlas holds rendered entirely on the CPU. The fallback reason gave no hint of this ("scene contains GPU-unsupported nodes or effects"). Dense text at 4K hit this on every frame. The atlas now grows, up to 8192² and the adapter's texture limit.
+- **GPU profiling**: in streams, the `compile_encode` stage included waiting for an older frame in flight, so it overstated encoding time. It now covers compiling and submitting only.
 
 ## 1.2.1 - 2026-12-14
 

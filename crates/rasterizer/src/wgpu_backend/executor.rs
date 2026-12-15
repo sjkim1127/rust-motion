@@ -71,16 +71,16 @@ impl WgpuBackend {
             None
         };
 
-        let compiled = compile_scene_with_path_mask(scene, &self.fallback).and_then(
-            |(commands, compiled_mask, asset_decode_ns)| {
-                let final_mask = match (compiled_mask, explicit_path_mask) {
-                    (Some(_), Some(_)) => return None,
-                    (Some(m), None) | (None, Some(m)) => Some(m),
-                    (None, None) => None,
-                };
-                Some((commands, final_mask, asset_decode_ns))
-            },
-        );
+        let compiled = compile_scene_with_path_mask(scene, &self.fallback);
+        let compile_done = encode_start.map(|_| Instant::now());
+        let compiled = compiled.and_then(|(commands, compiled_mask, asset_decode_ns)| {
+            let final_mask = match (compiled_mask, explicit_path_mask) {
+                (Some(_), Some(_)) => return None,
+                (Some(m), None) | (None, Some(m)) => Some(m),
+                (None, None) => None,
+            };
+            Some((commands, final_mask, asset_decode_ns))
+        });
 
         let Some((commands, path_mask, asset_decode_ns)) = compiled else {
             let fallback_scene = full_scene_for_fallback.unwrap_or(scene);
@@ -105,6 +105,9 @@ impl WgpuBackend {
                     upload_ns: 0,
                     upload_bytes: 0,
                     compile_encode_ns: fb_render_ns,
+                    scene_compile_ns: 0,
+                    encode_submit_ns: 0,
+                    cpu_render_ns: fb_render_ns,
                     submission_wait_ns: 0,
                     gpu_exec_ns: None,
                     readback_ns: 0,
@@ -161,6 +164,10 @@ impl WgpuBackend {
             .map(|t| t.elapsed().as_nanos() as u64)
             .unwrap_or(0);
 
+        let compile_total_ns = match (encode_start, compile_done) {
+            (Some(start), Some(done)) => done.duration_since(start).as_nanos() as u64,
+            _ => 0,
+        };
         let (decode_ns, upload_ns, upload_bytes, compile_encode_ns) = if is_profiling {
             let decode_after = self.video_decode_ns.load(Ordering::Relaxed);
             let upload_ns_after = self.texture_upload_ns.load(Ordering::Relaxed)
@@ -196,6 +203,9 @@ impl WgpuBackend {
                 upload_ns,
                 upload_bytes,
                 compile_encode_ns,
+                scene_compile_ns: compile_total_ns.saturating_sub(asset_decode_ns),
+                encode_submit_ns: compile_encode_ns
+                    .saturating_sub(compile_total_ns.saturating_sub(asset_decode_ns)),
             },
             &res,
             width,
@@ -274,6 +284,9 @@ impl WgpuBackend {
             Mask(Box<GpuPathMask>),
         }
 
+        let is_profiling = self.is_profiling_enabled();
+        let dag_start = Instant::now();
+        let mut cpu_render_ns = 0u64;
         let mut surfaces: std::collections::BTreeMap<ResourceId, Surface> =
             std::collections::BTreeMap::new();
         for res in &plan.graph.resources {
@@ -736,11 +749,13 @@ impl WgpuBackend {
                     } else {
                         scene.nodes.clone()
                     };
+                    let island_start = Instant::now();
                     self.fallback.render_nodes_into_pixmap(
                         &mut pixmap,
                         &island_nodes,
                         config.fps,
                     )?;
+                    cpu_render_ns += island_start.elapsed().as_nanos() as u64;
                     let pixels = pixmap.take();
                     let upload_bytes = pixels.len() as u64;
                     self.ctx.queue.write_texture(
@@ -793,7 +808,33 @@ impl WgpuBackend {
                 })
             }
         };
-        let out_img = self.readback_texture(&out_surf.texture, out_surf.width, out_surf.height)?;
+        let encode_submit_ns =
+            (dag_start.elapsed().as_nanos() as u64).saturating_sub(cpu_render_ns);
+        let (out_img, readback) =
+            self.readback_texture(&out_surf.texture, out_surf.width, out_surf.height)?;
+        if is_profiling {
+            let total_frame_ns = dag_start.elapsed().as_nanos() as u64;
+            self.record_profile_sample(FrameProfileSample {
+                frame_idx: config.frame,
+                scene_eval_ns: 0,
+                decode_ns: 0,
+                upload_ns: 0,
+                upload_bytes: cpu_island_upload_bytes,
+                compile_encode_ns: encode_submit_ns,
+                scene_compile_ns: 0,
+                encode_submit_ns,
+                cpu_render_ns,
+                submission_wait_ns: readback.wait_ns,
+                gpu_exec_ns: None,
+                readback_ns: readback.copy_ns,
+                readback_bytes: u64::from(out_surf.width) * u64::from(out_surf.height) * 4,
+                video_encode_ns: 0,
+                total_frame_ns,
+                cpu_fallback: gpu_passes == 0 && cpu_island_passes > 0,
+            });
+            self.last_session_wall_ns
+                .store(total_frame_ns, Ordering::Relaxed);
+        }
 
         Ok((
             out_img,
@@ -888,6 +929,9 @@ impl RenderExecutor for WgpuBackend {
                         upload_ns: 0,
                         upload_bytes: 0,
                         compile_encode_ns: fb_render_ns,
+                        scene_compile_ns: 0,
+                        encode_submit_ns: 0,
+                        cpu_render_ns: fb_render_ns,
                         submission_wait_ns: 0,
                         gpu_exec_ns: None,
                         readback_ns: 0,

@@ -82,11 +82,11 @@ fn vs_main(
     @builtin(vertex_index) vid: u32,
     @builtin(instance_index) iid: u32,
 ) -> VertexOutput {
-    let instance = instances[iid];
-    let x = instance.bounds.x;
-    let y = instance.bounds.y;
-    let w = instance.bounds.z;
-    let h = instance.bounds.w;
+    let ii = iid;
+    let x = instances[ii].bounds.x;
+    let y = instances[ii].bounds.y;
+    let w = instances[ii].bounds.z;
+    let h = instances[ii].bounds.w;
 
     // Avoid dynamically indexing a local array: some native shader backends
     // only permit constant indexes for this expression class.
@@ -101,8 +101,8 @@ fn vs_main(
     }
     let value = vec3<f32>(pixel_pos, 1.0);
     let transformed = vec2<f32>(
-        dot(instance.transform_x.xyz, value),
-        dot(instance.transform_y.xyz, value),
+        dot(instances[ii].transform_x.xyz, value),
+        dot(instances[ii].transform_y.xyz, value),
     );
     return VertexOutput(to_clip_position(transformed), pixel_pos, iid, transformed);
 }
@@ -116,11 +116,11 @@ fn vs_mesh(
     vertex: MeshVertexInput,
     @builtin(instance_index) iid: u32,
 ) -> VertexOutput {
-    let instance = instances[iid];
+    let ii = iid;
     let value = vec3<f32>(vertex.position, 1.0);
     let transformed = vec2<f32>(
-        dot(instance.transform_x.xyz, value),
-        dot(instance.transform_y.xyz, value),
+        dot(instances[ii].transform_x.xyz, value),
+        dot(instances[ii].transform_y.xyz, value),
     );
     return VertexOutput(to_clip_position(transformed), vertex.position, iid, transformed);
 }
@@ -180,16 +180,16 @@ fn srgb_to_linear(channel: f32) -> f32 {
     return pow((channel + 0.055) / 1.055, 2.4);
 }
 
-fn apply_color_filters(color: vec4<f32>, instance: InstanceData) -> vec4<f32> {
-    if instance.brightness.x == 1.0
-        && instance.grayscale.x == 0.0
-        && instance.contrast.x == 1.0
-        && instance.saturation.x == 1.0
-        && instance.invert.x == 0.0
-        && instance.hue.x == 0.0
-        && instance.tint.w == 0.0
-        && instance.duotone_primary.w == 0.0
-        && instance.grading.w == 0.0
+fn apply_color_filters(color: vec4<f32>, ii: u32) -> vec4<f32> {
+    if instances[ii].brightness.x == 1.0
+        && instances[ii].grayscale.x == 0.0
+        && instances[ii].contrast.x == 1.0
+        && instances[ii].saturation.x == 1.0
+        && instances[ii].invert.x == 0.0
+        && instances[ii].hue.x == 0.0
+        && instances[ii].tint.w == 0.0
+        && instances[ii].duotone_primary.w == 0.0
+        && instances[ii].grading.w == 0.0
     {
         return color;
     }
@@ -202,15 +202,15 @@ fn apply_color_filters(color: vec4<f32>, instance: InstanceData) -> vec4<f32> {
         linear_to_srgb(clamp(color.g, 0.0, 1.0)),
         linear_to_srgb(clamp(color.b, 0.0, 1.0)),
     );
-    srgb = srgb * instance.brightness.x;
+    srgb = srgb * instances[ii].brightness.x;
     let luma = dot(srgb, vec3<f32>(0.299, 0.587, 0.114));
-    srgb = luma + (srgb - vec3<f32>(luma)) * instance.saturation.x;
-    if instance.grayscale.x > 0.0 {
+    srgb = luma + (srgb - vec3<f32>(luma)) * instances[ii].saturation.x;
+    if instances[ii].grayscale.x > 0.0 {
         let gray = dot(srgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-        srgb = mix(srgb, vec3<f32>(gray), instance.grayscale.x);
+        srgb = mix(srgb, vec3<f32>(gray), instances[ii].grayscale.x);
     }
-    srgb = (srgb - vec3<f32>(0.5)) * instance.contrast.x + vec3<f32>(0.5);
-    srgb = mix(srgb, vec3<f32>(1.0) - srgb, clamp(instance.invert.x, 0.0, 1.0));
+    srgb = (srgb - vec3<f32>(0.5)) * instances[ii].contrast.x + vec3<f32>(0.5);
+    srgb = mix(srgb, vec3<f32>(1.0) - srgb, clamp(instances[ii].invert.x, 0.0, 1.0));
     let max_channel = max(srgb.r, max(srgb.g, srgb.b));
     let min_channel = min(srgb.r, min(srgb.g, srgb.b));
     let delta = max_channel - min_channel;
@@ -226,7 +226,7 @@ fn apply_color_filters(color: vec4<f32>, instance: InstanceData) -> vec4<f32> {
             hue_degrees = 60.0 * ((srgb.r - srgb.g) / delta + 4.0);
         }
     }
-    hue_degrees = (hue_degrees + instance.hue.x) % 360.0;
+    hue_degrees = (hue_degrees + instances[ii].hue.x) % 360.0;
     if hue_degrees < 0.0 {
         hue_degrees = hue_degrees + 360.0;
     }
@@ -249,17 +249,17 @@ fn apply_color_filters(color: vec4<f32>, instance: InstanceData) -> vec4<f32> {
         rotated = vec3<f32>(chroma, 0.0, x);
     }
     srgb = rotated + vec3<f32>(match_value);
-    srgb = mix(srgb, instance.tint.rgb, clamp(instance.tint.w, 0.0, 1.0));
-    if instance.duotone_primary.w > 0.0 {
+    srgb = mix(srgb, instances[ii].tint.rgb, clamp(instances[ii].tint.w, 0.0, 1.0));
+    if instances[ii].duotone_primary.w > 0.0 {
         let duo_luma = clamp(dot(srgb, vec3<f32>(0.299, 0.587, 0.114)), 0.0, 1.0);
-        srgb = mix(instance.duotone_primary.rgb, instance.duotone_secondary.rgb, duo_luma);
+        srgb = mix(instances[ii].duotone_primary.rgb, instances[ii].duotone_secondary.rgb, duo_luma);
     }
-    if instance.grading.w > 0.0 {
-        srgb = pow(clamp(srgb, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(instance.grading.z));
-        srgb = (srgb - vec3<f32>(0.5)) * instance.grading.x + vec3<f32>(0.5);
+    if instances[ii].grading.w > 0.0 {
+        srgb = pow(clamp(srgb, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(instances[ii].grading.z));
+        srgb = (srgb - vec3<f32>(0.5)) * instances[ii].grading.x + vec3<f32>(0.5);
         let grading_luma = dot(srgb, vec3<f32>(0.299, 0.587, 0.114));
-        srgb = grading_luma + (srgb - vec3<f32>(grading_luma)) * instance.grading.y;
-        srgb = mix(srgb, instance.grading_tint.rgb, clamp(instance.grading_tint.w, 0.0, 1.0));
+        srgb = grading_luma + (srgb - vec3<f32>(grading_luma)) * instances[ii].grading.y;
+        srgb = mix(srgb, instances[ii].grading_tint.rgb, clamp(instances[ii].grading_tint.w, 0.0, 1.0));
     }
     let linear = vec3<f32>(
         srgb_to_linear(clamp(srgb.r, 0.0, 1.0)),
@@ -303,7 +303,7 @@ fn apply_srgb_vignette(rgb: vec3<f32>, factor: f32) -> vec3<f32> {
     );
 }
 
-fn composited_color(rgb: vec3<f32>, alpha: f32, instance: InstanceData, frag_position: vec2<f32>) -> vec4<f32> {
+fn composited_color(rgb: vec3<f32>, alpha: f32, ii: u32, frag_position: vec2<f32>) -> vec4<f32> {
     var output_rgb = rgb;
     // A frame containing fixed-function blend operations must keep every
     // source and destination in the same sRGB domain. The regular renderer
@@ -311,7 +311,7 @@ fn composited_color(rgb: vec3<f32>, alpha: f32, instance: InstanceData, frag_pos
     // Image/video/Lottie samples are already stored as normalized sRGB
     // texels; analytic colors are stored in linear space.
     var output_is_srgb = false;
-    if (instance.kind_data.w & 2u) != 0u && instance.kind_data.x != 5u {
+    if (instances[ii].kind_data.w & 2u) != 0u && instances[ii].kind_data.x != 5u {
         output_rgb = vec3<f32>(
             linear_to_srgb(clamp(rgb.r, 0.0, 1.0)),
             linear_to_srgb(clamp(rgb.g, 0.0, 1.0)),
@@ -324,20 +324,20 @@ fn composited_color(rgb: vec3<f32>, alpha: f32, instance: InstanceData, frag_pos
     // before the draw and return the separable blend result for a
     // premultiplied source-over blend state:
     //   Sc * (1 - Da) + Sa * Da * B(Cs, Cd), with B = min or max.
-    if instance.kind_data.z == 3u || instance.kind_data.z == 4u {
+    if instances[ii].kind_data.z == 3u || instances[ii].kind_data.z == 4u {
         let dst = textureLoad(backdrop_texture, vec2<i32>(frag_position), 0);
         var dst_rgb = vec3<f32>(0.0);
         if dst.a > 0.0 {
             dst_rgb = clamp(dst.rgb / dst.a, vec3<f32>(0.0), vec3<f32>(1.0));
         }
         var blended = min(output_rgb, dst_rgb);
-        if instance.kind_data.z == 4u {
+        if instances[ii].kind_data.z == 4u {
             blended = max(output_rgb, dst_rgb);
         }
         return vec4<f32>(output_rgb * alpha * (1.0 - dst.a) + blended * alpha * dst.a, alpha);
     }
     // Multiply/Screen blend factors require premultiplied source RGB.
-    if instance.kind_data.z != 0u {
+    if instances[ii].kind_data.z != 0u {
         return vec4<f32>(output_rgb * alpha, alpha);
     }
     if !output_is_srgb {
@@ -352,21 +352,21 @@ fn composited_color(rgb: vec3<f32>, alpha: f32, instance: InstanceData, frag_pos
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let instance = instances[in.instance_index];
-    let mask_coverage_value = mask_coverage(in.transformed_position, instance);
+    let ii = in.instance_index;
+    let mask_coverage_value = mask_coverage(in.transformed_position, ii);
     if mask_coverage_value <= 0.0 {
         discard;
     }
-    let shape_type = instance.kind_data.x;
-    let shape = instance.shape_bounds;
-    var col = instance.color;
+    let shape_type = instances[ii].kind_data.x;
+    let shape = instances[ii].shape_bounds;
+    var col = instances[ii].color;
     var coverage = 1.0;
 
     if shape_type == 0u {
         let half = shape.zw * 0.5;
         let center = shape.xy + half;
-        let corner_r = clamp(instance.params.x, 0.0, min(half.x, half.y));
-        let stroke_width = instance.params.y;
+        let corner_r = clamp(instances[ii].params.x, 0.0, min(half.x, half.y));
+        let stroke_width = instances[ii].params.y;
         let p = in.local_position - center;
         let q = abs(p) - half + vec2<f32>(corner_r);
         let distance = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - corner_r;
@@ -384,7 +384,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                 stroke_width * 0.5 + 0.75,
                 abs(distance),
             );
-            col = mix(col, instance.color2, stroke_coverage);
+            col = mix(col, instances[ii].color2, stroke_coverage);
             coverage = max(coverage, stroke_coverage);
         }
 
@@ -393,19 +393,19 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let radius = min(shape.z, shape.w) * 0.5;
         let distance = length(in.local_position - center) - radius;
         coverage = 1.0 - smoothstep(-0.75, 0.75, distance);
-        let stroke_width = instance.params.y;
+        let stroke_width = instances[ii].params.y;
         if stroke_width > 0.0 {
             let stroke_coverage = 1.0 - smoothstep(
                 stroke_width * 0.5 - 0.75,
                 stroke_width * 0.5 + 0.75,
                 abs(distance),
             );
-            col = mix(col, instance.color2, stroke_coverage);
+            col = mix(col, instances[ii].color2, stroke_coverage);
             coverage = max(coverage, stroke_coverage);
         }
 
     } else if shape_type == 2u {
-        let angle_rad = instance.params.z * 3.14159265 / 180.0;
+        let angle_rad = instances[ii].params.z * 3.14159265 / 180.0;
         let dir = vec2<f32>(sin(angle_rad), cos(angle_rad));
         let center = shape.xy + shape.zw * 0.5;
         let half_diagonal = length(shape.zw) * 0.5;
@@ -422,103 +422,103 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         coverage = 1.0 - smoothstep(-0.75, 0.75, distance - radius);
     }
 
-    col = apply_color_filters(col, instance);
-    let vignette = vignette_factor(in.position.xy, instance.vignette);
-    let alpha = col.a * instance.opacity.x * coverage * mask_coverage_value;
-    return composited_color(apply_srgb_vignette(col.rgb, vignette), alpha, instance, in.position.xy);
+    col = apply_color_filters(col, ii);
+    let vignette = vignette_factor(in.position.xy, instances[ii].vignette);
+    let alpha = col.a * instances[ii].opacity.x * coverage * mask_coverage_value;
+    return composited_color(apply_srgb_vignette(col.rgb, vignette), alpha, ii, in.position.xy);
 }
 
 @fragment
 fn fs_solid(in: VertexOutput) -> @location(0) vec4<f32> {
-    let instance = instances[in.instance_index];
-    let mask_coverage_value = mask_coverage(in.transformed_position, instance);
+    let ii = in.instance_index;
+    let mask_coverage_value = mask_coverage(in.transformed_position, ii);
     if mask_coverage_value <= 0.0 {
         discard;
     }
-    let color = apply_color_filters(instance.color, instance);
-    let vignette = vignette_factor(in.position.xy, instance.vignette);
-    let alpha = color.a * instance.opacity.x * mask_coverage_value;
-    return composited_color(apply_srgb_vignette(color.rgb, vignette), alpha, instance, in.position.xy);
+    let color = apply_color_filters(instances[ii].color, ii);
+    let vignette = vignette_factor(in.position.xy, instances[ii].vignette);
+    let alpha = color.a * instances[ii].opacity.x * mask_coverage_value;
+    return composited_color(apply_srgb_vignette(color.rgb, vignette), alpha, ii, in.position.xy);
 }
 
 @fragment
 fn fs_image(in: VertexOutput) -> @location(0) vec4<f32> {
-    let instance = instances[in.instance_index];
-    let mask_coverage_value = mask_coverage(in.transformed_position, instance);
+    let ii = in.instance_index;
+    let mask_coverage_value = mask_coverage(in.transformed_position, ii);
     if mask_coverage_value <= 0.0 {
         discard;
     }
-    let bounds = instance.shape_bounds;
+    let bounds = instances[ii].shape_bounds;
     let local = (in.local_position - bounds.xy) / max(bounds.zw, vec2<f32>(0.000001));
-    let uv = mix(instance.params.xy, instance.params.zw, clamp(local, vec2<f32>(0.0), vec2<f32>(1.0)));
+    let uv = mix(instances[ii].params.xy, instances[ii].params.zw, clamp(local, vec2<f32>(0.0), vec2<f32>(1.0)));
     let sampled = textureSample(image_texture, image_sampler, uv);
     let sampled_linear = vec3<f32>(
         srgb_to_linear(sampled.r),
         srgb_to_linear(sampled.g),
         srgb_to_linear(sampled.b),
     );
-    let color = apply_color_filters(vec4<f32>(sampled_linear, instance.color.a), instance);
-    let vignette = vignette_factor(in.position.xy, instance.vignette);
-    let alpha = sampled.a * instance.color.a * instance.opacity.x * mask_coverage_value;
-    return composited_color(apply_srgb_vignette(color.rgb, vignette), alpha, instance, in.position.xy);
+    let color = apply_color_filters(vec4<f32>(sampled_linear, instances[ii].color.a), ii);
+    let vignette = vignette_factor(in.position.xy, instances[ii].vignette);
+    let alpha = sampled.a * instances[ii].color.a * instances[ii].opacity.x * mask_coverage_value;
+    return composited_color(apply_srgb_vignette(color.rgb, vignette), alpha, ii, in.position.xy);
 }
 
 @fragment
 fn fs_premultiplied_image(in: VertexOutput) -> @location(0) vec4<f32> {
-    let instance = instances[in.instance_index];
-    let bounds = instance.shape_bounds;
+    let ii = in.instance_index;
+    let bounds = instances[ii].shape_bounds;
     let local = (in.local_position - bounds.xy) / max(bounds.zw, vec2<f32>(0.000001));
-    let uv = mix(instance.params.xy, instance.params.zw, clamp(local, vec2<f32>(0.0), vec2<f32>(1.0)));
+    let uv = mix(instances[ii].params.xy, instances[ii].params.zw, clamp(local, vec2<f32>(0.0), vec2<f32>(1.0)));
     let sampled = textureSample(image_texture, image_sampler, uv);
-    let op = instance.color.a * instance.opacity.x;
+    let op = instances[ii].color.a * instances[ii].opacity.x;
     return sampled * op;
 }
 
 @fragment
 fn fs_text(in: VertexOutput) -> @location(0) vec4<f32> {
-    let instance = instances[in.instance_index];
-    let mask_coverage_value = mask_coverage(in.transformed_position, instance);
+    let ii = in.instance_index;
+    let mask_coverage_value = mask_coverage(in.transformed_position, ii);
     if mask_coverage_value <= 0.0 {
         discard;
     }
-    let bounds = instance.shape_bounds;
+    let bounds = instances[ii].shape_bounds;
     let local = (in.local_position - bounds.xy) / max(bounds.zw, vec2<f32>(0.000001));
-    let uv = mix(instance.params.xy, instance.params.zw, clamp(local, vec2<f32>(0.0), vec2<f32>(1.0)));
+    let uv = mix(instances[ii].params.xy, instances[ii].params.zw, clamp(local, vec2<f32>(0.0), vec2<f32>(1.0)));
     let coverage = textureSample(image_texture, image_sampler, uv).r;
-    let color = apply_color_filters(instance.color, instance);
-    let vignette = vignette_factor(in.position.xy, instance.vignette);
-    let alpha = coverage * color.a * instance.opacity.x * mask_coverage_value;
-    return composited_color(apply_srgb_vignette(color.rgb, vignette), alpha, instance, in.position.xy);
+    let color = apply_color_filters(instances[ii].color, ii);
+    let vignette = vignette_factor(in.position.xy, instances[ii].vignette);
+    let alpha = coverage * color.a * instances[ii].opacity.x * mask_coverage_value;
+    return composited_color(apply_srgb_vignette(color.rgb, vignette), alpha, ii, in.position.xy);
 }
 
-fn mask_coverage(position: vec2<f32>, instance: InstanceData) -> f32 {
+fn mask_coverage(position: vec2<f32>, ii: u32) -> f32 {
     var coverage = 0.0;
     var has_mask = false;
     var has_regular_mask = false;
     var clip_coverage = 1.0;
-    let rect0 = instance.clip_rects[0];
-    let rect1 = instance.clip_rects[1];
-    let rect2 = instance.clip_rects[2];
-    let rect3 = instance.clip_rects[3];
-    let opacity0 = instance.mask_opacity[0];
-    let opacity1 = instance.mask_opacity[1];
-    let opacity2 = instance.mask_opacity[2];
-    let opacity3 = instance.mask_opacity[3];
-    if opacity0 >= 0.0 { has_mask = true; let value = mask_shape_coverage(position, rect0, instance.mask_shapes[0], instance.mask_kinds.x, opacity0, instance.mask_color0[0], instance.mask_color1[0], instance.mask_color2[0], instance.mask_color3[0], instance.mask_stop_positions[0], instance.mask_stop_counts.x); if instance.mask_kinds.x == 6u { clip_coverage *= value; } else { has_regular_mask = true; coverage = 1.0 - (1.0 - coverage) * (1.0 - value); } }
-    if opacity1 >= 0.0 { has_mask = true; let value = mask_shape_coverage(position, rect1, instance.mask_shapes[1], instance.mask_kinds.y, opacity1, instance.mask_color0[1], instance.mask_color1[1], instance.mask_color2[1], instance.mask_color3[1], instance.mask_stop_positions[1], instance.mask_stop_counts.y); if instance.mask_kinds.y == 6u { clip_coverage *= value; } else { has_regular_mask = true; coverage = 1.0 - (1.0 - coverage) * (1.0 - value); } }
-    if opacity2 >= 0.0 { has_mask = true; let value = mask_shape_coverage(position, rect2, instance.mask_shapes[2], instance.mask_kinds.z, opacity2, instance.mask_color0[2], instance.mask_color1[2], instance.mask_color2[2], instance.mask_color3[2], instance.mask_stop_positions[2], instance.mask_stop_counts.z); if instance.mask_kinds.z == 6u { clip_coverage *= value; } else { has_regular_mask = true; coverage = 1.0 - (1.0 - coverage) * (1.0 - value); } }
-    if opacity3 >= 0.0 { has_mask = true; let value = mask_shape_coverage(position, rect3, instance.mask_shapes[3], instance.mask_kinds.w, opacity3, instance.mask_color0[3], instance.mask_color1[3], instance.mask_color2[3], instance.mask_color3[3], instance.mask_stop_positions[3], instance.mask_stop_counts.w); if instance.mask_kinds.w == 6u { clip_coverage *= value; } else { has_regular_mask = true; coverage = 1.0 - (1.0 - coverage) * (1.0 - value); } }
+    let rect0 = instances[ii].clip_rects[0];
+    let rect1 = instances[ii].clip_rects[1];
+    let rect2 = instances[ii].clip_rects[2];
+    let rect3 = instances[ii].clip_rects[3];
+    let opacity0 = instances[ii].mask_opacity[0];
+    let opacity1 = instances[ii].mask_opacity[1];
+    let opacity2 = instances[ii].mask_opacity[2];
+    let opacity3 = instances[ii].mask_opacity[3];
+    if opacity0 >= 0.0 { has_mask = true; let value = mask_shape_coverage(position, rect0, instances[ii].mask_shapes[0], instances[ii].mask_kinds.x, opacity0, instances[ii].mask_color0[0], instances[ii].mask_color1[0], instances[ii].mask_color2[0], instances[ii].mask_color3[0], instances[ii].mask_stop_positions[0], instances[ii].mask_stop_counts.x); if instances[ii].mask_kinds.x == 6u { clip_coverage *= value; } else { has_regular_mask = true; coverage = 1.0 - (1.0 - coverage) * (1.0 - value); } }
+    if opacity1 >= 0.0 { has_mask = true; let value = mask_shape_coverage(position, rect1, instances[ii].mask_shapes[1], instances[ii].mask_kinds.y, opacity1, instances[ii].mask_color0[1], instances[ii].mask_color1[1], instances[ii].mask_color2[1], instances[ii].mask_color3[1], instances[ii].mask_stop_positions[1], instances[ii].mask_stop_counts.y); if instances[ii].mask_kinds.y == 6u { clip_coverage *= value; } else { has_regular_mask = true; coverage = 1.0 - (1.0 - coverage) * (1.0 - value); } }
+    if opacity2 >= 0.0 { has_mask = true; let value = mask_shape_coverage(position, rect2, instances[ii].mask_shapes[2], instances[ii].mask_kinds.z, opacity2, instances[ii].mask_color0[2], instances[ii].mask_color1[2], instances[ii].mask_color2[2], instances[ii].mask_color3[2], instances[ii].mask_stop_positions[2], instances[ii].mask_stop_counts.z); if instances[ii].mask_kinds.z == 6u { clip_coverage *= value; } else { has_regular_mask = true; coverage = 1.0 - (1.0 - coverage) * (1.0 - value); } }
+    if opacity3 >= 0.0 { has_mask = true; let value = mask_shape_coverage(position, rect3, instances[ii].mask_shapes[3], instances[ii].mask_kinds.w, opacity3, instances[ii].mask_color0[3], instances[ii].mask_color1[3], instances[ii].mask_color2[3], instances[ii].mask_color3[3], instances[ii].mask_stop_positions[3], instances[ii].mask_stop_counts.w); if instances[ii].mask_kinds.w == 6u { clip_coverage *= value; } else { has_regular_mask = true; coverage = 1.0 - (1.0 - coverage) * (1.0 - value); } }
     if has_mask {
         var effective_coverage = coverage;
         if !has_regular_mask { effective_coverage = 1.0; }
         var result = effective_coverage * clip_coverage;
-        if (instance.kind_data.w & 1u) == 1u {
+        if (instances[ii].kind_data.w & 1u) == 1u {
             let uv = position / globals.resolution;
             result *= textureSample(path_mask_texture, path_mask_sampler, uv).r;
         }
         return result;
     }
-    if (instance.kind_data.w & 1u) == 1u {
+    if (instances[ii].kind_data.w & 1u) == 1u {
         let uv = position / globals.resolution;
         return textureSample(path_mask_texture, path_mask_sampler, uv).r;
     }
