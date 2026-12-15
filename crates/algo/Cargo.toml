@@ -19,7 +19,12 @@ rustfft = "6.4.1"
 rayon = { workspace = true }
 
 [dev-dependencies]
+criterion = { workspace = true }
 serde_json = { workspace = true }
+
+[[bench]]
+name = "micro"
+harness = false
 
 [lints]
 workspace = true

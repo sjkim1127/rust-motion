@@ -34,6 +34,13 @@ rust-motion-composition = { workspace = true }
 rust-motion-rasterizer = { workspace = true }
 rust-motion-noise = { workspace = true }
 
+[dev-dependencies]
+criterion = { workspace = true }
+
+[[bench]]
+name = "micro"
+harness = false
+
 [features]
 default = ["console_error_panic_hook"]
 

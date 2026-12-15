@@ -11,5 +11,12 @@ readme.workspace      = true
 [dependencies]
 serde          = { workspace = true }
 
+[dev-dependencies]
+criterion = { workspace = true }
+
+[[bench]]
+name = "micro"
+harness = false
+
 [lints]
 workspace = true

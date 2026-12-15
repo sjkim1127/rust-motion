@@ -16,6 +16,11 @@ thiserror              = { workspace = true }
 
 [dev-dependencies]
 symphonia = { workspace = true }
+criterion = { workspace = true }
+
+[[bench]]
+name = "micro"
+harness = false
 
 [lints]
 workspace = true

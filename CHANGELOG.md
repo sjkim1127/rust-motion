@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Micro-benchmarks for every crate**: each crate except `rust-motion-python` has a criterion suite in `benches/micro.rs`, run with `cargo bench -p <crate> --bench micro`. The suites cover 43 crates and time codecs, file formats, image and colour processing, vector and paint operations, animation, composition, captions and the front ends. Their inputs are fixed and built in memory. CI runs each benchmark once as a smoke test; see [docs/ci.md](docs/ci.md#micro-benchmarks).
+
 ## 1.3.0 - 2026-12-15
 
 ### Added

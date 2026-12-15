@@ -17,6 +17,12 @@ thiserror             = { workspace = true }
 tracing               = { workspace = true }
 quick-xml             = "0.42"
 
+[dev-dependencies]
+criterion = { workspace = true }
+
+[[bench]]
+name = "micro"
+harness = false
 
 [lints]
 workspace = true

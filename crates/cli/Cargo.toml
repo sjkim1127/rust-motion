@@ -48,10 +48,16 @@ serde_json         = { workspace = true }
 futures-util       = "0.3"
 tempfile           = { workspace = true }
 tokio-tungstenite   = "0.24"
+criterion          = { workspace = true }
 
 [[test]]
 name    = "e2e_cli_subprocess"
 harness = true
+
+[[bench]]
+name              = "micro"
+harness           = false
+required-features = ["rhai"]
 
 [features]
 default = ["rhai"]

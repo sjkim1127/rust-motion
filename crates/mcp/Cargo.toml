@@ -20,6 +20,11 @@ tokio = { workspace = true, features = ["full"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+criterion = { workspace = true }
+
+[[bench]]
+name = "micro"
+harness = false
 
 [features]
 default = []

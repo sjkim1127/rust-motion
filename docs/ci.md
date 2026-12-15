@@ -33,6 +33,29 @@ behaviour, and the Remotion comparison scripts under `benchmarks/` are not run i
 
 ## Benchmarks
 
+### Micro-benchmarks
+
+Every crate except `rust-motion-python` has a criterion suite in `benches/micro.rs`. Each suite
+has one group, named after the crate, that times that crate's hot paths on fixed, seeded,
+in-memory inputs. The python crate is a `cdylib` only, so a benchmark has nothing to link
+against; the crates it wraps cover it. The rasterizer also keeps `render_bench` for whole frames.
+
+```bash
+cargo bench -p rust-motion-color --bench micro                  # one crate
+cargo bench -p rust-motion-psd --bench micro -- rle_decode      # filter by name
+cargo bench -p rust-motion-affinity --features synth --bench micro
+```
+
+Criterion stores results in `target/criterion` and compares each run with the previous one on
+the same machine. To compare two commits, run the suite at the base commit with
+`-- --save-baseline base`, then at the change with `-- --baseline base`.
+
+CI only checks that the suites still build and run: the `Micro-benchmark smoke` step of
+`Test (ubuntu-latest)` runs every benchmark once in a debug build, without timing. Hosted runners
+are too noisy for timing.
+
+### GPU A/B
+
 `benchmark.yml` builds the `gpu_profile` example at the branch and at a base commit (default
 `origin/main`), runs both on one runner in alternating rounds, and writes a table of warm FPS for
 the CPU reference and the GPU path with the change and round-to-round spread

@@ -20,6 +20,11 @@ serde = { workspace = true, optional = true }
 [dev-dependencies]
 proptest = { workspace = true }
 rust_motion_psd = { path = ".", package = "rust-motion-psd", features = ["testgen"] }
+criterion = { workspace = true }
+
+[[bench]]
+name = "micro"
+harness = false
 
 [lints]
 workspace = true

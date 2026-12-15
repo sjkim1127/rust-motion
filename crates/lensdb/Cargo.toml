@@ -11,5 +11,12 @@ repository.workspace = true
 quick-xml = "0.42"
 serde = { workspace = true }
 
+[dev-dependencies]
+criterion = { workspace = true }
+
+[[bench]]
+name = "micro"
+harness = false
+
 [lints]
 workspace = true

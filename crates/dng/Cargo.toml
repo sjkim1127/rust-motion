@@ -18,6 +18,11 @@ thiserror.workspace = true
 
 [dev-dependencies]
 rust-motion-dng = { path = ".", features = ["writer"] }
+criterion = { workspace = true }
+
+[[bench]]
+name = "micro"
+harness = false
 
 [lints]
 workspace = true
