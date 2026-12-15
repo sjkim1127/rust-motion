@@ -816,6 +816,22 @@ fn validate_pass_semantics(
                 });
             }
         }
+        PassOp::FractalNoise { size, .. } => {
+            if !dst.format.is_color() {
+                return Err(GraphValidationError::IncompatibleFormat {
+                    pass: pass.id,
+                    resource: dst_id,
+                    expected: "color",
+                    actual: dst.format,
+                });
+            }
+            if size.contains(&0) {
+                return Err(GraphValidationError::InvalidPassParams {
+                    pass: pass.id,
+                    reason: "fractal noise size must be non-zero".into(),
+                });
+            }
+        }
         PassOp::CpuIsland { bounds, .. } => {
             if !dst.format.is_color() {
                 return Err(GraphValidationError::IncompatibleFormat {

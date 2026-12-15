@@ -751,6 +751,39 @@ impl WgpuBackend {
                     gpu_passes += 1;
                 }
 
+                PassOp::FractalNoise {
+                    config: noise,
+                    origin,
+                    size,
+                } => {
+                    let Some(Surface::GpuTexture(dst_surf)) = surfaces.get(&dst_id) else {
+                        return Err(ExecutionError::SubmissionFailed {
+                            pass: pid,
+                            reason: "FractalNoise destination missing".into(),
+                        });
+                    };
+                    let mut encoder =
+                        self.ctx
+                            .device
+                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("fractal_noise_encoder"),
+                            });
+                    self.encode_fractal_noise(
+                        &mut encoder,
+                        &dst_surf.view,
+                        dst_surf.width,
+                        dst_surf.height,
+                        noise,
+                        *origin,
+                        *size,
+                    );
+                    self.ctx.queue.submit(Some(encoder.finish()));
+
+                    self.compute_pass_count.fetch_add(1, Ordering::Relaxed);
+                    compute_passes += 1;
+                    gpu_passes += 1;
+                }
+
                 PassOp::CpuIsland {
                     scene,
                     bounds,
@@ -1163,7 +1196,8 @@ impl RenderExecutor for WgpuBackend {
             .union(CapabilityFlags::SHADER_PASS)
             .union(CapabilityFlags::COMPUTE_PASS)
             .union(CapabilityFlags::COPY_OP)
-            .union(CapabilityFlags::CPU_ISLAND);
+            .union(CapabilityFlags::CPU_ISLAND)
+            .union(CapabilityFlags::PROCEDURAL_NOISE);
         if self.ctx.supports_timestamp_queries {
             flags = flags.union(CapabilityFlags::TIMESTAMP_QUERY);
         }

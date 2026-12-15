@@ -134,6 +134,7 @@ pub(crate) struct GpuComputePipelines {
     pub(crate) bind_group_layout: wgpu::BindGroupLayout,
     pub(crate) box_blur_pipeline: wgpu::ComputePipeline,
     pub(crate) color_matrix_pipeline: wgpu::ComputePipeline,
+    pub(crate) noise: super::noise::GpuNoisePipeline,
 }
 
 impl GpuComputePipelines {
@@ -208,6 +209,7 @@ impl GpuComputePipelines {
             bind_group_layout,
             box_blur_pipeline,
             color_matrix_pipeline,
+            noise: super::noise::GpuNoisePipeline::new(device),
         }
     }
 }

@@ -235,6 +235,8 @@ impl CapabilityFlags {
     pub(crate) const CPU_ISLAND: Self = Self(1 << 11);
     pub(crate) const TIMESTAMP_QUERY: Self = Self(1 << 12);
     pub(crate) const RASTER_EXTENDED: Self = Self(1 << 13);
+    /// Generates [`PassOp::FractalNoise`] itself, so noise nodes need no CPU island.
+    pub(crate) const PROCEDURAL_NOISE: Self = Self(1 << 14);
 
     pub(crate) const fn is_empty(self) -> bool {
         self.0 == 0
@@ -268,6 +270,7 @@ impl CapabilityFlags {
             (CapabilityFlags::CPU_ISLAND, "cpu_island"),
             (CapabilityFlags::TIMESTAMP_QUERY, "timestamp_query"),
             (CapabilityFlags::RASTER_EXTENDED, "raster_extended"),
+            (CapabilityFlags::PROCEDURAL_NOISE, "procedural_noise"),
         ];
         ALL.iter()
             .filter_map(|(flag, name)| self.contains(*flag).then_some(*name))
@@ -319,6 +322,14 @@ pub(crate) enum PassOp {
         opacity: f32,
         clear: ClearOp,
     },
+    /// Generate fractal noise into a color target. Target pixel `p` takes pixel
+    /// `p + origin` of the `size` image [`crate::vfx::generate_fractal_noise_pixmap`]
+    /// makes from `config`; pixels outside that image are transparent.
+    FractalNoise {
+        config: crate::vfx::FractalNoise,
+        origin: [i32; 2],
+        size: [u32; 2],
+    },
     /// Bounded CPU reference island for operations unsupported on the active GPU executor.
     CpuIsland {
         scene: Scene,
@@ -336,6 +347,7 @@ impl PassOp {
             Self::Compute { .. } => "compute",
             Self::Copy { .. } => "copy",
             Self::Shader { .. } => "shader",
+            Self::FractalNoise { .. } => "fractal_noise",
             Self::CpuIsland { .. } => "cpu_island",
         }
     }

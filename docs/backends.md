@@ -29,7 +29,7 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
 | **GIF Animations** | Supported | Supported | Supported | Frame-indexed playback |
 | **Audio Keyframes & Mixing** | Supported | Supported (mixed on the CPU) | Supported | Mixed in Rust, encoded as AAC-LC into MP4 |
 | **Filter Effects** | All filters | Opacity, Brightness, Contrast, Saturation, Grayscale, Invert, HueRotate, Tint, Duotone, ColorGrading, Vignette, and a single Blur; other filters render that frame on the CPU | Supported | See section 3.2 |
-| **Transforms (Rotate, Scale, 3D)** | Supported | 2D transforms; `Scene3D` and `FractalNoise` render on the CPU | Supported | 2D affine transforms |
+| **Transforms (Rotate, Scale, 3D)** | Supported | 2D transforms; `Scene3D` renders on the CPU; top-level `FractalNoise` is generated on the GPU | Supported | 2D affine transforms |
 
 ---
 
@@ -52,6 +52,7 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
   - GPU texture cache for images and video frames, and a text atlas that holds each rendered string. The atlas is reset between frames when it fills up, so text that changes every frame stays on the GPU. When one frame holds more text than the atlas (dense text at 4K, for example), the atlas doubles, from 2048² up to 8192² or the adapter's texture limit, instead of sending the frame to the CPU.
   - Layer effects are encoded back to back and the host waits only for the final readback.
   - In `render_stream`, frames with layer effects or bounded CPU islands are pipelined like plain frames: the stream submits the frame's passes, queues the copy into a ring readback buffer and moves on to the next frame, so readback overlaps later work. Intermediate textures are pooled per frame size; a pooled texture is cleared when the pass that first writes it does not cover all of it. Bounded CPU islands of such frames render on worker threads, several frames at a time, and each frame goes to the GPU when its islands are ready.
+  - A top-level `FractalNoise` node is a compute pass, not a CPU island: the shader ports the CPU generator (same hashes, octaves and rounding), so the GPU and CPU agree to within one level per channel.
 - **Selection policy**:
   - `--backend native` (the default) always uses the CPU rasterizer, which is the deterministic reference.
   - `--backend auto` uses the GPU when a hardware adapter initializes and renders on the native backend otherwise. A software adapter (lavapipe, WARP, SwiftShader) counts as unavailable. When `auto` settles for the CPU it prints the reason to stderr and reports it as `backend_fallback_reason` in the `--json` render result.
@@ -59,7 +60,7 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
   - `rust-motion doctor` and `rust-motion inspect --backends` show the adapter, graphics API, device type and driver.
 - **Per-frame CPU fallback**: scenes the GPU path does not implement are rendered by the CPU rasterizer on worker threads while later frames continue, and the frames reach the encoder in order. Every such frame is counted (`cpu_fallback_frames` in the render statistics) with the last reason available as `last_cpu_fallback_reason()`. A scene is rendered on the CPU entirely when it contains any of:
   - a layer filter other than those in the capability matrix, or a layer shadow;
-  - `Scene3D`, `FractalNoise`, `AnimatedStroke` or `VectorShape` nodes;
+  - `Scene3D`, `AnimatedStroke` or `VectorShape` nodes, or `FractalNoise` inside a group or layer;
   - a blend mode other than Normal, Multiply, Screen, Darken and Lighten;
   - a frame larger than the adapter's maximum texture size.
   A scene that falls back on every frame renders at CPU speed, and on the GPU path those frames use worker threads instead of the native backend's frame-parallel renderer, so `--backend native` can be faster for such compositions. Check `cpu_fallback_frames` before choosing.
@@ -78,7 +79,7 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
       --resolutions 720p,1080p,4k --frames 30 --runs 3 --out gpu-bench.json
   ```
 
-  - **Scenes**: vector shapes, text, images, a GPU blur layer, a GPU color effect, a bounded CPU island and a whole-frame CPU fallback. `--scenes` picks a subset.
+  - **Scenes**: vector shapes, text, images, a GPU blur layer, a GPU color effect, GPU fractal noise, a bounded CPU island (`Scene3D`) and a whole-frame CPU fallback. `--scenes` picks a subset.
   - **Runs**: each scene and resolution gets a cold run on fresh backends (GPU device creation is reported apart as `init_ms`), then `--runs` warm runs paired with the same inputs. Pairs alternate which backend goes first. The GPU side goes through `render_stream`, like `--backend gpu`. The CPU side renders frames in parallel on every core, like `--backend native`.
   - **Per run**: wall-clock FPS, frame-time p50/p95, upload and readback bytes, GPU frame coverage, fallback categories, CPU island area, GPU execution time from timestamp queries when the adapter has them, and the full stage profile.
   - **Stages**: `stages_p50_ms` gives the per-frame p50 of each host-side stage. `scene_compile` is turning the scene into draw lists or a pass plan, `encode_submit` is recording and submitting GPU commands, `cpu_render` is CPU fallback and island rendering, and `submission_wait` is waiting for the GPU. Stages of frames in flight overlap, so they need not add up to the frame interval.

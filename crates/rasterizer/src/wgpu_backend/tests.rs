@@ -4530,22 +4530,7 @@ fn gpu_mixed_scene_uses_bounded_cpu_island_with_area_telemetry() {
                 stroke_width: 0.0,
                 corner_radius: 0.0,
             },
-            SceneNode::FractalNoise {
-                x: 32.0,
-                y: 48.0,
-                w: 64.0,
-                h: 64.0,
-                noise_type: Default::default(),
-                fractal_type: Default::default(),
-                contrast: 1.0,
-                brightness: 0.0,
-                complexity: 3,
-                scale_x: 24.0,
-                scale_y: 24.0,
-                evolution: 0.0,
-                seed: 9,
-                opacity: 0.85,
-            },
+            island_3d_node(32.0, 48.0, 64.0, 40.0),
             SceneNode::Rect {
                 x: 140.0,
                 y: 140.0,
@@ -4815,7 +4800,31 @@ fn unsharp_layer_scene() -> Scene {
     }
 }
 
-fn noise_island_scene() -> Scene {
+/// A Scene3D node: GPU-unsupported, so the planner gives it a bounded CPU island.
+fn island_3d_node(x: f32, y: f32, side: f32, cube: f32) -> SceneNode {
+    use crate::mesh3d::Vec3;
+    use crate::scene3d::{Geometry3D, Material3D, Node3D, Scene3D, Scene3DCamera, Scene3DLight};
+    let mut content = Scene3D::new().with_camera(Scene3DCamera::perspective(
+        Vec3::new(30.0, 40.0, 140.0),
+        Vec3::new(0.0, 0.0, 0.0),
+        45.0,
+    ));
+    content.add_light(Scene3DLight::ambient(Color::WHITE, 0.4));
+    content.add_node(Node3D::new(
+        Geometry3D::Cube { size: cube },
+        Material3D::pbr(Color::rgb(65, 195, 240), 0.3, 0.4),
+    ));
+    SceneNode::Scene3D {
+        x,
+        y,
+        w: side,
+        h: side,
+        scene: Box::new(content),
+        opacity: 1.0,
+    }
+}
+
+fn island_scene() -> Scene {
     Scene {
         nodes: vec![
             SceneNode::Rect {
@@ -4828,22 +4837,7 @@ fn noise_island_scene() -> Scene {
                 stroke_width: 0.0,
                 corner_radius: 0.0,
             },
-            SceneNode::FractalNoise {
-                x: 8.0,
-                y: 8.0,
-                w: 24.0,
-                h: 24.0,
-                noise_type: Default::default(),
-                fractal_type: Default::default(),
-                contrast: 1.0,
-                brightness: 0.0,
-                complexity: 2,
-                scale_x: 12.0,
-                scale_y: 12.0,
-                evolution: 0.0,
-                seed: 3,
-                opacity: 1.0,
-            },
+            island_3d_node(8.0, 8.0, 24.0, 40.0),
         ],
     }
 }
@@ -4856,7 +4850,7 @@ fn fallback_breakdown_counts_whole_frame_fallbacks_by_category() {
     };
     let cfg = FrameConfig::new(64, 64, 0, 30.0);
     gpu.render_frame(&unsharp_layer_scene(), &cfg).unwrap();
-    gpu.render_frame(&noise_island_scene(), &cfg).unwrap();
+    gpu.render_frame(&island_scene(), &cfg).unwrap();
 
     let breakdown = gpu.fallback_breakdown();
     assert_eq!(breakdown.unsupported_content, 1, "{breakdown:?}");
@@ -4902,7 +4896,7 @@ fn strict_gpu_mode_refuses_cpu_fallback_and_cpu_islands() {
     assert!(message.contains("unsupported_content"), "{message}");
 
     let message = gpu
-        .render_frame(&noise_island_scene(), &cfg)
+        .render_frame(&island_scene(), &cfg)
         .expect_err("strict mode must refuse a bounded CPU island")
         .to_string();
     assert!(message.contains("cpu_island"), "{message}");
@@ -5116,7 +5110,7 @@ fn general_dag_route_matches_plan_shapes() {
         "a blur layer needs compute passes"
     );
     assert!(
-        route(&noise_island_scene()),
+        route(&island_scene()),
         "a bounded CPU island composites on the GPU"
     );
     assert!(
@@ -5129,13 +5123,10 @@ fn general_dag_route_matches_plan_shapes() {
     );
 }
 
-/// A bounded CPU island whose noise and position change with the frame.
-fn moving_noise_island_scene(frame: u32) -> Scene {
-    let mut scene = noise_island_scene();
-    if let SceneNode::FractalNoise { x, evolution, .. } = &mut scene.nodes[1] {
-        *x = 4.0 + (frame % 16) as f32;
-        *evolution = frame as f32 * 0.25;
-    }
+/// A bounded CPU island whose content and position change with the frame.
+fn moving_island_scene(frame: u32) -> Scene {
+    let mut scene = island_scene();
+    scene.nodes[1] = island_3d_node(4.0 + (frame % 16) as f32, 8.0, 24.0, 30.0 + frame as f32);
     scene
 }
 
@@ -5153,7 +5144,7 @@ fn stream_renders_island_frames_on_workers_in_order() {
     let scene_for = |frame: u32| match frame % 6 {
         2 => plain_rect_scene(frame),
         5 => blur_layer_scene(frame),
-        _ => moving_noise_island_scene(frame),
+        _ => moving_island_scene(frame),
     };
     let total = 36;
     let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
@@ -5193,7 +5184,7 @@ fn island_frame_due_before_its_worker_finishes_renders_in_place() {
         return;
     };
     let cfg = FrameConfig::new(64, 64, 7, 30.0);
-    let scene = moving_noise_island_scene(7);
+    let scene = moving_island_scene(7);
     let plan = gpu.compile_render_plan(&scene, &cfg).unwrap();
     let jobs = executor::IslandJob::from_plan(&plan);
     assert_eq!(jobs.len(), 1);
@@ -5255,7 +5246,7 @@ fn stream_pipelines_multi_pass_frames_in_order() {
         0 => blur_layer_scene(frame),
         1 => plain_rect_scene(frame),
         2 => unsharp_layer_scene(),
-        _ => noise_island_scene(),
+        _ => island_scene(),
     };
     let total = 12;
     let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
@@ -5289,7 +5280,7 @@ fn stream_pipelines_multi_pass_frames_in_order() {
         3,
         "the unsharp frames"
     );
-    assert_eq!(gpu.cpu_island_frames(), 3, "the noise island frames");
+    assert_eq!(gpu.cpu_island_frames(), 3, "the island frames");
 }
 
 #[test]
@@ -5370,4 +5361,167 @@ fn pooled_multi_pass_textures_do_not_leak_earlier_frames() {
             .all(|(_, _, pixel)| pixel[3] == 0),
         "pixels outside the copied tile must stay transparent"
     );
+}
+
+/// Largest channel difference and the share of differing bytes.
+fn byte_diff(a: &[u8], b: &[u8]) -> (u8, f64) {
+    assert_eq!(a.len(), b.len());
+    let mut max = 0;
+    let mut differing = 0usize;
+    for (x, y) in a.iter().zip(b) {
+        let d = x.abs_diff(*y);
+        max = max.max(d);
+        differing += usize::from(d != 0);
+    }
+    (max, differing as f64 / a.len() as f64)
+}
+
+#[test]
+fn gpu_fractal_noise_matches_the_cpu_generator() {
+    use crate::vfx::{FractalNoise, FractalNoiseType, FractalType};
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping GPU fractal noise parity test");
+        return;
+    };
+    let (w, h) = (100u32, 64u32);
+    // Larger than the surface on the right, offset on the left and top, so
+    // both the clipped and the transparent cases run.
+    let origin = [-5, 3];
+    let size = [97, 70];
+    for noise_type in [
+        FractalNoiseType::Perlin,
+        FractalNoiseType::Simplex,
+        FractalNoiseType::Cellular,
+    ] {
+        for fractal_type in [
+            FractalType::Basic,
+            FractalType::Turbulent,
+            FractalType::Stringy,
+        ] {
+            let config = FractalNoise {
+                noise_type,
+                fractal_type,
+                contrast: 1.3,
+                brightness: -0.1,
+                complexity: 5,
+                scale_x: 23.0,
+                scale_y: 17.0,
+                evolution: 2.7,
+                seed: 11,
+            };
+            let mut expected = vec![0u8; (w * h * 4) as usize];
+            crate::vfx::write_fractal_noise_window(&mut expected, w, &config, origin, size);
+
+            let (texture, view) = gpu.create_compute_texture(w, h, "noise_parity");
+            let mut encoder = gpu
+                .ctx
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            gpu.encode_fractal_noise(&mut encoder, &view, w, h, &config, origin, size);
+            gpu.ctx.queue.submit(Some(encoder.finish()));
+            let (actual, _) = gpu.readback_texture(&texture, w, h).unwrap();
+
+            let (max, share) = byte_diff(actual.as_raw(), &expected);
+            assert!(
+                max <= 1 && share < 0.01,
+                "{noise_type:?}/{fractal_type:?}: max diff {max}, {:.3}% bytes differ",
+                share * 100.0
+            );
+        }
+    }
+}
+
+fn gpu_noise_scene(frame: u32) -> Scene {
+    Scene {
+        nodes: vec![
+            SceneNode::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 128.0,
+                h: 96.0,
+                fill: Color::rgb(15, 22, 38),
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: 0.0,
+            },
+            SceneNode::FractalNoise {
+                x: -6.3 + (frame % 8) as f32,
+                y: 10.5,
+                w: 80.0,
+                h: 60.4,
+                noise_type: Default::default(),
+                fractal_type: Default::default(),
+                contrast: 1.0,
+                brightness: 0.0,
+                complexity: 3,
+                scale_x: 24.0,
+                scale_y: 24.0,
+                evolution: frame as f32 * 0.25,
+                seed: 9,
+                opacity: 0.85,
+            },
+            SceneNode::Rect {
+                x: 70.0,
+                y: 40.0,
+                w: 40.0,
+                h: 40.0,
+                fill: Color::rgb(60, 200, 140),
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: 0.0,
+            },
+        ],
+    }
+}
+
+#[test]
+fn gpu_frames_generate_fractal_noise_without_a_cpu_island() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping GPU fractal noise frame test");
+        return;
+    };
+    let cpu = TinySkiaBackend::headless();
+    let cfg = FrameConfig::new(128, 96, 0, 30.0);
+    let scene = gpu_noise_scene(3);
+    let expected = cpu.render_frame(&scene, &cfg).unwrap();
+    let actual = gpu.render_frame(&scene, &cfg).unwrap();
+
+    assert_eq!(gpu.cpu_island_frames(), 0);
+    assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+    assert_eq!(gpu.compute_pass_count(), 1);
+    let (max, _) = byte_diff(actual.as_raw(), expected.as_raw());
+    assert!(max <= 2, "GPU noise frame differs from the CPU by {max}");
+}
+
+#[test]
+fn stream_generates_fractal_noise_on_the_gpu() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping GPU fractal noise stream test");
+        return;
+    };
+    let cpu = TinySkiaBackend::headless();
+    let config = |f| FrameConfig::new(128, 96, f, 30.0);
+    let mut delivered = Vec::new();
+    gpu.render_stream(
+        12,
+        &|f| Ok(gpu_noise_scene(f)),
+        &config,
+        &mut |f, rgba: &[u8]| {
+            delivered.push((f, rgba.to_vec()));
+            Ok(())
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        delivered.iter().map(|(f, _)| *f).collect::<Vec<_>>(),
+        (0..12).collect::<Vec<_>>()
+    );
+    for (f, rgba) in &delivered {
+        let expected = cpu.render_frame(&gpu_noise_scene(*f), &config(*f)).unwrap();
+        let (max, _) = byte_diff(rgba, expected.as_raw());
+        assert!(max <= 2, "frame {f}: differs from the CPU by {max}");
+    }
+    assert_eq!(gpu.cpu_island_frames(), 0);
+    assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
 }

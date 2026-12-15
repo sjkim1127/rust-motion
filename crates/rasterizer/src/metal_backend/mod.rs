@@ -667,6 +667,15 @@ impl MetalComputeExecutor {
                     self.upload_rgba(&dst.texture, dw, dh, pm.data());
                 }
 
+                // Lowering only emits this for executors with `PROCEDURAL_NOISE`.
+                PassOp::FractalNoise { .. } => {
+                    return Err(ExecutionError::UnsupportedCapability {
+                        backend: caps.backend_name,
+                        pass: pid,
+                        missing: vec!["procedural_noise"],
+                    });
+                }
+
                 PassOp::CpuIsland {
                     scene,
                     bounds,

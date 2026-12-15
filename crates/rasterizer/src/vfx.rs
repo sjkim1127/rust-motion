@@ -504,6 +504,12 @@ impl Default for FractalNoise {
     }
 }
 
+/// Lattice offsets the seed adds to the noise coordinates, shared with the
+/// GPU noise pass so both start from the same values.
+pub(crate) fn fractal_noise_seed_offsets(seed: u64) -> (f32, f32) {
+    (seed as f32 * 0.173, seed as f32 * 0.311)
+}
+
 /// Generates a grayscale/luminance Pixmap of fractal noise.
 pub fn generate_fractal_noise_pixmap(width: u32, height: u32, config: &FractalNoise) -> Pixmap {
     let mut pixmap = Pixmap::new(width.max(1), height.max(1)).unwrap();
@@ -513,7 +519,7 @@ pub fn generate_fractal_noise_pixmap(width: u32, height: u32, config: &FractalNo
     let evolution = config.evolution;
     let contrast = config.contrast.max(0.0);
     let brightness = config.brightness;
-    let seed = config.seed;
+    let (seed_x, seed_y) = fractal_noise_seed_offsets(config.seed);
 
     pixmap
         .data_mut()
@@ -527,8 +533,8 @@ pub fn generate_fractal_noise_pixmap(width: u32, height: u32, config: &FractalNo
                 let mut max_amp = 0.0f32;
 
                 for oct in 0..octaves {
-                    let nx = (x as f32 / scale_x) * freq + (seed as f32 * 0.173);
-                    let ny = (y as f32 / scale_y) * freq + (seed as f32 * 0.311);
+                    let nx = (x as f32 / scale_x) * freq + seed_x;
+                    let ny = (y as f32 / scale_y) * freq + seed_y;
                     let nz = evolution * 0.5 + (oct as f32 * 1.618);
 
                     let raw_n = match config.noise_type {
@@ -564,6 +570,32 @@ pub fn generate_fractal_noise_pixmap(width: u32, height: u32, config: &FractalNo
     pixmap
 }
 
+/// Fill `dst` (RGBA, `dst_w` wide) with a window of the `size` noise image:
+/// pixel `p` takes noise pixel `p + origin`, transparent where that falls
+/// outside the image. The CPU reference for [`crate::render_ir::PassOp::FractalNoise`].
+pub(crate) fn write_fractal_noise_window(
+    dst: &mut [u8],
+    dst_w: u32,
+    config: &FractalNoise,
+    origin: [i32; 2],
+    size: [u32; 2],
+) {
+    let noise = generate_fractal_noise_pixmap(size[0], size[1], config);
+    let (nw, nh) = (i64::from(noise.width()), i64::from(noise.height()));
+    for (y, row) in dst.chunks_exact_mut(dst_w as usize * 4).enumerate() {
+        let ny = y as i64 + i64::from(origin[1]);
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let nx = x as i64 + i64::from(origin[0]);
+            if (0..nw).contains(&nx) && (0..nh).contains(&ny) {
+                let i = ((ny * nw + nx) * 4) as usize;
+                px.copy_from_slice(&noise.data()[i..i + 4]);
+            } else {
+                px.fill(0);
+            }
+        }
+    }
+}
+
 // ─── Procedural Noise Mathematics ─────────────────────────────────────────────
 
 fn hash_u32(n: u32) -> u32 {
@@ -573,9 +605,21 @@ fn hash_u32(n: u32) -> u32 {
     (x >> 16) ^ x
 }
 
-fn hash_vec3(x: i32, y: i32, z: i32) -> f32 {
+/// 24 hash bits of a lattice point.
+fn hash_bits(x: i32, y: i32, z: i32) -> u32 {
     let n = (x.wrapping_mul(73856093)) ^ (y.wrapping_mul(19349663)) ^ (z.wrapping_mul(83492791));
-    (hash_u32(n as u32) & 0x00ffffff) as f32 / 16777215.0
+    hash_u32(n as u32) & 0x00ffffff
+}
+
+fn hash_vec3(x: i32, y: i32, z: i32) -> f32 {
+    hash_bits(x, y, z) as f32 / 16777215.0
+}
+
+/// `floor(hash_vec3(x, y, z) * buckets)`, computed exactly. The float product
+/// rounds up at a few hash values; integers keep the gradient choice the same
+/// in the GPU shader (`wgpu_backend/noise.rs`).
+fn hash_index(x: i32, y: i32, z: i32, buckets: u32) -> i32 {
+    (hash_bits(x, y, z) * buckets / 0x00ffffff) as i32
 }
 
 fn cellular_3d(x: f32, y: f32, z: f32) -> f32 {
@@ -620,7 +664,7 @@ fn perlin_3d(x: f32, y: f32, z: f32) -> f32 {
     let w = zf * zf * (3.0 - 2.0 * zf);
 
     let grad = |ix: i32, iy: i32, iz: i32, fx: f32, fy: f32, fz: f32| -> f32 {
-        let h = (hash_vec3(ix, iy, iz) * 16.0) as i32;
+        let h = hash_index(ix, iy, iz, 16);
         let u = if h < 8 { fx } else { fy };
         let v = if h < 4 {
             fy
@@ -712,7 +756,7 @@ fn simplex_3d(x: f32, y: f32, z: f32) -> f32 {
             0.0
         } else {
             let t2 = t * t;
-            let h = (hash_vec3(ix, iy, iz) * 12.0) as i32;
+            let h = hash_index(ix, iy, iz, 12);
             t2 * t2 * grad3(h, px, py, pz)
         }
     };
