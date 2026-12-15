@@ -6,6 +6,23 @@ enabled. Each script saves raw samples and exits unsuccessfully if output checks
 fail or the measured median does not beat Remotion. Performance gates belong on
 an otherwise idle machine; they are not timing assertions in ordinary unit tests.
 
+## GPU vs CPU rendering
+
+The GPU benchmark design, workload expectations and hard gates are in
+[`GPU_BENCHMARK_DESIGN.md`](GPU_BENCHMARK_DESIGN.md). The prototype is the
+`gpu_profile` example plus an independent artifact validator:
+
+```sh
+cargo run --release -p rust-motion-rasterizer --features gpu --example gpu_profile -- \
+    --resolutions 720p,1080p,4k --frames 30 --runs 5 --out target/gpu-bench.json
+python3 benchmarks/check_gpu_bench.py target/gpu-bench.json --require-hardware
+```
+
+The example checks parity with the CPU reference, each scene's expected GPU or
+fallback path, and strict GPU mode before reporting timings. It exits non-zero
+when a correctness or coverage gate fails. CI runs a short smoke pass that
+validates the artifact structure and gates; its timings are not hardware claims.
+
 ## Spring kernel
 
 From the repository root, with Node 24 and Rust installed:

@@ -201,9 +201,12 @@ jobs:
       - name: GPU benchmark artifact (smoke)
         shell: bash
         run: |
-          if ! cargo run --locked -p rust-motion-rasterizer --features gpu --example gpu_profile -- \
+          if cargo run --locked -p rust-motion-rasterizer --features gpu --example gpu_profile -- \
               --resolutions 720p --frames 3 --runs 2 --out conformance/gpu-bench.json; then
-            if [ -n "$RUST_MOTION_REQUIRE_GPU" ]; then exit 1; fi
+            python3 benchmarks/check_gpu_bench.py conformance/gpu-bench.json --quiet
+          elif [ -n "$RUST_MOTION_REQUIRE_GPU" ]; then
+            exit 1
+          else
             echo "No GPU adapter; skipping the benchmark smoke run."
           fi
 

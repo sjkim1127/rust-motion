@@ -2,13 +2,13 @@
 //!
 //! ```text
 //! cargo run --release -p rust-motion-rasterizer --features gpu --example gpu_profile -- \
-//!     --resolutions 720p,1080p,4k --frames 30 --runs 3 --out gpu-bench.json
+//!     --resolutions 720p,1080p,4k --frames 30 --runs 5 --out gpu-bench.json
 //! ```
 //!
 //! Options (all optional):
 //!
 //! * `--frames N`: frames per run (default 30).
-//! * `--runs N`: warm paired runs per scene and resolution (default 3).
+//! * `--runs N`: warm paired runs per scene and resolution (default 5).
 //! * `--resolutions LIST`: comma-separated `720p`, `1080p`, `4k` or `WxH` (default all three presets).
 //! * `--scenes LIST`: comma-separated scene names (default all; see `SCENES`).
 //! * `--out PATH`: write the JSON artifact to `PATH` instead of stdout.
@@ -20,6 +20,10 @@
 //! 2. `--runs` warm runs on the same two backends, with the same inputs. Pairs
 //!    alternate which backend goes first, so drift (thermal, caches) does not
 //!    always favour one side.
+//! 3. Correctness and coverage gates: sampled frames are compared with the CPU
+//!    reference, every run must match its scene's expected GPU/fallback path,
+//!    and strict GPU mode must accept or refuse the scene as expected. A failed
+//!    gate exits non-zero after writing the artifact.
 //!
 //! The GPU side goes through `render_stream`, the path the CLI takes for
 //! `--backend gpu`. The CPU side renders frames in parallel on every core with
@@ -27,9 +31,11 @@
 //! per frame. FPS is frames over wall-clock time, so it includes parallelism on
 //! both sides: the GPU path also renders CPU-fallback frames on worker threads.
 //! Every frame is read back to host memory and dropped. Video encoding is not
-//! measured. The summary only calls a backend faster when there are at least
-//! three warm pairs and the warm FPS ranges are more than 5% apart. Numbers
-//! depend on the machine and are not portable.
+//! measured. A performance verdict needs at least five warm pairs and a 95%
+//! confidence interval on the paired log speedup that excludes 1.05 (for
+//! `gpu_faster`) or 1/1.05 (for `cpu_faster`); otherwise it is `inconclusive`.
+//! Numbers depend on the machine and are not portable. The full design is in
+//! `benchmarks/GPU_BENCHMARK_DESIGN.md`.
 
 #[cfg(not(feature = "gpu"))]
 fn main() {
@@ -47,22 +53,227 @@ fn main() {
 #[cfg(feature = "gpu")]
 mod bench {
     use rust_motion_rasterizer::{
-        BlendMode, Color, FrameConfig, GpuAdapterInfo, GpuFallbackBreakdown, ImageFit, MaskMode,
-        ProfilingSummary, RasterizerBackend, Scene, SceneFilter, SceneNode, TinySkiaBackend,
-        WgpuBackend,
+        BlendMode, Color, FrameConfig, GpuAdapterInfo, GpuFallbackBreakdown, GpuFallbackCategory,
+        GradientStop, ImageFit, MaskMode, ProfilingSummary, RasterizerBackend, Scene, SceneFilter,
+        SceneNode, TinySkiaBackend, WgpuBackend,
     };
     use serde::Serialize;
     use std::path::{Path, PathBuf};
     use std::time::Instant;
 
-    const SCHEMA: &str = "rust-motion.gpu-bench/1";
+    const SCHEMA: &str = "rust-motion.gpu-bench/2";
     const FPS: f64 = 30.0;
     /// A verdict needs at least this many warm pairs...
-    const MIN_PAIRS_FOR_VERDICT: usize = 3;
-    /// ...and the slower side's best run must trail the faster side's worst by this much.
+    const MIN_PAIRS_FOR_VERDICT: usize = 5;
+    /// ...and the 95% speedup interval must clear this margin on the faster side.
     const VERDICT_MARGIN: f64 = 0.05;
-
     type SceneFn = fn(&SceneInput) -> Scene;
+
+    /// Conformance-style parity tolerance: mean difference plus outlier share.
+    #[derive(Clone, Copy)]
+    struct ParityTolerance {
+        mean: f64,
+        outlier_above: u8,
+        outlier_fraction: f64,
+        rationale: &'static str,
+    }
+
+    /// Integer-aligned output or a whole-frame CPU fallback: only 8-bit rounding.
+    const PARITY_EXACT: ParityTolerance = ParityTolerance {
+        mean: 0.5,
+        outlier_above: 2,
+        outlier_fraction: 0.0,
+        rationale: "whole-frame CPU fallback or aligned fills differ only by rounding",
+    };
+    /// Curves, strokes, paths and text edges.
+    const PARITY_EDGES: ParityTolerance = ParityTolerance {
+        mean: 1.0,
+        outlier_above: 32,
+        outlier_fraction: 0.02,
+        rationale: "rasterizers anti-alias curved and slanted edges differently",
+    };
+    /// Per-pixel color math and gradients.
+    const PARITY_COLOR: ParityTolerance = ParityTolerance {
+        mean: 1.5,
+        outlier_above: 8,
+        outlier_fraction: 0.03,
+        rationale: "per-pixel color math is evaluated in float on the GPU and in 8-bit on the CPU",
+    };
+    /// Image sampling and blur kernels.
+    const PARITY_SAMPLING: ParityTolerance = ParityTolerance {
+        mean: 2.0,
+        outlier_above: 32,
+        outlier_fraction: 0.03,
+        rationale: "texture filtering and blur taps differ at sample boundaries",
+    };
+    /// Hundreds of anti-aliased primitives: edge errors cover a larger share of the frame.
+    const PARITY_COMPLEX_EDGES: ParityTolerance = ParityTolerance {
+        mean: 4.0,
+        outlier_above: 32,
+        outlier_fraction: 0.07,
+        rationale: "350 translucent stroked rects spread antialiasing differences across the frame",
+    };
+    /// Large overlapping blend layers: color math differs over a larger area.
+    const PARITY_COMPLEX_COLOR: ParityTolerance = ParityTolerance {
+        mean: 3.0,
+        outlier_above: 32,
+        outlier_fraction: 0.10,
+        rationale: "large translucent blends accumulate float-vs-integer color rounding",
+    };
+    /// Dense image sampling and GPU frames composited around a bounded CPU island.
+    const PARITY_COMPLEX_SAMPLING: ParityTolerance = ParityTolerance {
+        mean: 4.0,
+        outlier_above: 32,
+        outlier_fraction: 0.09,
+        rationale:
+            "dense scaled textures, CPU-island readback and composites differ at sample boundaries",
+    };
+    /// Dense text at subpixel-scaled sizes and positions.
+    const PARITY_COMPLEX_TEXT: ParityTolerance = ParityTolerance {
+        mean: 8.0,
+        outlier_above: 32,
+        outlier_fraction: 0.08,
+        rationale: "80 subpixel-scaled text nodes accumulate CPU-path versus glyph-atlas rasterization differences",
+    };
+
+    #[derive(Clone, Copy, Debug)]
+    enum ExpectedPath {
+        /// All frames render on the GPU with no bounded CPU island.
+        GpuOnly,
+        /// All frames render on the GPU with a bounded CPU island.
+        GpuWithIsland,
+        /// Every frame uses the whole-frame CPU fallback for this category.
+        CpuFallback(GpuFallbackCategory),
+    }
+
+    impl ExpectedPath {
+        fn label(self) -> &'static str {
+            match self {
+                Self::GpuOnly => "gpu_only",
+                Self::GpuWithIsland => "gpu_with_island",
+                Self::CpuFallback(GpuFallbackCategory::TextureLimit) => {
+                    "cpu_fallback_texture_limit"
+                }
+                Self::CpuFallback(GpuFallbackCategory::OffscreenComposite) => {
+                    "cpu_fallback_offscreen_composite"
+                }
+                Self::CpuFallback(GpuFallbackCategory::UnsupportedContent) => {
+                    "cpu_fallback_unsupported_content"
+                }
+                Self::CpuFallback(_) => "cpu_fallback_other",
+            }
+        }
+
+        fn strict_behavior(self) -> StrictBehavior {
+            match self {
+                Self::GpuOnly => StrictBehavior::Ok,
+                Self::GpuWithIsland => StrictBehavior::Refuse("cpu_island"),
+                Self::CpuFallback(category) => StrictBehavior::Refuse(category.as_str()),
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum StrictBehavior {
+        Ok,
+        Refuse(&'static str),
+    }
+
+    struct SceneSpec {
+        name: &'static str,
+        description: &'static str,
+        build: SceneFn,
+        expected: ExpectedPath,
+        parity: ParityTolerance,
+    }
+
+    const SCENES: &[SceneSpec] = &[
+        SceneSpec {
+            name: "vector_grid",
+            description: "350 rounded, stroked rects",
+            build: vector_grid,
+            expected: ExpectedPath::GpuOnly,
+            parity: PARITY_COMPLEX_EDGES,
+        },
+        SceneSpec {
+            name: "gradients_paths",
+            description: "linear/radial gradients and 24 curved SVG paths",
+            build: gradients_paths,
+            expected: ExpectedPath::GpuOnly,
+            parity: PARITY_EDGES,
+        },
+        SceneSpec {
+            name: "blend_basic",
+            description: "Multiply, Screen, Darken and Lighten layers",
+            build: blend_basic,
+            expected: ExpectedPath::GpuOnly,
+            parity: PARITY_COMPLEX_COLOR,
+        },
+        SceneSpec {
+            name: "text_80",
+            description: "80 text nodes through the glyph atlas",
+            build: text_80,
+            expected: ExpectedPath::GpuOnly,
+            parity: PARITY_COMPLEX_TEXT,
+        },
+        SceneSpec {
+            name: "media_images",
+            description: "12 scaled images from one PNG",
+            build: media_images,
+            expected: ExpectedPath::GpuOnly,
+            parity: PARITY_COMPLEX_SAMPLING,
+        },
+        SceneSpec {
+            name: "overlap_image_layer",
+            description:
+                "trailing translucent layer with overlapping images (3-pass offscreen composite)",
+            build: overlap_image_layer,
+            expected: ExpectedPath::GpuOnly,
+            parity: PARITY_SAMPLING,
+        },
+        SceneSpec {
+            name: "vfx_blur_layer",
+            description: "layer with a GPU compute blur",
+            build: vfx_blur_layer,
+            expected: ExpectedPath::GpuOnly,
+            parity: PARITY_SAMPLING,
+        },
+        SceneSpec {
+            name: "vfx_hue_rotate",
+            description: "layer with a GPU color effect",
+            build: vfx_hue_rotate,
+            expected: ExpectedPath::GpuOnly,
+            parity: PARITY_COLOR,
+        },
+        SceneSpec {
+            name: "vfx_vignette",
+            description: "layer with a GPU vignette filter",
+            build: vfx_vignette,
+            expected: ExpectedPath::GpuOnly,
+            parity: PARITY_COLOR,
+        },
+        SceneSpec {
+            name: "mixed_noise_island",
+            description: "fractal noise as a bounded CPU island in a GPU frame",
+            build: mixed_noise_island,
+            expected: ExpectedPath::GpuWithIsland,
+            parity: PARITY_COMPLEX_SAMPLING,
+        },
+        SceneSpec {
+            name: "mixed_unsharp",
+            description: "unsharp-mask layer, a whole-frame CPU fallback",
+            build: mixed_unsharp,
+            expected: ExpectedPath::CpuFallback(GpuFallbackCategory::UnsupportedContent),
+            parity: PARITY_EXACT,
+        },
+        SceneSpec {
+            name: "fallback_offscreen_layer",
+            description: "non-trailing overlapping image layer, offscreen-composite CPU fallback",
+            build: fallback_offscreen_layer,
+            expected: ExpectedPath::CpuFallback(GpuFallbackCategory::OffscreenComposite),
+            parity: PARITY_EXACT,
+        },
+    ];
 
     /// Everything a scene builder needs for one frame.
     struct SceneInput<'a> {
@@ -78,37 +289,6 @@ mod bench {
             self.height / 1080.0
         }
     }
-
-    /// Benchmark corpus: name, what it exercises, builder.
-    const SCENES: &[(&str, &str, SceneFn)] = &[
-        ("vector_grid", "350 rounded, stroked rects", vector_grid),
-        ("text_80", "80 text nodes through the glyph atlas", text_80),
-        (
-            "media_images",
-            "12 scaled images from one PNG",
-            media_images,
-        ),
-        (
-            "vfx_blur_layer",
-            "layer with a GPU compute blur",
-            vfx_blur_layer,
-        ),
-        (
-            "vfx_hue_rotate",
-            "layer with a GPU color effect",
-            vfx_hue_rotate,
-        ),
-        (
-            "mixed_noise_island",
-            "fractal noise as a bounded CPU island in a GPU frame",
-            mixed_noise_island,
-        ),
-        (
-            "mixed_unsharp",
-            "unsharp-mask layer, a whole-frame CPU fallback",
-            mixed_unsharp,
-        ),
-    ];
 
     fn rect(x: f32, y: f32, w: f32, h: f32, fill: Color, s: f32) -> SceneNode {
         SceneNode::Rect {
@@ -187,6 +367,190 @@ mod bench {
         scene
     }
 
+    fn gradients_paths(input: &SceneInput) -> Scene {
+        let (w, h, s) = (input.width, input.height, input.s());
+        let mut nodes = vec![
+            SceneNode::LinearGradient {
+                x: 0.0,
+                y: 0.0,
+                w,
+                h,
+                angle_deg: 35.0 + (input.frame % 8) as f32 * 2.0,
+                stops: vec![
+                    GradientStop {
+                        position: 0.0,
+                        color: Color::rgb(12, 18, 40),
+                    },
+                    GradientStop {
+                        position: 0.5,
+                        color: Color::rgb(56, 42, 112),
+                    },
+                    GradientStop {
+                        position: 1.0,
+                        color: Color::rgb(150, 42, 96),
+                    },
+                ],
+            },
+            SceneNode::RadialGradient {
+                cx: w * 0.5,
+                cy: h * 0.5,
+                r: h * 0.42,
+                stops: vec![
+                    GradientStop {
+                        position: 0.0,
+                        color: Color::rgba(255, 255, 255, 90),
+                    },
+                    GradientStop {
+                        position: 1.0,
+                        color: Color::rgba(255, 255, 255, 0),
+                    },
+                ],
+            },
+        ];
+        for index in 0..24u32 {
+            let col = index % 6;
+            let row = index / 6;
+            let cx = (col as f32 + 0.5) * w / 6.0 + (input.frame % 8) as f32 * s;
+            let cy = (row as f32 + 0.5) * h / 4.0;
+            let rx = w / 16.0;
+            let ry = h / 14.0;
+            let d = format!(
+                "M {:.2} {:.2} C {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} C {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} Z",
+                cx - rx,
+                cy,
+                cx - rx,
+                cy - ry,
+                cx + rx,
+                cy - ry,
+                cx + rx,
+                cy,
+                cx + rx,
+                cy + ry,
+                cx - rx,
+                cy + ry,
+                cx - rx,
+                cy,
+            );
+            nodes.push(SceneNode::Path {
+                d,
+                fill: Some(Color::rgba(
+                    (60 + col * 28) as u8,
+                    (90 + row * 35) as u8,
+                    (200 - col * 15) as u8,
+                    170,
+                )),
+                stroke: Some(Color::rgba(235, 240, 255, 180)),
+                stroke_width: 3.0 * s,
+                opacity: 0.9,
+            });
+        }
+        Scene { nodes }
+    }
+
+    fn blend_basic(input: &SceneInput) -> Scene {
+        let s = input.s();
+        let mut scene = vector_grid(input);
+        scene.nodes.truncate(1);
+        let modes = [
+            BlendMode::Multiply,
+            BlendMode::Screen,
+            BlendMode::Darken,
+            BlendMode::Lighten,
+        ];
+        for (index, mode) in modes.into_iter().enumerate() {
+            let ox = (120.0 + index as f32 * 250.0 + (input.frame % 8) as f32 * 2.0) * s;
+            let oy = 250.0 * s;
+            let children = vec![
+                rect(
+                    ox,
+                    oy,
+                    420.0 * s,
+                    420.0 * s,
+                    Color::rgba((70 + index as u8 * 35).min(255), 120, 220, 205),
+                    s,
+                ),
+                rect(
+                    ox + 140.0 * s,
+                    oy + 130.0 * s,
+                    420.0 * s,
+                    420.0 * s,
+                    Color::rgba(232, (85 + index as u8 * 30).min(255), 72, 185),
+                    s,
+                ),
+            ];
+            scene.nodes.push(SceneNode::Layer {
+                opacity: 1.0,
+                blend_mode: mode,
+                clip: None,
+                mask: None,
+                mask_mode: MaskMode::Alpha,
+                filters: Vec::new(),
+                shadow: None,
+                children,
+            });
+        }
+        Scene { nodes: scene.nodes }
+    }
+
+    fn overlapping_image_layer(input: &SceneInput, opacity: f32) -> SceneNode {
+        let s = input.s();
+        let offset = (input.frame % 8) as f32 * s;
+        SceneNode::Layer {
+            opacity,
+            blend_mode: BlendMode::Normal,
+            clip: None,
+            mask: None,
+            mask_mode: MaskMode::Alpha,
+            filters: Vec::new(),
+            shadow: None,
+            children: vec![
+                SceneNode::Image {
+                    src: input.image.to_string(),
+                    x: 120.0 * s + offset,
+                    y: 140.0 * s,
+                    w: 900.0 * s,
+                    h: 620.0 * s,
+                    fit: ImageFit::Cover,
+                    opacity: 1.0,
+                },
+                SceneNode::Image {
+                    src: input.image.to_string(),
+                    x: 430.0 * s + offset,
+                    y: 300.0 * s,
+                    w: 900.0 * s,
+                    h: 620.0 * s,
+                    fit: ImageFit::Cover,
+                    opacity: 1.0,
+                },
+            ],
+        }
+    }
+
+    fn overlap_image_layer(input: &SceneInput) -> Scene {
+        let mut scene = vector_grid(input);
+        scene.nodes.truncate(1);
+        scene.nodes.push(overlapping_image_layer(input, 0.85));
+        scene
+    }
+
+    fn fallback_offscreen_layer(input: &SceneInput) -> Scene {
+        let s = input.s();
+        let mut scene = vector_grid(input);
+        scene.nodes.truncate(1);
+        scene.nodes.push(overlapping_image_layer(input, 0.8));
+        // Keep the overlapping layer away from the trailing position so the
+        // backend reports the whole-frame offscreen-composite fallback.
+        scene.nodes.push(rect(
+            80.0 * s,
+            80.0 * s,
+            260.0 * s,
+            150.0 * s,
+            Color::rgb(240, 235, 220),
+            s,
+        ));
+        scene
+    }
+
     fn layer_with(input: &SceneInput, filters: Vec<SceneFilter>) -> Scene {
         let s = input.s();
         let mut scene = vector_grid(input);
@@ -222,6 +586,17 @@ mod bench {
 
     fn vfx_hue_rotate(input: &SceneInput) -> Scene {
         layer_with(input, vec![SceneFilter::HueRotate { degrees: 40.0 }])
+    }
+
+    fn vfx_vignette(input: &SceneInput) -> Scene {
+        layer_with(
+            input,
+            vec![SceneFilter::Vignette {
+                offset: 0.35,
+                darkness: 0.65,
+                roundness: 0.5,
+            }],
+        )
     }
 
     fn mixed_noise_island(input: &SceneInput) -> Scene {
@@ -261,7 +636,7 @@ mod bench {
         frames: u32,
         runs: u32,
         resolutions: Vec<(String, u32, u32)>,
-        scenes: Vec<&'static (&'static str, &'static str, SceneFn)>,
+        scenes: Vec<&'static SceneSpec>,
         out: Option<PathBuf>,
     }
 
@@ -286,7 +661,7 @@ mod bench {
     fn parse_options(args: &[String]) -> Result<Options, String> {
         let mut options = Options {
             frames: 30,
-            runs: 3,
+            runs: 5,
             resolutions: ["720p", "1080p", "4k"]
                 .iter()
                 .map(|r| parse_resolution(r))
@@ -328,7 +703,7 @@ mod bench {
                         .map(|name| {
                             SCENES
                                 .iter()
-                                .find(|(n, _, _)| *n == name.trim())
+                                .find(|spec| spec.name == name.trim())
                                 .ok_or_else(|| format!("unknown scene '{name}'"))
                         })
                         .collect::<Result<_, _>>()?;
@@ -394,6 +769,7 @@ mod bench {
         frames_per_run: u32,
         warm_runs: u32,
         fps: f64,
+        frame_times_scope: &'static str,
         gpu_path: &'static str,
         cpu_reference: &'static str,
         encode: &'static str,
@@ -486,27 +862,79 @@ mod bench {
         gpu_warm_fps: Range,
         /// Median GPU FPS over median CPU FPS.
         median_speedup: f64,
+        /// Per-pair warm FPS ratio: GPU FPS / CPU FPS.
+        paired_speedups: Vec<f64>,
+        /// Median of `paired_speedups`.
+        median_paired_speedup: f64,
+        /// Geometric mean of `paired_speedups`.
+        speedup_geomean: f64,
+        /// 95% confidence interval on the geometric mean speedup (Student t on
+        /// paired log ratios), when there are at least two pairs.
+        speedup_ci95: Option<[f64; 2]>,
         gpu_frame_coverage: f64,
-        /// `gpu_faster` or `cpu_faster` when there are at least 3 warm pairs and one
-        /// side's slowest run beats the other's fastest by more than 5%; otherwise
-        /// `inconclusive`.
+        /// Bounded CPU-island pixels divided by all pixels rendered by warm GPU runs.
+        cpu_island_pixel_share: f64,
+        /// `gpu_faster` or `cpu_faster` only with at least five warm pairs and a
+        /// 95% speedup interval clearing a 5% margin; otherwise `inconclusive`.
         verdict: &'static str,
+    }
+
+    #[derive(Serialize)]
+    struct ParityFrame {
+        frame: u32,
+        mean_abs_diff: f64,
+        max_channel_diff: u8,
+        outlier_fraction: f64,
+    }
+
+    #[derive(Serialize)]
+    struct ParityReport {
+        frames: Vec<ParityFrame>,
+        tolerance_mean_abs_diff: f64,
+        tolerance_outlier_above: u8,
+        tolerance_outlier_fraction: f64,
+        tolerance_rationale: &'static str,
+        worst_mean_abs_diff: f64,
+        worst_outlier_fraction: f64,
+        passed: bool,
+    }
+
+    #[derive(Serialize)]
+    struct StrictGpuCheck {
+        expected: String,
+        observed: String,
+        detail: String,
+        passed: bool,
+    }
+
+    #[derive(Serialize)]
+    struct Gates {
+        coverage_passed: bool,
+        parity_passed: bool,
+        strict_gpu_passed: bool,
+        passed: bool,
+        failures: Vec<String>,
+        parity: ParityReport,
+        strict_gpu: StrictGpuCheck,
     }
 
     #[derive(Serialize)]
     struct Case {
         scene: &'static str,
         description: &'static str,
+        expected_path: &'static str,
         resolution: String,
         width: u32,
         height: u32,
         runs: Vec<Run>,
         summary: Summary,
+        gates: Gates,
     }
 
     #[derive(Serialize)]
     struct Artifact {
         metadata: Metadata,
+        all_gates_passed: bool,
         cases: Vec<Case>,
     }
 
@@ -663,7 +1091,34 @@ mod bench {
         Ok(path.to_string_lossy().into_owned())
     }
 
-    fn summarize(runs: &[Run]) -> Summary {
+    fn median_of(mut values: Vec<f64>) -> f64 {
+        if values.is_empty() {
+            return 0.0;
+        }
+        values.sort_by(f64::total_cmp);
+        let n = values.len();
+        if n % 2 == 1 {
+            values[n / 2]
+        } else {
+            (values[n / 2 - 1] + values[n / 2]) / 2.0
+        }
+    }
+
+    /// Two-sided 95% Student-t critical value.
+    fn t_critical_95(degrees_of_freedom: usize) -> f64 {
+        const TABLE: [f64; 30] = [
+            12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179,
+            2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064,
+            2.060, 2.056, 2.052, 2.048, 2.045, 2.042,
+        ];
+        match degrees_of_freedom {
+            0 => f64::INFINITY,
+            1..=30 => TABLE[degrees_of_freedom - 1],
+            _ => 2.042,
+        }
+    }
+
+    fn summarize(runs: &[Run], width: u32, height: u32) -> Summary {
         let warm = |backend: &str| -> Vec<f64> {
             runs.iter()
                 .filter(|run| run.phase == "warm" && run.backend == backend)
@@ -672,32 +1127,281 @@ mod bench {
         };
         let cpu = Range::of(warm("cpu"));
         let gpu = Range::of(warm("wgpu"));
-        let coverage = {
-            let (gpu_frames, fallback) = runs
-                .iter()
-                .filter(|run| run.phase == "warm")
-                .filter_map(|run| run.gpu.as_ref())
-                .fold((0, 0), |(g, f), d| {
-                    (g + d.gpu_frames, f + d.cpu_fallback_frames)
-                });
-            gpu_frames as f64 / (gpu_frames + fallback).max(1) as f64
-        };
-        let paired_runs = warm("cpu").len().min(warm("wgpu").len());
-        let verdict = if paired_runs < MIN_PAIRS_FOR_VERDICT {
-            "inconclusive"
-        } else if gpu.min > cpu.max * (1.0 + VERDICT_MARGIN) {
-            "gpu_faster"
-        } else if cpu.min > gpu.max * (1.0 + VERDICT_MARGIN) {
-            "cpu_faster"
+
+        let warm_gpu_runs: Vec<&Run> = runs
+            .iter()
+            .filter(|run| run.phase == "warm" && run.backend == "wgpu")
+            .collect();
+        let warm_cpu_runs: Vec<&Run> = runs
+            .iter()
+            .filter(|run| run.phase == "warm" && run.backend == "cpu")
+            .collect();
+        let paired_speedups: Vec<f64> = warm_gpu_runs
+            .iter()
+            .filter_map(|gpu_run| {
+                warm_cpu_runs
+                    .iter()
+                    .find(|run| run.run == gpu_run.run)
+                    .map(|cpu_run| gpu_run.fps / cpu_run.fps)
+            })
+            .collect();
+        let median_paired_speedup = median_of(paired_speedups.clone());
+        let mut logs: Vec<f64> = paired_speedups.iter().map(|ratio| ratio.ln()).collect();
+        let log_mean = if logs.is_empty() {
+            0.0
         } else {
-            "inconclusive"
+            logs.iter().sum::<f64>() / logs.len() as f64
+        };
+        let speedup_geomean = log_mean.exp();
+        let speedup_ci95 = if logs.len() >= 2 {
+            let variance = logs
+                .iter()
+                .map(|value| (value - log_mean).powi(2))
+                .sum::<f64>()
+                / (logs.len() - 1) as f64;
+            let half_width =
+                t_critical_95(logs.len() - 1) * variance.sqrt() / (logs.len() as f64).sqrt();
+            logs.sort_by(f64::total_cmp);
+            Some([(log_mean - half_width).exp(), (log_mean + half_width).exp()])
+        } else {
+            None
+        };
+
+        let (gpu_frames, fallback, island_pixels) = warm_gpu_runs
+            .iter()
+            .filter_map(|run| run.gpu.as_ref())
+            .fold((0u64, 0u64, 0u64), |(g, f, p), details| {
+                (
+                    g + details.gpu_frames,
+                    f + details.cpu_fallback_frames,
+                    p + details.cpu_island_pixels,
+                )
+            });
+        let coverage = gpu_frames as f64 / (gpu_frames + fallback).max(1) as f64;
+        let total_pixels = warm_gpu_runs
+            .iter()
+            .map(|run| u64::from(run.frames) * u64::from(width) * u64::from(height))
+            .sum::<u64>()
+            .max(1);
+        let island_share = island_pixels as f64 / total_pixels as f64;
+
+        let verdict = match speedup_ci95 {
+            Some([low, _high])
+                if paired_speedups.len() >= MIN_PAIRS_FOR_VERDICT && low > 1.0 + VERDICT_MARGIN =>
+            {
+                "gpu_faster"
+            }
+            Some([_, high])
+                if paired_speedups.len() >= MIN_PAIRS_FOR_VERDICT
+                    && high < 1.0 / (1.0 + VERDICT_MARGIN) =>
+            {
+                "cpu_faster"
+            }
+            _ => "inconclusive",
         };
         Summary {
             median_speedup: gpu.median / cpu.median,
             cpu_warm_fps: cpu,
             gpu_warm_fps: gpu,
+            paired_speedups,
+            median_paired_speedup,
+            speedup_geomean,
+            speedup_ci95,
             gpu_frame_coverage: coverage,
+            cpu_island_pixel_share: island_share,
             verdict,
+        }
+    }
+
+    fn check_coverage(
+        expected: ExpectedPath,
+        runs: &[Run],
+        frames: u32,
+        failures: &mut Vec<String>,
+    ) {
+        for run in runs.iter().filter(|run| run.backend == "wgpu") {
+            let Some(gpu) = run.gpu.as_ref() else {
+                failures.push(format!(
+                    "{} run {}: missing GPU telemetry",
+                    run.phase, run.run
+                ));
+                continue;
+            };
+            let label = format!("{} run {}", run.phase, run.run);
+            if run.frames != frames {
+                failures.push(format!(
+                    "{label}: rendered {} frames, expected {frames}",
+                    run.frames
+                ));
+            }
+            match expected {
+                ExpectedPath::GpuOnly => {
+                    if gpu.gpu_frames != u64::from(frames)
+                        || gpu.cpu_fallback_frames != 0
+                        || gpu.fallback.total() != 0
+                        || gpu.cpu_island_frames != 0
+                    {
+                        failures.push(format!(
+                            "{label}: expected all {frames} frames on GPU without islands; got gpu_frames={}, cpu_fallback_frames={}, fallback_total={}, cpu_island_frames={}",
+                            gpu.gpu_frames,
+                            gpu.cpu_fallback_frames,
+                            gpu.fallback.total(),
+                            gpu.cpu_island_frames
+                        ));
+                    }
+                }
+                ExpectedPath::GpuWithIsland => {
+                    if gpu.gpu_frames != u64::from(frames)
+                        || gpu.cpu_fallback_frames != 0
+                        || gpu.fallback.total() != 0
+                        || gpu.cpu_island_frames == 0
+                    {
+                        failures.push(format!(
+                            "{label}: expected all {frames} frames on GPU with a bounded CPU island; got gpu_frames={}, cpu_fallback_frames={}, fallback_total={}, cpu_island_frames={}",
+                            gpu.gpu_frames,
+                            gpu.cpu_fallback_frames,
+                            gpu.fallback.total(),
+                            gpu.cpu_island_frames
+                        ));
+                    }
+                }
+                ExpectedPath::CpuFallback(category) => {
+                    if gpu.gpu_frames != 0
+                        || gpu.cpu_fallback_frames != u64::from(frames)
+                        || gpu.fallback.total() != u64::from(frames)
+                        || gpu.fallback.get(category) != u64::from(frames)
+                    {
+                        failures.push(format!(
+                            "{label}: expected all {frames} frames to fall back to CPU as {category}; got gpu_frames={}, cpu_fallback_frames={}, fallback={:?}",
+                            gpu.gpu_frames, gpu.cpu_fallback_frames, gpu.fallback
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    fn verify_parity(
+        cpu: &TinySkiaBackend,
+        gpu: &WgpuBackend,
+        work: &Workload,
+        tolerance: ParityTolerance,
+    ) -> Result<ParityReport, String> {
+        let mut frames = vec![0, work.frames / 2, work.frames.saturating_sub(1)];
+        frames.sort_unstable();
+        frames.dedup();
+        let mut checked = Vec::with_capacity(frames.len());
+        for frame in frames {
+            let scene = work.scene(frame);
+            let config = work.config(frame);
+            let expected = cpu
+                .render_frame(&scene, &config)
+                .map_err(|error| format!("CPU parity render failed at frame {frame}: {error}"))?;
+            let actual = gpu
+                .render_frame(&scene, &config)
+                .map_err(|error| format!("GPU parity render failed at frame {frame}: {error}"))?;
+            if expected.dimensions() != actual.dimensions() {
+                return Err(format!(
+                    "parity dimensions differ at frame {frame}: CPU {:?}, GPU {:?}",
+                    expected.dimensions(),
+                    actual.dimensions()
+                ));
+            }
+            let expected_raw = expected.as_raw();
+            let actual_raw = actual.as_raw();
+            let mut total_queue: u64 = 0;
+            let mut max_channel_diff = 0u8;
+            let mut outlier_pixels = 0u64;
+            for (expected_pixel, actual_pixel) in
+                expected_raw.chunks_exact(4).zip(actual_raw.chunks_exact(4))
+            {
+                let mut pixel_worst = 0u8;
+                for (a, b) in expected_pixel.iter().zip(actual_pixel) {
+                    let diff = a.abs_diff(*b);
+                    total_queue += u64::from(diff);
+                    pixel_worst = pixel_worst.max(diff);
+                }
+                max_channel_diff = max_channel_diff.max(pixel_worst);
+                if pixel_worst > tolerance.outlier_above {
+                    outlier_pixels += 1;
+                }
+            }
+            let pixel_count = expected_raw.len().max(4) / 4;
+            let mean_abs_diff = total_queue as f64 / expected_raw.len().max(1) as f64;
+            let outlier_fraction = outlier_pixels as f64 / pixel_count as f64;
+            checked.push(ParityFrame {
+                frame,
+                mean_abs_diff,
+                max_channel_diff,
+                outlier_fraction,
+            });
+        }
+        let worst_mean_abs_diff = checked
+            .iter()
+            .map(|entry| entry.mean_abs_diff)
+            .fold(0.0, f64::max);
+        let worst_outlier_fraction = checked
+            .iter()
+            .map(|entry| entry.outlier_fraction)
+            .fold(0.0, f64::max);
+        Ok(ParityReport {
+            passed: checked.iter().all(|entry| {
+                entry.mean_abs_diff <= tolerance.mean
+                    && entry.outlier_fraction <= tolerance.outlier_fraction
+            }),
+            frames: checked,
+            tolerance_mean_abs_diff: tolerance.mean,
+            tolerance_outlier_above: tolerance.outlier_above,
+            tolerance_outlier_fraction: tolerance.outlier_fraction,
+            tolerance_rationale: tolerance.rationale,
+            worst_mean_abs_diff,
+            worst_outlier_fraction,
+        })
+    }
+
+    fn verify_strict_gpu(
+        strict_gpu: &WgpuBackend,
+        work: &Workload,
+        expected: ExpectedPath,
+    ) -> StrictGpuCheck {
+        let result = strict_gpu.render_frame(&work.scene(0), &work.config(0));
+        let (expected_label, observed, detail, passed) = match expected.strict_behavior() {
+            StrictBehavior::Ok => {
+                let (observed, detail, passed) = match result {
+                    Ok(_) => (
+                        "ok".to_string(),
+                        "frame rendered in strict GPU mode".into(),
+                        true,
+                    ),
+                    Err(error) => ("error".to_string(), error.to_string(), false),
+                };
+                ("ok".to_string(), observed, detail, passed)
+            }
+            StrictBehavior::Refuse(marker) => {
+                let (observed, detail, passed) = match result {
+                    Err(error) => {
+                        let detail = error.to_string();
+                        let passed = detail.contains(marker) && detail.contains("strict GPU mode");
+                        (
+                            if passed { "refused" } else { "error" }.to_string(),
+                            detail,
+                            passed,
+                        )
+                    }
+                    Ok(_) => (
+                        "rendered".to_string(),
+                        "frame rendered despite strict GPU mode".into(),
+                        false,
+                    ),
+                };
+                (format!("refuse:{marker}"), observed, detail, passed)
+            }
+        };
+        StrictGpuCheck {
+            expected: expected_label,
+            observed,
+            detail,
+            passed,
         }
     }
 
@@ -756,10 +1460,12 @@ mod bench {
             frames_per_run: options.frames,
             warm_runs: options.runs,
             fps: FPS,
+            frame_times_scope:
+                "GPU: per-frame render_stream latency; CPU: per-frame worker service time, not wall-clock latency",
             gpu_path: "WgpuBackend::render_stream (the CLI --backend gpu path), RGBA readback",
             cpu_reference:
-                "TinySkiaBackend::render_frame, frames in parallel on cpu_threads threads \
-                            (like --backend native)",
+                "TinySkiaBackend::new().render_frame, frames in parallel on cpu_threads threads \
+                            (like --backend native, system font loaded)",
             encode: "not measured: frames are read back and dropped",
             hardware_utilization: None,
             hardware_utilization_note:
@@ -769,12 +1475,18 @@ mod bench {
         if metadata.build_profile == "debug" {
             eprintln!("gpu_profile: debug build; pass --release for representative numbers");
         }
+        let strict_gpu = WgpuBackend::new()
+            .map_err(|error| format!("GPU backend unavailable: {error}"))?
+            .with_strict_gpu(true);
+        let parity_gpu =
+            WgpuBackend::new().map_err(|error| format!("GPU backend unavailable: {error}"))?;
 
         let mut cases = Vec::new();
+        let mut all_gates_passed = true;
         for (resolution, width, height) in &options.resolutions {
-            for &&(name, description, build) in &options.scenes {
+            for spec in &options.scenes {
                 let work = Workload {
-                    build,
+                    build: spec.build,
                     width: *width,
                     height: *height,
                     frames: options.frames,
@@ -782,7 +1494,7 @@ mod bench {
                 };
                 let mut runs = Vec::new();
 
-                let cpu = TinySkiaBackend::headless();
+                let cpu = TinySkiaBackend::new();
                 let mut cold = run_cpu(&cpu, &work)?;
                 cold.phase = "cold";
                 runs.push(cold);
@@ -812,29 +1524,76 @@ mod bench {
                     }
                 }
 
-                let summary = summarize(&runs);
+                let mut failures = Vec::new();
+                check_coverage(spec.expected, &runs, options.frames, &mut failures);
+                let coverage_passed = failures.is_empty();
+
+                let parity_cpu = TinySkiaBackend::new();
+                let parity = verify_parity(&parity_cpu, &parity_gpu, &work, spec.parity)?;
+                if !parity.passed {
+                    failures.push(format!(
+                        "parity failed: worst mean abs diff {:.3} (tolerance {:.3}), worst outlier fraction {:.4} (tolerance {:.4} above channel diff {})",
+                        parity.worst_mean_abs_diff,
+                        parity.tolerance_mean_abs_diff,
+                        parity.worst_outlier_fraction,
+                        parity.tolerance_outlier_fraction,
+                        parity.tolerance_outlier_above
+                    ));
+                }
+                let strict_gpu_check = verify_strict_gpu(&strict_gpu, &work, spec.expected);
+                if !strict_gpu_check.passed {
+                    failures.push(format!(
+                        "strict GPU check failed: expected {}, observed {} ({})",
+                        strict_gpu_check.expected,
+                        strict_gpu_check.observed,
+                        strict_gpu_check.detail
+                    ));
+                }
+                let gates = Gates {
+                    coverage_passed,
+                    parity_passed: parity.passed,
+                    strict_gpu_passed: strict_gpu_check.passed,
+                    passed: failures.is_empty(),
+                    failures,
+                    parity,
+                    strict_gpu: strict_gpu_check,
+                };
+                all_gates_passed &= gates.passed;
+
+                let summary = summarize(&runs, *width, *height);
                 eprintln!(
-                    "{resolution:>6} {name:<20} cpu {:>7.1} fps  gpu {:>7.1} fps  x{:<5.2} coverage {:>5.1}%  {}",
+                    "{resolution:>6} {:<26} cpu {:>7.1} fps  gpu {:>7.1} fps  x{:<5.2} coverage {:>5.1}%  gates {}  {}",
+                    spec.name,
                     summary.cpu_warm_fps.median,
                     summary.gpu_warm_fps.median,
                     summary.median_speedup,
                     summary.gpu_frame_coverage * 100.0,
+                    if gates.passed { "pass" } else { "FAIL" },
                     summary.verdict,
                 );
+                for failure in &gates.failures {
+                    eprintln!("  gate failure: {failure}");
+                }
                 cases.push(Case {
-                    scene: name,
-                    description,
+                    scene: spec.name,
+                    description: spec.description,
+                    expected_path: spec.expected.label(),
                     resolution: resolution.clone(),
                     width: *width,
                     height: *height,
                     runs,
                     summary,
+                    gates,
                 });
             }
         }
         let _ = std::fs::remove_dir_all(&scratch);
 
-        let artifact = Artifact { metadata, cases };
+        let artifact = Artifact {
+            metadata,
+            all_gates_passed,
+            cases,
+        };
         let json = serde_json::to_string_pretty(&artifact)
             .map_err(|error| format!("cannot serialize the artifact: {error}"))?;
         match &options.out {
@@ -848,6 +1607,9 @@ mod bench {
                 eprintln!("gpu_profile: wrote {}", path.display());
             }
             None => println!("{json}"),
+        }
+        if !all_gates_passed {
+            return Err("one or more correctness/coverage gates failed; see the artifact".into());
         }
         Ok(())
     }

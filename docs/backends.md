@@ -74,16 +74,25 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
 
   ```sh
   cargo run --release -p rust-motion-rasterizer --features gpu --example gpu_profile -- \
-      --resolutions 720p,1080p,4k --frames 30 --runs 3 --out gpu-bench.json
+      --resolutions 720p,1080p,4k --frames 30 --runs 5 --out gpu-bench.json
   ```
 
-  - **Scenes**: vector shapes, text, images, a GPU blur layer, a GPU color effect, a bounded CPU island and a whole-frame CPU fallback. `--scenes` picks a subset.
+  - **Scenes**: vector shapes, gradients and paths, basic blend layers, text, images, an offscreen-composite layer, GPU blur/color/vignette effects, a bounded CPU island and whole-frame CPU fallbacks for unsupported content and offscreen compositing. `--scenes` picks a subset, and every scene carries its expected GPU/fallback path.
   - **Runs**: each scene and resolution gets a cold run on fresh backends (GPU device creation is reported apart as `init_ms`), then `--runs` warm runs paired with the same inputs. Pairs alternate which backend goes first. The GPU side goes through `render_stream`, like `--backend gpu`. The CPU side renders frames in parallel on every core, like `--backend native`.
   - **Per run**: wall-clock FPS, frame-time p50/p95, upload and readback bytes, GPU frame coverage, fallback categories, CPU island area, GPU execution time from timestamp queries when the adapter has them, and the full stage profile.
   - **Metadata**: commit, build profile, features, OS, architecture and adapter. Video encoding and hardware utilization are not measured, and the artifact says so.
-  - **Summary**: a case is called `gpu_faster` or `cpu_faster` only with at least three warm pairs whose FPS ranges are more than 5% apart. Otherwise it is `inconclusive`.
+  - **Summary**: a case is called `gpu_faster` or `cpu_faster` only with at least five warm pairs and a 95% confidence interval on the paired log speedup that clears a 5% margin (`1.05` for GPU, `1/1.05` for CPU). Otherwise it is `inconclusive`.
+  - **Gates**: sampled frames must match the CPU reference within the parity tolerance, every run must match its scene's expected GPU/fallback path, and strict GPU mode must accept or refuse the scene as expected. A failed gate makes the example exit non-zero after writing the artifact.
 
-  CI runs a short 720p pass on lavapipe and WARP and uploads it with the conformance artifacts. Those numbers check that the benchmark works; they say nothing about speed.
+  The artifact schema, workload matrix and verdict rules are documented in
+  [`benchmarks/GPU_BENCHMARK_DESIGN.md`](../benchmarks/GPU_BENCHMARK_DESIGN.md).
+  Validate an artifact and recompute its summary with
+  `python3 benchmarks/check_gpu_bench.py gpu-bench.json` (add
+  `--require-hardware` before quoting a speedup).
+
+  CI runs a short 720p pass on lavapipe and WARP, validates the artifact with
+  `check_gpu_bench.py`, and uploads it with the conformance artifacts. Those
+  numbers check that the benchmark works; they say nothing about speed.
 
 ### 3.3 `browser` — Headless Browser & WebCodecs
 
