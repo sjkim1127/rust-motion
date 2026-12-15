@@ -5048,3 +5048,215 @@ fn box_blur_kernel_matches_the_direct_sum_for_any_radius() {
         }
     }
 }
+
+fn blur_layer_scene(frame: u32) -> Scene {
+    Scene {
+        nodes: vec![
+            SceneNode::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 64.0,
+                h: 64.0,
+                fill: Color::rgb(12, 16, 24),
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: 0.0,
+            },
+            SceneNode::Layer {
+                opacity: 1.0,
+                blend_mode: crate::scene::BlendMode::Normal,
+                clip: None,
+                mask: None,
+                mask_mode: crate::scene::MaskMode::Alpha,
+                filters: vec![crate::scene::SceneFilter::Blur { sigma: 1.5 }],
+                shadow: None,
+                children: vec![SceneNode::Rect {
+                    x: 8.0 + frame as f32 * 3.0,
+                    y: 16.0,
+                    w: 24.0,
+                    h: 24.0,
+                    fill: Color::rgb(200, 80, 120),
+                    stroke: None,
+                    stroke_width: 0.0,
+                    corner_radius: 0.0,
+                }],
+            },
+        ],
+    }
+}
+
+fn plain_rect_scene(frame: u32) -> Scene {
+    Scene {
+        nodes: vec![SceneNode::Rect {
+            x: 4.0 + frame as f32,
+            y: 4.0,
+            w: 40.0,
+            h: 30.0,
+            fill: Color::rgb(60, 200, 140),
+            stroke: None,
+            stroke_width: 0.0,
+            corner_radius: 6.0,
+        }],
+    }
+}
+
+#[test]
+fn general_dag_route_matches_plan_shapes() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping plan route test");
+        return;
+    };
+    let cfg = FrameConfig::new(64, 64, 0, 30.0);
+    let route = |scene: &Scene| {
+        let plan = gpu.compile_render_plan(scene, &cfg).unwrap();
+        super::executor::plan_uses_general_dag(&plan)
+    };
+    assert!(
+        route(&blur_layer_scene(0)),
+        "a blur layer needs compute passes"
+    );
+    assert!(
+        route(&noise_island_scene()),
+        "a bounded CPU island composites on the GPU"
+    );
+    assert!(
+        !route(&plain_rect_scene(0)),
+        "one raster pass is a fast path"
+    );
+    assert!(
+        !route(&unsharp_layer_scene()),
+        "a full-frame CPU island is a fast path"
+    );
+}
+
+#[test]
+fn stream_pipelines_multi_pass_frames_in_order() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping multi-pass pipelining test");
+        return;
+    };
+    let Ok(reference) = WgpuBackend::new() else {
+        return;
+    };
+    // Deferred multi-pass frames, ring frames, CPU fallback frames on worker
+    // threads and island frames, interleaved so every kind follows every other.
+    let scene_for = |frame: u32| match frame % 4 {
+        0 => blur_layer_scene(frame),
+        1 => plain_rect_scene(frame),
+        2 => unsharp_layer_scene(),
+        _ => noise_island_scene(),
+    };
+    let total = 12;
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+    gpu.render_stream(
+        total,
+        &|f| Ok(scene_for(f)),
+        &|f| FrameConfig::new(64, 64, f, 30.0),
+        &mut |f, rgba: &[u8]| {
+            frames.push((f, rgba.to_vec()));
+            Ok(())
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        frames.iter().map(|(f, _)| *f).collect::<Vec<_>>(),
+        (0..total).collect::<Vec<_>>()
+    );
+    for (f, streamed) in &frames {
+        let expected = reference
+            .render_frame(&scene_for(*f), &FrameConfig::new(64, 64, *f, 30.0))
+            .unwrap();
+        assert_eq!(
+            streamed,
+            expected.as_raw(),
+            "frame {f} differs from render_frame"
+        );
+    }
+    assert_eq!(
+        gpu.render_stats().cpu_fallback_frames,
+        3,
+        "the unsharp frames"
+    );
+    assert_eq!(gpu.cpu_island_frames(), 3, "the noise island frames");
+}
+
+#[test]
+fn pooled_multi_pass_textures_do_not_leak_earlier_frames() {
+    use crate::render_ir::{
+        CapabilityFlags, ClearOp, ColorMetadata, ExecutionPlan, PassId, PassNode, PassOp,
+        PixelFormat, RenderExecutor, RenderGraph, ResourceDesc, ResourceId, ResourceLifetime,
+        TextureUsage,
+    };
+
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping pooled texture test");
+        return;
+    };
+    let resource = |id, label: &str, size, lifetime| ResourceDesc {
+        id: ResourceId(id),
+        label: label.into(),
+        width: size,
+        height: size,
+        format: PixelFormat::Rgba8Unorm,
+        color: ColorMetadata::srgb_premultiplied(),
+        sample_count: 1,
+        usage: TextureUsage::RENDER_TARGET
+            .union(TextureUsage::SAMPLED)
+            .union(TextureUsage::COPY_SRC)
+            .union(TextureUsage::COPY_DST),
+        lifetime,
+    };
+    // A copy writes only its source's rectangle, so the rest of the output
+    // keeps whatever the texture held before.
+    let mut graph = RenderGraph::new(64, 64);
+    graph.add_resource(resource(0, "out", 64, ResourceLifetime::Output));
+    graph.add_resource(resource(1, "tile", 16, ResourceLifetime::Transient));
+    graph.set_output(ResourceId(0));
+    graph.add_pass(PassNode {
+        id: PassId(0),
+        label: "tile".into(),
+        op: PassOp::Raster2D {
+            scene: plain_rect_scene(0),
+            clear: ClearOp::Clear(Color::TRANSPARENT),
+            path_mask: None,
+        },
+        reads: Vec::new(),
+        writes: vec![ResourceId(1)],
+        order_deps: Vec::new(),
+        required_capabilities: CapabilityFlags::RASTER_2D_ANALYTIC,
+    });
+    graph.add_pass(PassNode {
+        id: PassId(1),
+        label: "place".into(),
+        op: PassOp::Copy {
+            source: ResourceId(1),
+            dst_origin: [16, 16],
+        },
+        reads: vec![ResourceId(1)],
+        writes: vec![ResourceId(0)],
+        order_deps: Vec::new(),
+        required_capabilities: CapabilityFlags::COPY_OP,
+    });
+    let plan = ExecutionPlan::compile(graph).expect("valid plan");
+    assert!(executor::plan_uses_general_dag(&plan));
+
+    let cfg = FrameConfig::new(64, 64, 0, 30.0);
+    // Blurred frames return opaque 64x64 textures to the pool.
+    for frame in 0..3 {
+        gpu.render_frame(&blur_layer_scene(frame), &cfg).unwrap();
+    }
+    let (reused, _) = gpu.execute_plan(&plan, &cfg).unwrap();
+    let (fresh, _) = WgpuBackend::new()
+        .unwrap()
+        .execute_plan(&plan, &cfg)
+        .unwrap();
+    assert_eq!(reused.as_raw(), fresh.as_raw());
+    assert!(
+        reused
+            .enumerate_pixels()
+            .filter(|(x, y, _)| !(16..32).contains(x) || !(16..32).contains(y))
+            .all(|(_, _, pixel)| pixel[3] == 0),
+        "pixels outside the copied tile must stay transparent"
+    );
+}

@@ -241,6 +241,66 @@ impl WgpuBackend {
         (texture, view)
     }
 
+    /// A color texture for the general multi-pass path: a pooled one when
+    /// available, or a new one. With `clear_into`, a pooled texture is cleared
+    /// to transparent, recorded there for the caller to submit before the
+    /// pass that first uses it; callers skip that when the first pass writes
+    /// every pixel anyway.
+    pub(crate) fn acquire_dag_texture(
+        &self,
+        width: u32,
+        height: u32,
+        label: &str,
+        clear_into: Option<&mut wgpu::CommandEncoder>,
+    ) -> (wgpu::Texture, wgpu::TextureView) {
+        let pooled = self
+            .dag_textures
+            .lock()
+            .ok()
+            .and_then(|mut pool| pool.get_mut(&(width, height)).and_then(Vec::pop));
+        let Some((texture, view)) = pooled else {
+            return self.create_compute_texture(width, height, label);
+        };
+        // New textures are zero-initialized by wgpu; a reused one holds the
+        // last frame's pixels, which a partial write would leave visible.
+        let Some(clears) = clear_into else {
+            return (texture, view);
+        };
+        let _clear = clears.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("dag_texture_clear"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        (texture, view)
+    }
+
+    /// Return a texture from [`WgpuBackend::acquire_dag_texture`] to the pool.
+    /// Work already submitted that uses it still runs first: the queue
+    /// executes in submission order, so a later frame's writes wait for it.
+    pub(crate) fn release_dag_texture(
+        &self,
+        width: u32,
+        height: u32,
+        texture: wgpu::Texture,
+        view: wgpu::TextureView,
+    ) {
+        // Enough for every color resource of one frame's plan at a size.
+        const MAX_POOLED_PER_SIZE: usize = 8;
+        if let Ok(mut pool) = self.dag_textures.lock() {
+            let entry = pool.entry((width, height)).or_default();
+            if entry.len() < MAX_POOLED_PER_SIZE {
+                entry.push((texture, view));
+            }
+        }
+    }
+
     pub(crate) fn upload_rgba_texture(
         &self,
         width: u32,

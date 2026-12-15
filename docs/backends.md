@@ -51,6 +51,7 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
   - Double-buffered command submission and readback pipeline for `render_stream`.
   - GPU texture cache for images and video frames, and a text atlas that holds each rendered string. The atlas is reset between frames when it fills up, so text that changes every frame stays on the GPU. When one frame holds more text than the atlas (dense text at 4K, for example), the atlas doubles, from 2048² up to 8192² or the adapter's texture limit, instead of sending the frame to the CPU.
   - Layer effects are encoded back to back and the host waits only for the final readback.
+  - In `render_stream`, frames with layer effects or bounded CPU islands are pipelined like plain frames: the stream submits the frame's passes, queues the copy into a ring readback buffer and moves on to the next frame, so readback overlaps later work. Intermediate textures are pooled per frame size and cleared before reuse.
 - **Selection policy**:
   - `--backend native` (the default) always uses the CPU rasterizer, which is the deterministic reference.
   - `--backend auto` uses the GPU when a hardware adapter initializes and renders on the native backend otherwise. A software adapter (lavapipe, WARP, SwiftShader) counts as unavailable. When `auto` settles for the CPU it prints the reason to stderr and reports it as `backend_fallback_reason` in the `--json` render result.

@@ -49,6 +49,33 @@ impl WgpuBackend {
         }
     }
 
+    /// Release frames a stream will not deliver: wait for their GPU work and
+    /// unmap their ring buffers so the slots can be used again. CPU frames
+    /// need nothing; their workers ended with the stream's thread scope.
+    pub(crate) fn abandon_pending(
+        &self,
+        pending: impl IntoIterator<Item = PendingFrame>,
+        res: &GpuFrameResources,
+    ) {
+        self.ctx.device.poll(wgpu::Maintain::Wait);
+        for frame in pending {
+            let PendingFrame::Gpu(in_flight) = frame else {
+                continue;
+            };
+            let slot = &res.slots[in_flight.slot_idx];
+            if matches!(in_flight.rx.try_recv(), Ok(Ok(()))) {
+                slot.readback.unmap();
+            }
+            if let (Some(query_rx), Some(buffer)) =
+                (in_flight.query_rx, slot.query_readback_buffer.as_ref())
+            {
+                if matches!(query_rx.try_recv(), Ok(Ok(()))) {
+                    buffer.unmap();
+                }
+            }
+        }
+    }
+
     #[allow(clippy::type_complexity)]
     pub(crate) fn drain_slot(
         &self,
@@ -167,14 +194,14 @@ impl WgpuBackend {
                 compile_encode_ns: in_flight.compile_encode_ns,
                 scene_compile_ns: in_flight.scene_compile_ns,
                 encode_submit_ns: in_flight.encode_submit_ns,
-                cpu_render_ns: 0,
+                cpu_render_ns: in_flight.cpu_render_ns,
                 submission_wait_ns,
                 gpu_exec_ns,
                 readback_ns,
                 readback_bytes: total_bytes as u64,
                 video_encode_ns,
                 total_frame_ns,
-                cpu_fallback: false,
+                cpu_fallback: in_flight.cpu_fallback,
             });
         }
 
