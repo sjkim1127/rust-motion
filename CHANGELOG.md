@@ -23,6 +23,7 @@
   - 4K: 145 → 262 fps (26 fps);
   - 8K: 32 → 61 fps (2.4 fps).
   Frames still reach the encoder in order, with the same bytes as `render_frame`. Scenes with a CPU island are limited by rendering the island on the CPU, and gain little.
+- **GPU streams render bounded CPU islands on worker threads.** A multi-pass frame with a CPU island (a node the GPU path does not draw, such as fractal noise, inside an otherwise GPU frame) rendered the island on the stream thread, one frame at a time. Islands now render on worker threads, several frames at once, like whole-frame CPU fallbacks, and each frame goes to the GPU as soon as its islands are ready. Frames still reach the encoder in order, with the same bytes as `render_frame`.
 
 ### Fixed
 

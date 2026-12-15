@@ -162,9 +162,91 @@ pub(crate) struct PendingCpuFrame {
     pub(crate) scene_eval_ns: u64,
 }
 
+/// A multi-pass frame whose CPU islands render on a worker thread. Once they
+/// are ready the stream submits its GPU passes and it becomes a
+/// [`PendingFrame::Gpu`] in the same queue position.
+pub(crate) struct PendingIslandFrame {
+    pub(crate) frame_idx: u32,
+    pub(crate) plan: crate::render_ir::ExecutionPlan,
+    pub(crate) cfg: crate::backend::FrameConfig,
+    pub(crate) rx: std::sync::mpsc::Receiver<
+        Result<super::executor::PrerenderedIslands, crate::backend::RasterError>,
+    >,
+    /// The worker's result once received.
+    pub(crate) ready:
+        Option<Result<super::executor::PrerenderedIslands, crate::backend::RasterError>>,
+    pub(crate) frame_started: std::time::Instant,
+    pub(crate) scene_eval_ns: u64,
+    pub(crate) plan_compile_ns: u64,
+}
+
+impl PendingIslandFrame {
+    /// Whether the islands rendered successfully, without waiting.
+    pub(crate) fn is_ready(&mut self) -> bool {
+        if self.ready.is_none() {
+            match self.rx.try_recv() {
+                Ok(result) => self.ready = Some(result),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.ready = Some(Err(self.worker_gone()));
+                }
+            }
+        }
+        matches!(self.ready, Some(Ok(_)))
+    }
+
+    /// The rendered islands, waiting for the worker if needed.
+    pub(crate) fn wait(
+        &mut self,
+    ) -> Result<super::executor::PrerenderedIslands, crate::backend::RasterError> {
+        match self.ready.take() {
+            Some(result) => result,
+            None => self.rx.recv().unwrap_or_else(|_| Err(self.worker_gone())),
+        }
+    }
+
+    fn worker_gone(&self) -> crate::backend::RasterError {
+        crate::backend::RasterError::Frame {
+            frame: self.frame_idx,
+            reason: "CPU island worker ended without a result".into(),
+        }
+    }
+}
+
 pub(crate) enum PendingFrame {
     Gpu(InFlight),
     Cpu(PendingCpuFrame),
+    Island(Box<PendingIslandFrame>),
+}
+
+impl PendingFrame {
+    /// Ring slot of a frame submitted to the GPU.
+    pub(crate) fn ring_slot(&self) -> Option<usize> {
+        match self {
+            Self::Gpu(in_flight) => Some(in_flight.slot_idx),
+            Self::Cpu(_) | Self::Island(_) => None,
+        }
+    }
+}
+
+/// What the stream knows about a frame before the executor runs it.
+pub(crate) struct DagFrameMeta {
+    pub(crate) frame_idx: u32,
+    pub(crate) frame_started: std::time::Instant,
+    pub(crate) scene_eval_ns: u64,
+    pub(crate) plan_compile_ns: u64,
+}
+
+/// Number of frames in `pending` that hold a ring slot.
+pub(crate) fn gpu_in_flight(pending: &std::collections::VecDeque<PendingFrame>) -> usize {
+    pending.iter().filter(|p| p.ring_slot().is_some()).count()
+}
+
+/// A ring slot no submitted frame in `pending` uses. Frames can take slots out
+/// of queue order (an island frame is submitted when its worker finishes), so
+/// slots are chosen by use rather than in rotation.
+pub(crate) fn free_ring_slot(pending: &std::collections::VecDeque<PendingFrame>) -> Option<usize> {
+    (0..RING_BUFFER_SIZE).find(|slot| !pending.iter().any(|p| p.ring_slot() == Some(*slot)))
 }
 
 pub(crate) type GpuResourcePool = Mutex<HashMap<(u32, u32), Arc<Mutex<GpuFrameResources>>>>;

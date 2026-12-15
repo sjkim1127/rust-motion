@@ -275,6 +275,7 @@ impl WgpuBackend {
         plan: &ExecutionPlan,
         config: &FrameConfig,
         defer_readback: bool,
+        mut islands: Option<PrerenderedIslands>,
     ) -> Result<(DagOutput, ExecutionReport), ExecutionError> {
         struct GpuSurface {
             texture: wgpu::Texture,
@@ -289,6 +290,9 @@ impl WgpuBackend {
 
         let is_profiling = self.is_profiling_enabled();
         let dag_start = Instant::now();
+        // Islands rendered ahead on a worker count as this frame's CPU time,
+        // but not as time spent here.
+        let prerendered_ns = islands.as_ref().map_or(0, |i| i.cpu_render_ns);
         let mut cpu_render_ns = 0u64;
         let mut surfaces: std::collections::BTreeMap<ResourceId, Surface> =
             std::collections::BTreeMap::new();
@@ -761,29 +765,18 @@ impl WgpuBackend {
                     };
                     let island_w = dst_surf.width;
                     let island_h = dst_surf.height;
-                    let mut pixmap = Pixmap::new(island_w, island_h).ok_or_else(|| {
-                        ExecutionError::ResourceAllocation {
-                            resource: dst_id,
-                            reason: "invalid CPU island dimensions".into(),
+                    let ready = islands.as_mut().and_then(|islands| islands.take(pid));
+                    let pixels = match ready {
+                        Some(pixels) => pixels,
+                        None => {
+                            let job =
+                                IslandJob::new(pid, scene, bounds.as_ref(), island_w, island_h);
+                            let island_start = Instant::now();
+                            let pixels = job.render(&self.fallback, config.fps)?;
+                            cpu_render_ns += island_start.elapsed().as_nanos() as u64;
+                            pixels
                         }
-                    })?;
-                    let island_nodes = if let Some(b) = bounds {
-                        vec![SceneNode::Group {
-                            transform: crate::scene::Transform2D::translate(-b.x, -b.y),
-                            opacity: 1.0,
-                            children: scene.nodes.clone(),
-                        }]
-                    } else {
-                        scene.nodes.clone()
                     };
-                    let island_start = Instant::now();
-                    self.fallback.render_nodes_into_pixmap(
-                        &mut pixmap,
-                        &island_nodes,
-                        config.fps,
-                    )?;
-                    cpu_render_ns += island_start.elapsed().as_nanos() as u64;
-                    let pixels = pixmap.take();
                     let upload_bytes = pixels.len() as u64;
                     self.ctx.queue.write_texture(
                         dst_surf.texture.as_image_copy(),
@@ -844,6 +837,7 @@ impl WgpuBackend {
         }
         let encode_submit_ns =
             (dag_start.elapsed().as_nanos() as u64).saturating_sub(cpu_render_ns);
+        let cpu_render_ns = cpu_render_ns + prerendered_ns;
         let report = ExecutionReport {
             backend_name: "wgpu",
             passes_executed: plan.pass_order.len(),
@@ -914,16 +908,20 @@ impl WgpuBackend {
     /// back later. Returns `None`, doing nothing, for plans that take one of
     /// the single-pass fast paths; run those with
     /// [`RenderExecutor::execute_plan`].
+    ///
+    /// `islands` holds CPU islands already rendered by [`IslandJob::render`];
+    /// islands it lacks are rendered here.
     pub(crate) fn submit_plan_deferred(
         &self,
         plan: &ExecutionPlan,
         config: &FrameConfig,
+        islands: Option<PrerenderedIslands>,
     ) -> Result<Option<(DeferredDagFrame, ExecutionReport)>, ExecutionError> {
         self.check_plan_capabilities(plan)?;
         if !plan_uses_general_dag(plan) {
             return Ok(None);
         }
-        match self.execute_general_dag(plan, config, true)? {
+        match self.execute_general_dag(plan, config, true, islands)? {
             (DagOutput::Deferred(frame), report) => Ok(Some((frame, report))),
             (DagOutput::Image(_), _) => unreachable!("deferred readback returns the texture"),
         }
@@ -944,12 +942,13 @@ impl WgpuBackend {
     }
 
     /// Run the general multi-pass path and wait for its output.
-    fn execute_general_dag_now(
+    pub(crate) fn execute_general_dag_now(
         &self,
         plan: &ExecutionPlan,
         config: &FrameConfig,
+        islands: Option<PrerenderedIslands>,
     ) -> Result<(RgbaImage, ExecutionReport), ExecutionError> {
-        match self.execute_general_dag(plan, config, false)? {
+        match self.execute_general_dag(plan, config, false, islands)? {
             (DagOutput::Image(image), report) => Ok((image, report)),
             (DagOutput::Deferred(_), _) => unreachable!("immediate readback returns the image"),
         }
@@ -974,6 +973,107 @@ pub(crate) struct DeferredDagFrame {
     pub(crate) cpu_render_ns: u64,
     pub(crate) upload_bytes: u64,
     pub(crate) cpu_fallback: bool,
+}
+
+/// A bounded CPU island of a plan, with what it needs to render away from
+/// the GPU: on a worker thread, while the stream goes on with other frames.
+pub(crate) struct IslandJob {
+    pass: PassId,
+    nodes: Vec<SceneNode>,
+    width: u32,
+    height: u32,
+}
+
+impl IslandJob {
+    fn new(
+        pass: PassId,
+        scene: &crate::scene::Scene,
+        bounds: Option<&crate::render_ir::RectBounds>,
+        width: u32,
+        height: u32,
+    ) -> Self {
+        // A bounded island renders into a texture the size of its bounds.
+        let nodes = match bounds {
+            Some(b) => vec![SceneNode::Group {
+                transform: crate::scene::Transform2D::translate(-b.x, -b.y),
+                opacity: 1.0,
+                children: scene.nodes.clone(),
+            }],
+            None => scene.nodes.clone(),
+        };
+        Self {
+            pass,
+            nodes,
+            width,
+            height,
+        }
+    }
+
+    /// The island jobs of `plan`, in pass order. Empty when it has none.
+    pub(crate) fn from_plan(plan: &ExecutionPlan) -> Vec<Self> {
+        plan.pass_order
+            .iter()
+            .filter_map(|pid| plan.graph.pass(*pid))
+            .filter_map(|pass| {
+                let PassOp::CpuIsland { scene, bounds, .. } = &pass.op else {
+                    return None;
+                };
+                let dst = plan
+                    .graph
+                    .resources
+                    .iter()
+                    .find(|r| r.id == pass.writes[0])?;
+                Some(Self::new(
+                    pass.id,
+                    scene,
+                    bounds.as_ref(),
+                    dst.width,
+                    dst.height,
+                ))
+            })
+            .collect()
+    }
+
+    /// Render the island to premultiplied RGBA pixels.
+    pub(crate) fn render(&self, cpu: &TinySkiaBackend, fps: f64) -> Result<Vec<u8>, RasterError> {
+        let mut pixmap =
+            Pixmap::new(self.width, self.height).ok_or_else(|| RasterError::Frame {
+                frame: 0,
+                reason: format!("invalid CPU island size {}x{}", self.width, self.height),
+            })?;
+        cpu.render_nodes_into_pixmap(&mut pixmap, &self.nodes, fps)?;
+        Ok(pixmap.take())
+    }
+
+    /// Render every job, as a worker thread does for a frame.
+    pub(crate) fn render_all(
+        jobs: &[Self],
+        cpu: &TinySkiaBackend,
+        fps: f64,
+    ) -> Result<PrerenderedIslands, RasterError> {
+        let started = Instant::now();
+        let pixels = jobs
+            .iter()
+            .map(|job| Ok((job.pass, job.render(cpu, fps)?)))
+            .collect::<Result<_, RasterError>>()?;
+        Ok(PrerenderedIslands {
+            pixels,
+            cpu_render_ns: started.elapsed().as_nanos() as u64,
+        })
+    }
+}
+
+/// CPU islands of one frame, rendered ahead by [`IslandJob::render_all`].
+pub(crate) struct PrerenderedIslands {
+    pixels: Vec<(PassId, Vec<u8>)>,
+    cpu_render_ns: u64,
+}
+
+impl PrerenderedIslands {
+    fn take(&mut self, pass: PassId) -> Option<Vec<u8>> {
+        let idx = self.pixels.iter().position(|(id, _)| *id == pass)?;
+        Some(self.pixels.swap_remove(idx).1)
+    }
 }
 
 /// Whether [`RenderExecutor::execute_plan`] runs `plan` on the general
@@ -1086,7 +1186,7 @@ impl RenderExecutor for WgpuBackend {
         self.check_plan_capabilities(plan)?;
         // The fast paths below cover exactly the shapes this rejects.
         if plan_uses_general_dag(plan) {
-            return self.execute_general_dag_now(plan, config);
+            return self.execute_general_dag_now(plan, config, None);
         }
 
         let ordered_passes: Vec<&_> = plan
@@ -1414,6 +1514,6 @@ impl RenderExecutor for WgpuBackend {
 
         // Not reached while `plan_uses_general_dag` mirrors the fast paths
         // (a test checks it); the general path is correct for any plan.
-        self.execute_general_dag_now(plan, config)
+        self.execute_general_dag_now(plan, config, None)
     }
 }
