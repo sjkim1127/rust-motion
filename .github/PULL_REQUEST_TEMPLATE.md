@@ -8,9 +8,7 @@
 
 ## Test plan
 
-- [ ] `cargo fmt --all -- --check`
-- [ ] `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
-- [ ] `cargo test --locked --workspace`
+- [ ] `cargo xtask ci` (rustfmt, clippy, tests, doctests, cargo deny, micro-benchmark smoke)
 - [ ] Added or updated tests for the changed behaviour
 
 ## Notes

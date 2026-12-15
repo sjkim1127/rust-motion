@@ -63,7 +63,4 @@ The list changes as advisories are published; run `cargo audit` for the current 
 
 ## 3. Reporting a Vulnerability
 
-If you discover a security vulnerability in Rust Motion:
-1. Please do **NOT** open a public GitHub issue.
-2. Report the vulnerability privately via GitHub Security Advisories or email the maintainers directly.
-3. We will acknowledge receipt within 48 hours and work with you on a coordinated disclosure timeline.
+See [SECURITY.md](../SECURITY.md).

@@ -19,6 +19,13 @@ check is relative to it:
 Remotion is not an oracle. The Remotion-style TypeScript API is a front end, tested on its own
 behaviour, and the Remotion comparison scripts under `benchmarks/` are not run in CI.
 
+## Running the checks locally
+
+`cargo xtask ci` runs the checks of the `Code Quality` and `Test` jobs with the same flags: rustfmt,
+clippy, the workspace tests (through nextest with `.config/nextest.toml`'s `ci` profile when
+nextest is installed), doctests, `cargo deny` and the micro-benchmark smoke run. It does not run
+the GPU, visual, E2E, TypeScript or WebAssembly jobs.
+
 ## Workflows
 
 | Workflow | When | What |
@@ -28,7 +35,7 @@ behaviour, and the Remotion comparison scripts under `benchmarks/` are not run i
 | `e2e.yml` | PRs, `main`, tags | the CLI as a subprocess, including a rendered MP4 |
 | `benchmark.yml` | manual, `bench/**` branches | `gpu_profile` A/B of the branch against a base commit; see below |
 | `release.yml`, `pypi.yml` | `v*` tags, manual dry runs | gated on the CI checks of the tagged commit; see [Releasing](RELEASING.md) |
-| `security.yml` | dependency changes, daily | `cargo audit` |
+| `security.yml` | dependency changes, daily | `cargo audit` for advisories, and `cargo deny` for licences, banned crates and sources (`deny.toml`) |
 | `toolchain-canary.yml` | weekly | clippy on the newest stable Rust |
 
 ## Benchmarks

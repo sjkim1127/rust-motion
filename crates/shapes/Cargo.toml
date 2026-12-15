@@ -9,7 +9,6 @@ repository.workspace  = true
 readme.workspace      = true
 
 [dependencies]
-rust-motion-animation = { workspace = true }
 rust-motion-composition = { workspace = true }
 rust-motion-rasterizer  = { workspace = true }
 serde               = { workspace = true }

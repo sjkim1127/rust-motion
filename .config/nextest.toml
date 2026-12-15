@@ -1,0 +1,14 @@
+# cargo-nextest configuration, shared by local runs and CI (`cargo nextest run --profile ci`).
+# nextest does not run doctests or `harness = false` targets; run those with `cargo test`
+# (see AGENTS.md, or `cargo xtask ci`).
+
+[profile.default]
+# `rust-motion-tablet`'s `monitor_macos` test has its own harness (`harness = false`), which
+# nextest cannot list. CI runs it with `cargo test -p rust-motion-tablet --test monitor_macos`.
+default-filter = "not binary(monitor_macos)"
+# Report tests that run longer than a minute (a few raster and codec tests do in debug builds).
+slow-timeout = "60s"
+
+[profile.ci]
+# Run every test and report all failures, not just the first.
+fail-fast = false

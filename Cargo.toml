@@ -45,6 +45,7 @@ members = [
     "crates/mcp",
     "crates/ts",
     "crates/wasm",
+    "xtask",
 ]
 
 
@@ -79,7 +80,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 criterion         = "0.8"
 
 # Math / utilities
-num-traits        = "0.2"
 base64            = "0.23"
 urlencoding       = "2.1"
 

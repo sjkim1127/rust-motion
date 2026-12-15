@@ -126,7 +126,7 @@ def issue_problems(issue: dict) -> list[str]:
 
 def prompt(issue: dict) -> str:
     return f"""You are drafting a fix for GitHub issue #{issue['number']} of the rust-motion repository, which is checked out
-in the current directory. Read README.md and PROJECT.md first.
+in the current directory. Read README.md and AGENTS.md first.
 
 Rules:
 - Make the smallest change that resolves the issue. If it is not a small, clear change, change nothing.
@@ -241,7 +241,7 @@ def check_edits(repo: Path) -> list[str]:
 def triage_prompt(issues: list[dict]) -> str:
     known = "\n".join(f"- {issue['title']}" for issue in issues) or "(none)"
     return f"""You are looking for one small defect in the rust-motion repository, which is checked out in the current
-directory. Read README.md and PROJECT.md first.
+directory. Read README.md and AGENTS.md first.
 
 Report a defect only if you have read the code and are sure of it: a wrong or stale statement in documentation or a
 comment, a typo in user-facing text, or a clear bug in one function. It must be fixable in a few lines, in one of:

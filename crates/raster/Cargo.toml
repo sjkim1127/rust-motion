@@ -10,7 +10,6 @@ repository.workspace = true
 [dependencies]
 rust-motion-geom = { workspace = true }
 rust-motion-color = { workspace = true }
-serde = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

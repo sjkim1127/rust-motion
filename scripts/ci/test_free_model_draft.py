@@ -38,8 +38,8 @@ class IssueTests(unittest.TestCase):
     def test_the_prompt_names_this_repository_and_its_documents(self):
         text = fmd.prompt(issue())
         self.assertIn("rust-motion", text)
-        self.assertIn("Read README.md and PROJECT.md first", text)
-        for foreign in ("Fission", "AGENTS.md", "midend", "xtask"):
+        self.assertIn("Read README.md and AGENTS.md first", text)
+        for foreign in ("Fission", "midend", "xtask"):
             self.assertNotIn(foreign, text)
 
     def test_the_prompt_lists_every_forbidden_path(self):
@@ -100,7 +100,7 @@ class PathTests(unittest.TestCase):
         self.assert_allowed("docs/cli.md", "docs/proposals/a/b.md", "docs/example.rhai")
 
     def test_markdown_at_the_root_and_under_crates_is_allowed(self):
-        self.assert_allowed("README.md", "PROJECT.md", "CHANGELOG.md", "crates/ts/README.md",
+        self.assert_allowed("README.md", "CONTRIBUTING.md", "CHANGELOG.md", "crates/ts/README.md",
                             "crates/psd/docs/notes.md")
 
     def test_markdown_elsewhere_is_refused(self):
