@@ -932,3 +932,141 @@ fn lowering_routes_unsupported_scene_nodes_to_cpu_island_when_allowed() {
     // Non-empty unsupported filters (e.g. Blur) remain verifiable via Scene lowering
     let _ = SceneFilter::Blur { sigma: 1.0 };
 }
+
+fn noise_node(x: f32, y: f32, w: f32, h: f32, opacity: f32) -> SceneNode {
+    SceneNode::FractalNoise {
+        x,
+        y,
+        w,
+        h,
+        noise_type: crate::vfx::FractalNoiseType::Perlin,
+        fractal_type: crate::vfx::FractalType::Turbulent,
+        contrast: 1.2,
+        brightness: -0.05,
+        complexity: 4,
+        scale_x: 21.0,
+        scale_y: 13.0,
+        evolution: 1.5,
+        seed: 5,
+        opacity,
+    }
+}
+
+#[test]
+fn lowering_generates_fractal_noise_when_the_executor_can() {
+    let scene = Scene {
+        nodes: vec![
+            SceneNode::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 160.0,
+                h: 120.0,
+                fill: Color::rgb(10, 16, 28),
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: 0.0,
+            },
+            // Fractional and partly off-canvas, so the pass needs an origin.
+            noise_node(-10.4, 20.6, 90.0, 64.0, 0.8),
+            noise_node(100.5, 70.0, 40.5, 30.0, 1.0),
+        ],
+    };
+    let cfg = FrameConfig::new(160, 120, 0, 30.0);
+    let base = CapabilityFlags::RASTER_2D_ANALYTIC
+        .union(CapabilityFlags::OFFSCREEN_COMPOSITE)
+        .union(CapabilityFlags::CPU_ISLAND);
+    let lower = |capabilities| {
+        let opts = LowerOptions {
+            max_texture_dimension_2d: 8192,
+            capabilities,
+            msaa_samples: 1,
+        };
+        lower_scene_to_plan(&scene, &cfg, &opts).unwrap()
+    };
+    let kinds = |plan: &ExecutionPlan| -> Vec<&'static str> {
+        plan.pass_order
+            .iter()
+            .map(|pid| plan.graph.pass(*pid).unwrap().op.kind_name())
+            .collect()
+    };
+
+    let without = lower(base);
+    assert!(
+        kinds(&without).contains(&"cpu_island"),
+        "{:?}",
+        kinds(&without)
+    );
+    assert!(!kinds(&without).contains(&"fractal_noise"));
+
+    let plan = lower(base.union(CapabilityFlags::PROCEDURAL_NOISE));
+    assert_eq!(
+        kinds(&plan),
+        [
+            "raster_2d",
+            "fractal_noise",
+            "composite",
+            "fractal_noise",
+            "composite"
+        ]
+    );
+    let origins: Vec<_> = plan
+        .pass_order
+        .iter()
+        .filter_map(|pid| match &plan.graph.pass(*pid).unwrap().op {
+            PassOp::FractalNoise { origin, size, .. } => Some((*origin, *size)),
+            _ => None,
+        })
+        .collect();
+    // Drawn at the rounded positions (-10, 21) and (101, 70), sized 90x64 and
+    // 41x30; the canvas clips 10 columns off the first.
+    assert_eq!(origins, [([10, 0], [90, 64]), ([0, 0], [41, 30])]);
+
+    let backend = TinySkiaBackend::headless();
+    let (image, report) = CpuReferenceExecutor::new(&backend)
+        .execute_plan(&plan, &cfg)
+        .unwrap();
+    assert_eq!(report.cpu_island_passes, 0);
+    let expected = backend.render_frame(&scene, &cfg).unwrap();
+    let max_diff = image
+        .as_raw()
+        .iter()
+        .zip(expected.as_raw())
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap();
+    assert!(
+        max_diff <= 1,
+        "noise pass differs from the CPU render by {max_diff}"
+    );
+}
+
+#[test]
+fn lowering_drops_noise_that_draws_nothing() {
+    let scene = Scene {
+        nodes: vec![
+            noise_node(500.0, 10.0, 40.0, 40.0, 1.0),
+            noise_node(10.0, 10.0, 40.0, 40.0, 0.0),
+        ],
+    };
+    let cfg = FrameConfig::new(64, 64, 0, 30.0);
+    let opts = LowerOptions {
+        max_texture_dimension_2d: 8192,
+        capabilities: CapabilityFlags::RASTER_2D_ANALYTIC
+            .union(CapabilityFlags::OFFSCREEN_COMPOSITE)
+            .union(CapabilityFlags::CPU_ISLAND)
+            .union(CapabilityFlags::PROCEDURAL_NOISE),
+        msaa_samples: 1,
+    };
+    let plan = lower_scene_to_plan(&scene, &cfg, &opts).unwrap();
+    let kinds: Vec<_> = plan
+        .pass_order
+        .iter()
+        .map(|pid| plan.graph.pass(*pid).unwrap().op.kind_name())
+        .collect();
+    assert_eq!(kinds, ["raster_2d"], "only the clear remains");
+    let backend = TinySkiaBackend::headless();
+    let (image, _) = CpuReferenceExecutor::new(&backend)
+        .execute_plan(&plan, &cfg)
+        .unwrap();
+    assert!(image.as_raw().iter().all(|b| *b == 0));
+}

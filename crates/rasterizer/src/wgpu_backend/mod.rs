@@ -7,6 +7,7 @@ pub(crate) mod compute;
 pub(crate) mod context;
 pub(crate) mod executor;
 pub(crate) mod metrics;
+pub(crate) mod noise;
 pub(crate) mod pipeline;
 pub(crate) mod resources;
 pub(crate) mod submit;

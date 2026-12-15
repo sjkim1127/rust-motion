@@ -23,7 +23,13 @@
   - 4K: 145 → 262 fps (26 fps);
   - 8K: 32 → 61 fps (2.4 fps).
   Frames still reach the encoder in order, with the same bytes as `render_frame`. Scenes with a CPU island are limited by rendering the island on the CPU, and gain little.
-- **GPU streams render bounded CPU islands on worker threads.** A multi-pass frame with a CPU island (a node the GPU path does not draw, such as fractal noise, inside an otherwise GPU frame) rendered the island on the stream thread, one frame at a time. Islands now render on worker threads, several frames at once, like whole-frame CPU fallbacks, and each frame goes to the GPU as soon as its islands are ready. Frames still reach the encoder in order, with the same bytes as `render_frame`.
+- **GPU streams render bounded CPU islands on worker threads.** A multi-pass frame with a CPU island (a node the GPU path does not draw, such as a `Scene3D` node, inside an otherwise GPU frame) rendered the island on the stream thread, one frame at a time. Islands now render on worker threads, several frames at once, like whole-frame CPU fallbacks, and each frame goes to the GPU as soon as its islands are ready. Frames still reach the encoder in order, with the same bytes as `render_frame`.
+- **The GPU backend generates fractal noise itself.** A top-level `FractalNoise` node was a CPU island: the CPU rendered the noise every frame and uploaded it. It is now a compute pass on the GPU that follows the CPU generator step for step. The `gpu_profile` noise scene (350 vector shapes and a noise node covering 7% of the frame) on a Colab NVIDIA L4, before → after (CPU reference in brackets):
+  - 1080p: 133 → 948 fps (86 fps);
+  - 4K: 40 → 295 fps (25 fps);
+  - 8K: 10.6 → 76 fps (7.3 fps).
+  The same scene without the noise renders at 1155, 313 and 79 fps, so the noise now costs little. On an Apple M4 Pro, 8 of the 9 noise and fractal type combinations match the CPU byte for byte; cellular turbulent noise differs by one level in 0.01% of bytes. `FractalNoise` inside a group or layer, and the fractal noise layer filter, still render on the CPU.
+- CPU fractal noise picks lattice gradients with integer arithmetic, so the GPU can pick the same ones. The float version rounded up at 12 of the 16.7 million hash values; noise that uses one of those lattice points changes slightly.
 
 ### Fixed
 

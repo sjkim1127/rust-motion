@@ -688,7 +688,7 @@ pub fn all() -> Vec<Fixture> {
         fixture!(
             "mixed",
             "fractal_noise_between_2d",
-            Cpu,
+            Native,
             SAMPLING,
             |f, _| {
                 scene(vec![

@@ -316,6 +316,91 @@ fn gpu_blur_layer_parts<'a>(
     Some((*opacity, radius, children.as_slice()))
 }
 
+/// A top-level fractal noise node the executor can generate itself.
+struct GpuNoiseParts {
+    config: crate::vfx::FractalNoise,
+    origin: [i32; 2],
+    size: [u32; 2],
+    opacity: f32,
+    bounds: RectBounds,
+}
+
+/// `Some(None)` for a noise node that draws nothing on the canvas.
+fn gpu_noise_parts(
+    node: &SceneNode,
+    opts: &LowerOptions,
+    canvas_w: u32,
+    canvas_h: u32,
+) -> Option<Option<GpuNoiseParts>> {
+    if !opts
+        .capabilities
+        .contains(CapabilityFlags::PROCEDURAL_NOISE.union(CapabilityFlags::OFFSCREEN_COMPOSITE))
+    {
+        return None;
+    }
+    let SceneNode::FractalNoise {
+        x,
+        y,
+        w,
+        h,
+        noise_type,
+        fractal_type,
+        contrast,
+        brightness,
+        complexity,
+        scale_x,
+        scale_y,
+        evolution,
+        seed,
+        opacity,
+    } = node
+    else {
+        return None;
+    };
+    if ![*x, *y, *w, *h, *opacity].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    if *w <= 0.0 || *h <= 0.0 || *opacity <= 0.0 {
+        return Some(None);
+    }
+    // The CPU renderer draws a `w x h` image (rounded) at the rounded
+    // position. `bounds` is that rectangle on the canvas; `origin` is where
+    // the canvas clips its top-left corner off.
+    let size = [(w.round() as u32).max(1), (h.round() as u32).max(1)];
+    let (left, top) = (x.round() as i64, y.round() as i64);
+    let x0 = left.clamp(0, i64::from(canvas_w));
+    let y0 = top.clamp(0, i64::from(canvas_h));
+    let x1 = (left + i64::from(size[0])).clamp(0, i64::from(canvas_w));
+    let y1 = (top + i64::from(size[1])).clamp(0, i64::from(canvas_h));
+    if x1 <= x0 || y1 <= y0 {
+        return Some(None);
+    }
+    let bounds = RectBounds {
+        x: x0 as f32,
+        y: y0 as f32,
+        w: (x1 - x0) as f32,
+        h: (y1 - y0) as f32,
+    };
+    let origin = [(x0 - left) as i32, (y0 - top) as i32];
+    Some(Some(GpuNoiseParts {
+        config: crate::vfx::FractalNoise {
+            noise_type: *noise_type,
+            fractal_type: *fractal_type,
+            contrast: *contrast,
+            brightness: *brightness,
+            complexity: *complexity,
+            scale_x: *scale_x,
+            scale_y: *scale_y,
+            evolution: *evolution,
+            seed: *seed,
+        },
+        origin,
+        size,
+        opacity: opacity.clamp(0.0, 1.0),
+        bounds,
+    }))
+}
+
 fn isolatable_cpu_node_bounds(
     node: &SceneNode,
     canvas_w: u32,
@@ -751,11 +836,13 @@ pub(crate) fn lower_scene_to_graph(
             node: &'a SceneNode,
             bounds: RectBounds,
         },
+        GpuNoise(GpuNoiseParts),
     }
 
     let mut items = Vec::with_capacity(scene.nodes.len());
     let mut has_blur_layer = false;
     let mut has_bounded_island = false;
+    let mut has_gpu_noise = false;
     let mut gpu_node_count = 0usize;
     let mut non_isolatable = false;
 
@@ -772,6 +859,11 @@ pub(crate) fn lower_scene_to_graph(
             if node_caps.missing(opts.capabilities).is_empty() {
                 gpu_node_count += 1;
                 items.push(PartitionItem::GpuNode(node));
+            } else if let Some(parts) = gpu_noise_parts(node, opts, config.width, config.height) {
+                has_gpu_noise = true;
+                if let Some(parts) = parts {
+                    items.push(PartitionItem::GpuNoise(parts));
+                }
             } else if opts
                 .capabilities
                 .contains(CapabilityFlags::OFFSCREEN_COMPOSITE.union(CapabilityFlags::CPU_ISLAND))
@@ -791,7 +883,9 @@ pub(crate) fn lower_scene_to_graph(
         }
     }
 
-    if !non_isolatable && (has_blur_layer || (has_bounded_island && gpu_node_count > 0)) {
+    if !non_isolatable
+        && (has_blur_layer || has_gpu_noise || (has_bounded_island && gpu_node_count > 0))
+    {
         let out = graph.add_resource(color_output_desc(
             ResourceId(0),
             "frame_output",
@@ -1042,6 +1136,64 @@ pub(crate) fn lower_scene_to_graph(
                     });
                     last_out_writer = Some(p_comp);
                 }
+                PartitionItem::GpuNoise(parts) => {
+                    flush_gpu(
+                        &mut graph,
+                        &mut pending_gpu,
+                        &mut output_initialized,
+                        &mut last_out_writer,
+                        &mut next_res_id,
+                        &mut next_pass_id,
+                    );
+                    ensure_output_initialized(
+                        &mut graph,
+                        &mut output_initialized,
+                        &mut last_out_writer,
+                        &mut next_pass_id,
+                    );
+                    let noise_res = graph.add_resource(color_output_desc(
+                        ResourceId(next_res_id),
+                        "fractal_noise_surface",
+                        (parts.bounds.w as u32).max(1),
+                        (parts.bounds.h as u32).max(1),
+                        1,
+                        ResourceLifetime::Transient,
+                        TextureUsage::SAMPLED.union(TextureUsage::STORAGE),
+                    ));
+                    next_res_id += 1;
+                    let p_noise = PassId(next_pass_id);
+                    next_pass_id += 1;
+                    graph.add_pass(PassNode {
+                        id: p_noise,
+                        label: "fractal_noise".into(),
+                        op: PassOp::FractalNoise {
+                            config: parts.config,
+                            origin: parts.origin,
+                            size: parts.size,
+                        },
+                        reads: Vec::new(),
+                        writes: vec![noise_res],
+                        order_deps: Vec::new(),
+                        required_capabilities: CapabilityFlags::PROCEDURAL_NOISE,
+                    });
+                    let p_comp = PassId(next_pass_id);
+                    next_pass_id += 1;
+                    graph.add_pass(PassNode {
+                        id: p_comp,
+                        label: "composite_fractal_noise".into(),
+                        op: PassOp::Composite {
+                            source: noise_res,
+                            opacity: parts.opacity,
+                            blend_mode: BlendMode::Normal,
+                            region: Some(parts.bounds),
+                        },
+                        reads: vec![noise_res, out],
+                        writes: vec![out],
+                        order_deps: last_out_writer.into_iter().chain(Some(p_noise)).collect(),
+                        required_capabilities: CapabilityFlags::OFFSCREEN_COMPOSITE,
+                    });
+                    last_out_writer = Some(p_comp);
+                }
                 PartitionItem::CpuIsland { node, bounds } => {
                     flush_gpu(
                         &mut graph,
@@ -1112,6 +1264,13 @@ pub(crate) fn lower_scene_to_graph(
             &mut output_initialized,
             &mut last_out_writer,
             &mut next_res_id,
+            &mut next_pass_id,
+        );
+        // Only noise drawing nothing: the frame is still cleared.
+        ensure_output_initialized(
+            &mut graph,
+            &mut output_initialized,
+            &mut last_out_writer,
             &mut next_pass_id,
         );
         return graph;

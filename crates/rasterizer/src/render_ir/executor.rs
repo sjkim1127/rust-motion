@@ -120,7 +120,8 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                 .union(CapabilityFlags::COMPUTE_PASS)
                 .union(CapabilityFlags::COPY_OP)
                 .union(CapabilityFlags::CPU_ISLAND)
-                .union(CapabilityFlags::RASTER_EXTENDED),
+                .union(CapabilityFlags::RASTER_EXTENDED)
+                .union(CapabilityFlags::PROCEDURAL_NOISE),
             max_texture_dimension_2d: u32::MAX,
             supported_formats: vec![
                 PixelFormat::Rgba8Unorm,
@@ -447,6 +448,30 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                         std::slice::from_ref(&node),
                         config.fps,
                     )?;
+                }
+
+                PassOp::FractalNoise {
+                    config: noise,
+                    origin,
+                    size,
+                } => {
+                    let dst = match surfaces.get_mut(&dst_id) {
+                        Some(CpuSurface::Color(p)) => p,
+                        _ => {
+                            return Err(ExecutionError::SubmissionFailed {
+                                pass: pid,
+                                reason: "FractalNoise destination is not a color surface".into(),
+                            })
+                        }
+                    };
+                    let dst_w = dst.width();
+                    crate::vfx::write_fractal_noise_window(
+                        dst.data_mut(),
+                        dst_w,
+                        noise,
+                        *origin,
+                        *size,
+                    );
                 }
 
                 PassOp::CpuIsland {
