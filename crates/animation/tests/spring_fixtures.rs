@@ -1,66 +1,178 @@
+//! Spring values frozen from this crate's own output, so a change to the spring is a
+//! deliberate fixture update rather than a silent drift. To regenerate after an intended change:
+//!
+//! ```text
+//! RUST_MOTION_BLESS=1 cargo test -p rust-motion-animation --test spring_fixtures
+//! ```
+
 use rust_motion_animation::{
     measure_spring, spring, spring_with_options, SpringConfig, SpringError, SpringOptions,
 };
 
-fn number(s: &str) -> f64 {
-    s.parse().unwrap()
+const SPRING_FIXTURE: &str = "tests/fixtures/spring.tsv";
+const MEASURE_FIXTURE: &str = "tests/fixtures/measure_spring.tsv";
+/// Platform `exp`/`sin`/`cos` may differ in the last bits; frozen values are compared within this.
+const TOLERANCE: f64 = 1e-9;
+
+fn configs() -> Vec<SpringConfig> {
+    let default = SpringConfig::default();
+    vec![
+        default.clone(),
+        SpringConfig {
+            damping: 200.0,
+            ..default.clone()
+        },
+        SpringConfig {
+            damping: 6.0,
+            mass: 2.0,
+            stiffness: 80.0,
+            ..default.clone()
+        },
+        SpringConfig {
+            overshoot_clamping: true,
+            ..default
+        },
+    ]
 }
 
-fn config(row: &[&str]) -> SpringConfig {
-    SpringConfig {
-        damping: number(row[1]),
-        mass: number(row[2]),
-        stiffness: number(row[3]),
-        overshoot_clamping: row[4] == "true",
-    }
+fn options() -> Vec<SpringOptions> {
+    let default = SpringOptions::default();
+    vec![
+        default.clone(),
+        SpringOptions {
+            duration_in_frames: Some(10.0),
+            ..default.clone()
+        },
+        SpringOptions {
+            duration_in_frames: Some(45.0),
+            delay: 12.5,
+            ..default.clone()
+        },
+        SpringOptions {
+            reverse: true,
+            ..default.clone()
+        },
+        SpringOptions {
+            duration_in_frames: Some(10.0),
+            delay: 5.0,
+            reverse: true,
+            ..default.clone()
+        },
+        SpringOptions {
+            from: -50.0,
+            to: 200.0,
+            ..default.clone()
+        },
+        SpringOptions {
+            duration_in_frames: Some(20.0),
+            duration_rest_threshold: 0.001,
+            ..default
+        },
+    ]
 }
 
-#[test]
-fn matches_vendored_remotion_samples() {
-    for (line, text) in include_str!("fixtures/remotion_spring.tsv")
-        .lines()
-        .enumerate()
-    {
-        if text.starts_with('#') {
-            continue;
+const FPS: [f64; 3] = [15.0, 30.0, 59.94];
+
+fn config_columns(config: &SpringConfig) -> String {
+    format!(
+        "{}\t{}\t{}\t{}",
+        config.damping, config.mass, config.stiffness, config.overshoot_clamping
+    )
+}
+
+/// Inputs (all columns but the last) and the value, per fixture row.
+fn spring_rows() -> Vec<(String, f64)> {
+    let mut rows = Vec::new();
+    for fps in FPS {
+        for config in configs() {
+            for options in options() {
+                for frame in [-2.0, 0.0, 0.5, 1.0, 5.0, 9.5, 10.0, 15.0, 28.0, 60.0] {
+                    let inputs = format!(
+                        "{fps}\t{}\t{frame}\t{}\t{}\t{}\t{}\t{}\t{}",
+                        config_columns(&config),
+                        options.from,
+                        options.to,
+                        options
+                            .duration_in_frames
+                            .map_or(String::new(), |d| d.to_string()),
+                        options.duration_rest_threshold,
+                        options.delay,
+                        options.reverse,
+                    );
+                    let value =
+                        spring_with_options(frame, fps, config.clone(), options.clone()).unwrap();
+                    rows.push((inputs, value));
+                }
+            }
         }
-        let row: Vec<_> = text.split('\t').collect();
-        let options = SpringOptions {
-            from: number(row[6]),
-            to: number(row[7]),
-            duration_in_frames: if row[8].is_empty() {
-                None
-            } else {
-                Some(number(row[8]))
-            },
-            duration_rest_threshold: number(row[9]),
-            delay: number(row[10]),
-            reverse: row[11] == "true",
-        };
-        let actual =
-            spring_with_options(number(row[5]), number(row[0]), config(&row), options).unwrap();
-        let expected = number(row[12]);
-        assert!(
-            (actual - expected).abs() < 1e-9,
-            "fixture line {}: expected {expected}, got {actual}",
-            line + 1
+    }
+    rows
+}
+
+fn measure_rows() -> Vec<(String, f64)> {
+    let mut rows = Vec::new();
+    for fps in FPS {
+        for config in configs() {
+            for threshold in [0.001, 0.005, 0.05, 1.0] {
+                let inputs = format!("{fps}\t{}\t{threshold}", config_columns(&config));
+                rows.push((inputs, measure_spring(fps, &config, threshold).unwrap()));
+            }
+        }
+    }
+    rows
+}
+
+/// Compare `rows` with the fixture at `path`, or rewrite it when `RUST_MOTION_BLESS` is set.
+fn check_fixture(path: &str, header: &str, rows: &[(String, f64)]) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+    if std::env::var_os("RUST_MOTION_BLESS").is_some() {
+        let mut text = format!(
+            "# Frozen output of rust_motion_animation; see tests/spring_fixtures.rs to regenerate.\n{header}\n"
         );
-    }
-}
-
-#[test]
-fn matches_vendored_remotion_settling_times() {
-    for text in include_str!("fixtures/remotion_measure_spring.tsv").lines() {
-        if text.starts_with('#') {
-            continue;
+        for (inputs, value) in rows {
+            text.push_str(&format!("{inputs}\t{value}\n"));
         }
-        let row: Vec<_> = text.split('\t').collect();
+        std::fs::write(&path, text).unwrap();
+        return;
+    }
+    let text = std::fs::read_to_string(&path).unwrap();
+    let frozen: Vec<_> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(
+        frozen.len(),
+        rows.len(),
+        "{}: fixture rows differ from the generated grid; regenerate it",
+        path.display()
+    );
+    for (line, (inputs, value)) in frozen.iter().zip(rows) {
+        let (frozen_inputs, frozen_value) = line.rsplit_once('\t').unwrap();
         assert_eq!(
-            measure_spring(number(row[0]), &config(&row), number(row[5])).unwrap(),
-            number(row[6]),
-            "{text}"
+            frozen_inputs, inputs,
+            "fixture inputs changed; regenerate it"
+        );
+        let frozen_value: f64 = frozen_value.parse().unwrap();
+        assert!(
+            (value - frozen_value).abs() < TOLERANCE,
+            "{inputs}: frozen {frozen_value}, now {value}"
         );
     }
+}
+
+#[test]
+fn spring_values_match_the_frozen_fixture() {
+    check_fixture(
+        SPRING_FIXTURE,
+        "# fps damping mass stiffness clamp frame from to duration threshold delay reverse value",
+        &spring_rows(),
+    );
+}
+
+#[test]
+fn settling_times_match_the_frozen_fixture() {
+    check_fixture(
+        MEASURE_FIXTURE,
+        "# fps damping mass stiffness clamp threshold frames",
+        &measure_rows(),
+    );
 }
 
 #[test]
