@@ -64,6 +64,10 @@ pub struct WgpuBackend {
     /// A fresh buffer per frame costs an allocation and page faults on first
     /// touch, which at 8K (132 MB a frame) took longer than the copy itself.
     readback_staging: Mutex<Option<(u64, wgpu::Buffer)>>,
+    /// Color textures of the general multi-pass path, kept between frames by
+    /// size. Allocating them per frame cost an 8K blur several 132 MB
+    /// allocations a frame.
+    dag_textures: Mutex<HashMap<(u32, u32), Vec<(wgpu::Texture, wgpu::TextureView)>>>,
     fallback: TinySkiaBackend,
     /// Decoded image ownership for the future GPU texture cache. Keeping this
     /// separate from the CPU backend prevents a GPU render from depending on
@@ -122,6 +126,7 @@ impl WgpuBackend {
             frame_resources: Mutex::new(HashMap::new()),
             layer_resources: Mutex::new(HashMap::new()),
             readback_staging: Mutex::new(None),
+            dag_textures: Mutex::new(HashMap::new()),
             fallback,
             image_cache: ImageCache::default(),
             video_cache: VideoFrameCache::default(),
@@ -551,7 +556,7 @@ impl RasterizerBackend for WgpuBackend {
         let mut gpu_seq = 0usize;
         let mut scratch = Vec::new();
 
-        std::thread::scope(|scope| -> Result<(), RasterError> {
+        let outcome = std::thread::scope(|scope| -> Result<(), RasterError> {
             for frame in 0..total {
                 let frame_started = Instant::now();
                 let decode_before = if is_profiling {
@@ -608,9 +613,86 @@ impl RasterizerBackend for WgpuBackend {
                                     matches!(p.op, crate::render_ir::PassOp::CpuIsland { .. })
                                 }))
                     });
-                    if let Some(plan) = multi_pass_plan {
-                        // Mixed GPU/CPU plans use the GPU executor, which owns the
-                        // device exclusively; finish everything in flight first.
+                    if let Some(plan) =
+                        multi_pass_plan.filter(|plan| plan_output_is(plan, width, height))
+                    {
+                        if crate::wgpu_backend::executor::plan_uses_general_dag(plan) {
+                            // The general multi-pass path draws into its own
+                            // textures and the layer pool, not the frame ring, so
+                            // it can run while earlier frames are in flight. Its
+                            // output takes a ring slot like a single-pass frame:
+                            // copied out now and read back when drained, so the
+                            // GPU works on it while this thread starts the next.
+                            let slot_idx = gpu_seq % RING_BUFFER_SIZE;
+                            gpu_seq += 1;
+                            while pending
+                                .iter()
+                                .filter(|p| matches!(p, PendingFrame::Gpu(_)))
+                                .count()
+                                >= RING_BUFFER_SIZE
+                            {
+                                let prev = pending.pop_front().expect("pending length was checked");
+                                self.drain_pending(prev, &res, width, height, &mut scratch, sink)?;
+                            }
+                            let (dag, _report) = self
+                                .submit_plan_deferred(plan, &cfg)?
+                                .expect("plan_uses_general_dag was checked");
+                            let copy_start = is_profiling.then(Instant::now);
+                            let slot = &res.slots[slot_idx];
+                            let mut encoder = self.ctx.device.create_command_encoder(
+                                &wgpu::CommandEncoderDescriptor {
+                                    label: Some("multi_pass_readback_copy"),
+                                },
+                            );
+                            encoder.copy_texture_to_buffer(
+                                dag.texture.as_image_copy(),
+                                wgpu::ImageCopyBuffer {
+                                    buffer: &slot.readback,
+                                    layout: wgpu::ImageDataLayout {
+                                        offset: 0,
+                                        bytes_per_row: Some(slot.bytes_per_row),
+                                        rows_per_image: Some(height),
+                                    },
+                                },
+                                wgpu::Extent3d {
+                                    width,
+                                    height,
+                                    depth_or_array_layers: 1,
+                                },
+                            );
+                            let submission_index = self.ctx.queue.submit([encoder.finish()]);
+                            self.release_dag_texture(dag.width, dag.height, dag.texture, dag.view);
+                            let (tx, rx) = std::sync::mpsc::channel();
+                            slot.readback
+                                .slice(..)
+                                .map_async(wgpu::MapMode::Read, move |result| {
+                                    let _ = tx.send(result);
+                                });
+                            let encode_submit_ns = dag.encode_submit_ns
+                                + copy_start
+                                    .map(|t| t.elapsed().as_nanos() as u64)
+                                    .unwrap_or(0);
+                            pending.push_back(PendingFrame::Gpu(InFlight {
+                                frame_idx: frame,
+                                slot_idx,
+                                submission_index,
+                                rx,
+                                query_rx: None,
+                                frame_started,
+                                scene_eval_ns,
+                                decode_ns: 0,
+                                upload_ns: 0,
+                                upload_bytes: dag.upload_bytes,
+                                compile_encode_ns: plan_compile_ns + encode_submit_ns,
+                                scene_compile_ns: plan_compile_ns,
+                                encode_submit_ns,
+                                cpu_render_ns: dag.cpu_render_ns,
+                                cpu_fallback: dag.cpu_fallback,
+                            }));
+                            continue;
+                        }
+                        // The single-pass fast paths of the executor draw into the
+                        // frame ring; finish everything in flight first.
                         while let Some(prev) = pending.pop_front() {
                             self.drain_pending(prev, &res, width, height, &mut scratch, sink)?;
                         }
@@ -783,6 +865,8 @@ impl RasterizerBackend for WgpuBackend {
                     scene_compile_ns: compile_total_ns.saturating_sub(asset_decode_ns),
                     encode_submit_ns: compile_encode_ns
                         .saturating_sub(compile_total_ns.saturating_sub(asset_decode_ns)),
+                    cpu_render_ns: 0,
+                    cpu_fallback: false,
                 }));
             }
 
@@ -791,7 +875,16 @@ impl RasterizerBackend for WgpuBackend {
                 self.drain_pending(prev, &res, width, height, &mut scratch, sink)?;
             }
             Ok(())
-        })?;
+        });
+        if outcome.is_err() && !pending.is_empty() {
+            // A failed or cancelled stream leaves frames in flight whose ring
+            // buffers would stay mapped, and the next render of this size
+            // would fail to submit into them.
+            if let Ok(res) = resource.lock() {
+                self.abandon_pending(pending.drain(..), &res);
+            }
+        }
+        outcome?;
 
         if is_profiling {
             let session_wall_ns = session_start.elapsed().as_nanos() as u64;
@@ -801,4 +894,15 @@ impl RasterizerBackend for WgpuBackend {
 
         Ok(())
     }
+}
+
+/// Whether `plan`'s output surface is `width` x `height`, the size of the
+/// stream's readback ring.
+fn plan_output_is(plan: &crate::render_ir::ExecutionPlan, width: u32, height: u32) -> bool {
+    plan.graph.output.is_some_and(|output| {
+        plan.graph
+            .resources
+            .iter()
+            .any(|res| res.id == output && res.width == width && res.height == height)
+    })
 }

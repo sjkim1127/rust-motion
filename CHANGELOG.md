@@ -19,11 +19,16 @@
 - **GPU box blur cost no longer grows with the radius.** Each invocation now slides a running sum along a 64-pixel segment, instead of summing all 2r + 1 taps for every pixel. The radius scales with the frame size, so this matters most at 4K and above. The result is identical to the direct sum, byte for byte.
 - **GPU multi-pass frames reuse their readback buffer.** They allocated a fresh staging buffer every frame (132 MB at 8K) and copied it row by row. Together with the blur and shader changes, a blurred layer on the same M4 Pro went from 51 to 145 fps at 4K (the CPU reference renders 27 fps), and renders at 32 fps at 8K (CPU: 2.5 fps).
 - Taking the text atlas snapshot for a GPU frame no longer copies the whole atlas. The snapshot shares the pixels until the next insert.
+- **GPU streams pipeline multi-pass frames.** `render_stream` waited for each frame with a blur or other layer effect, or with a bounded CPU island, before starting the next one. Now it submits the frame's passes and readback copy and moves on, like a single-pass frame, so readback overlaps the next frames. Intermediate textures are pooled per frame size instead of allocated per frame. A blurred layer on the same M4 Pro, before → after (CPU reference in brackets):
+  - 4K: 145 → 262 fps (26 fps);
+  - 8K: 32 → 61 fps (2.4 fps).
+  Frames still reach the encoder in order, with the same bytes as `render_frame`. Scenes with a CPU island are limited by rendering the island on the CPU, and gain little.
 
 ### Fixed
 
 - **GPU**: a stream larger than the adapter's texture limit now counts its frames as CPU fallbacks. They were not counted before.
 - **GPU text**: a frame with more text than the 2048² text atlas holds rendered entirely on the CPU. The fallback reason gave no hint of this ("scene contains GPU-unsupported nodes or effects"). Dense text at 4K hit this on every frame. The atlas now grows, up to 8192² and the adapter's texture limit.
+- **GPU**: a stream that failed or was cancelled with frames still in flight left their readback buffers mapped, and the next render on the same backend failed to submit.
 - **GPU profiling**: in streams, the `compile_encode` stage included waiting for an older frame in flight, so it overstated encoding time. It now covers compiling and submitting only.
 
 ## 1.2.1 - 2026-12-14

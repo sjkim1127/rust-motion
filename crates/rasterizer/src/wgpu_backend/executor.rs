@@ -206,6 +206,8 @@ impl WgpuBackend {
                 scene_compile_ns: compile_total_ns.saturating_sub(asset_decode_ns),
                 encode_submit_ns: compile_encode_ns
                     .saturating_sub(compile_total_ns.saturating_sub(asset_decode_ns)),
+                cpu_render_ns: 0,
+                cpu_fallback: false,
             },
             &res,
             width,
@@ -272,7 +274,8 @@ impl WgpuBackend {
         &self,
         plan: &ExecutionPlan,
         config: &FrameConfig,
-    ) -> Result<(RgbaImage, ExecutionReport), ExecutionError> {
+        defer_readback: bool,
+    ) -> Result<(DagOutput, ExecutionReport), ExecutionError> {
         struct GpuSurface {
             texture: wgpu::Texture,
             view: wgpu::TextureView,
@@ -289,10 +292,32 @@ impl WgpuBackend {
         let mut cpu_render_ns = 0u64;
         let mut surfaces: std::collections::BTreeMap<ResourceId, Surface> =
             std::collections::BTreeMap::new();
+        // Every pass writes all of its target, except a copy, which writes
+        // only the source's rectangle. A pooled texture first written by a
+        // copy must be cleared, or the rest of it shows an earlier frame.
+        let mut first_writers = std::collections::BTreeMap::new();
+        for &pid in &plan.pass_order {
+            if let Some(pass) = plan.graph.pass(pid) {
+                for &written in &pass.writes {
+                    first_writers.entry(written).or_insert(&pass.op);
+                }
+            }
+        }
+        let mut clears = self
+            .ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("dag_texture_clears"),
+            });
         for res in &plan.graph.resources {
             if res.format.is_color() {
-                let (texture, view) =
-                    self.create_compute_texture(res.width, res.height, &res.label);
+                let needs_clear = matches!(first_writers.get(&res.id), Some(PassOp::Copy { .. }));
+                let (texture, view) = self.acquire_dag_texture(
+                    res.width,
+                    res.height,
+                    &res.label,
+                    needs_clear.then_some(&mut clears),
+                );
                 surfaces.insert(
                     res.id,
                     Surface::GpuTexture(GpuSurface {
@@ -304,6 +329,8 @@ impl WgpuBackend {
                 );
             }
         }
+
+        self.ctx.queue.submit(Some(clears.finish()));
 
         // GPU-only passes are submitted back to back without waiting: the queue
         // executes submissions in order, so a later pass sees the earlier pass's
@@ -808,10 +835,53 @@ impl WgpuBackend {
                 })
             }
         };
+        // Every pass is submitted, so the other surfaces can serve the next
+        // frame.
+        for surface in std::mem::take(&mut surfaces).into_values() {
+            if let Surface::GpuTexture(s) = surface {
+                self.release_dag_texture(s.width, s.height, s.texture, s.view);
+            }
+        }
         let encode_submit_ns =
             (dag_start.elapsed().as_nanos() as u64).saturating_sub(cpu_render_ns);
+        let report = ExecutionReport {
+            backend_name: "wgpu",
+            passes_executed: plan.pass_order.len(),
+            gpu_passes,
+            compute_passes,
+            cpu_island_passes,
+            cpu_island_pixels,
+            cpu_island_upload_bytes,
+            transient_pool_slots: plan.transient_pool_slots,
+            peak_transient_bytes: plan.peak_transient_bytes,
+            fallback_reasons,
+        };
+        if defer_readback {
+            // The caller copies the output out and waits for it later, so this
+            // frame's GPU work overlaps the next frame's CPU work.
+            return Ok((
+                DagOutput::Deferred(DeferredDagFrame {
+                    texture: out_surf.texture,
+                    view: out_surf.view,
+                    width: out_surf.width,
+                    height: out_surf.height,
+                    encode_submit_ns,
+                    cpu_render_ns,
+                    upload_bytes: cpu_island_upload_bytes,
+                    cpu_fallback: gpu_passes == 0 && cpu_island_passes > 0,
+                }),
+                report,
+            ));
+        }
         let (out_img, readback) =
             self.readback_texture(&out_surf.texture, out_surf.width, out_surf.height)?;
+        let readback_bytes = u64::from(out_surf.width) * u64::from(out_surf.height) * 4;
+        self.release_dag_texture(
+            out_surf.width,
+            out_surf.height,
+            out_surf.texture,
+            out_surf.view,
+        );
         if is_profiling {
             let total_frame_ns = dag_start.elapsed().as_nanos() as u64;
             self.record_profile_sample(FrameProfileSample {
@@ -827,7 +897,7 @@ impl WgpuBackend {
                 submission_wait_ns: readback.wait_ns,
                 gpu_exec_ns: None,
                 readback_ns: readback.copy_ns,
-                readback_bytes: u64::from(out_surf.width) * u64::from(out_surf.height) * 4,
+                readback_bytes,
                 video_encode_ns: 0,
                 total_frame_ns,
                 cpu_fallback: gpu_passes == 0 && cpu_island_passes > 0,
@@ -836,22 +906,149 @@ impl WgpuBackend {
                 .store(total_frame_ns, Ordering::Relaxed);
         }
 
-        Ok((
-            out_img,
-            ExecutionReport {
-                backend_name: "wgpu",
-                passes_executed: plan.pass_order.len(),
-                gpu_passes,
-                compute_passes,
-                cpu_island_passes,
-                cpu_island_pixels,
-                cpu_island_upload_bytes,
-                transient_pool_slots: plan.transient_pool_slots,
-                peak_transient_bytes: plan.peak_transient_bytes,
-                fallback_reasons,
-            },
-        ))
+        Ok((DagOutput::Image(out_img), report))
     }
+
+    /// Run `plan` without waiting for its output when it takes the general
+    /// multi-pass path: the output texture is returned for the caller to read
+    /// back later. Returns `None`, doing nothing, for plans that take one of
+    /// the single-pass fast paths; run those with
+    /// [`RenderExecutor::execute_plan`].
+    pub(crate) fn submit_plan_deferred(
+        &self,
+        plan: &ExecutionPlan,
+        config: &FrameConfig,
+    ) -> Result<Option<(DeferredDagFrame, ExecutionReport)>, ExecutionError> {
+        self.check_plan_capabilities(plan)?;
+        if !plan_uses_general_dag(plan) {
+            return Ok(None);
+        }
+        match self.execute_general_dag(plan, config, true)? {
+            (DagOutput::Deferred(frame), report) => Ok(Some((frame, report))),
+            (DagOutput::Image(_), _) => unreachable!("deferred readback returns the texture"),
+        }
+    }
+
+    fn check_plan_capabilities(&self, plan: &ExecutionPlan) -> Result<(), ExecutionError> {
+        let caps = <Self as RenderExecutor>::capabilities(self);
+        if let Err(crate::render_ir::GraphValidationError::MissingCapabilities { pass, missing }) =
+            plan.check_capabilities(caps.flags)
+        {
+            return Err(ExecutionError::UnsupportedCapability {
+                backend: caps.backend_name,
+                pass,
+                missing,
+            });
+        }
+        Ok(())
+    }
+
+    /// Run the general multi-pass path and wait for its output.
+    fn execute_general_dag_now(
+        &self,
+        plan: &ExecutionPlan,
+        config: &FrameConfig,
+    ) -> Result<(RgbaImage, ExecutionReport), ExecutionError> {
+        match self.execute_general_dag(plan, config, false)? {
+            (DagOutput::Image(image), report) => Ok((image, report)),
+            (DagOutput::Deferred(_), _) => unreachable!("immediate readback returns the image"),
+        }
+    }
+}
+
+/// Output of the general multi-pass path.
+enum DagOutput {
+    Image(RgbaImage),
+    Deferred(DeferredDagFrame),
+}
+
+/// A multi-pass frame whose GPU work is submitted but not yet read back.
+pub(crate) struct DeferredDagFrame {
+    /// The graph output. The queue keeps it alive until submitted work that
+    /// uses it completes, so a copy encoded later is safe.
+    pub(crate) texture: wgpu::Texture,
+    pub(crate) view: wgpu::TextureView,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) encode_submit_ns: u64,
+    pub(crate) cpu_render_ns: u64,
+    pub(crate) upload_bytes: u64,
+    pub(crate) cpu_fallback: bool,
+}
+
+/// Whether [`RenderExecutor::execute_plan`] runs `plan` on the general
+/// multi-pass path rather than one of its single-pass fast paths. It depends
+/// only on the plan's shape, so the stream can decide up front whether a
+/// frame's readback can be deferred. `execute_plan` routes by this same
+/// function, so the two cannot disagree.
+pub(crate) fn plan_uses_general_dag(plan: &ExecutionPlan) -> bool {
+    let passes: Vec<&_> = plan
+        .pass_order
+        .iter()
+        .filter_map(|pid| plan.graph.pass(*pid))
+        .collect();
+    let is_shader = |op: &PassOp| matches!(op, PassOp::Shader { .. });
+    // Fast path 1: a single full-frame CPU island.
+    if let [pass] = passes.as_slice() {
+        if matches!(pass.op, PassOp::CpuIsland { bounds: None, .. }) {
+            return false;
+        }
+    }
+    // Fast path 2: only shader passes.
+    if !passes.is_empty() && passes.iter().all(|p| is_shader(&p.op)) {
+        return false;
+    }
+    // Fast path 3: a base raster, a layer raster and a normal composite of it.
+    if let [p0, p1, p2] = passes.as_slice() {
+        if let (
+            PassOp::Raster2D {
+                path_mask: None, ..
+            },
+            PassOp::Raster2D {
+                path_mask: None, ..
+            },
+            PassOp::Composite {
+                source,
+                blend_mode: crate::scene::BlendMode::Normal,
+                region: None,
+                ..
+            },
+        ) = (&p0.op, &p1.op, &p2.op)
+        {
+            if p1.writes.first() == Some(source) && p0.writes.first() == p2.writes.first() {
+                return false;
+            }
+        }
+    }
+    // Fast path 4: one raster pass, optionally followed by shader passes.
+    if let Some((first, rest)) = passes.split_first() {
+        if matches!(
+            first.op,
+            PassOp::Raster2D {
+                path_mask: None,
+                ..
+            }
+        ) && rest.iter().all(|p| is_shader(&p.op))
+        {
+            return false;
+        }
+    }
+    // Fast path 5: a path mask feeding one raster pass.
+    if let [p0, p1] = passes.as_slice() {
+        if let (
+            PassOp::PathMask { .. },
+            PassOp::Raster2D {
+                path_mask: Some(mask_id),
+                ..
+            },
+        ) = (&p0.op, &p1.op)
+        {
+            if p0.writes.first() == Some(mask_id) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 impl RenderExecutor for WgpuBackend {
@@ -886,14 +1083,10 @@ impl RenderExecutor for WgpuBackend {
         config: &FrameConfig,
     ) -> Result<(RgbaImage, ExecutionReport), ExecutionError> {
         let caps = <Self as RenderExecutor>::capabilities(self);
-        if let Err(crate::render_ir::GraphValidationError::MissingCapabilities { pass, missing }) =
-            plan.check_capabilities(caps.flags)
-        {
-            return Err(ExecutionError::UnsupportedCapability {
-                backend: caps.backend_name,
-                pass,
-                missing,
-            });
+        self.check_plan_capabilities(plan)?;
+        // The fast paths below cover exactly the shapes this rejects.
+        if plan_uses_general_dag(plan) {
+            return self.execute_general_dag_now(plan, config);
         }
 
         let ordered_passes: Vec<&_> = plan
@@ -1219,7 +1412,8 @@ impl RenderExecutor for WgpuBackend {
             }
         }
 
-        // General multi-pass GPU-resident DAG execution (compute passes, bounded CPU islands, composites).
-        self.execute_general_dag(plan, config)
+        // Not reached while `plan_uses_general_dag` mirrors the fast paths
+        // (a test checks it); the general path is correct for any plan.
+        self.execute_general_dag_now(plan, config)
     }
 }

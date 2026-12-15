@@ -145,6 +145,10 @@ pub(crate) struct InFlight {
     pub(crate) compile_encode_ns: u64,
     pub(crate) scene_compile_ns: u64,
     pub(crate) encode_submit_ns: u64,
+    /// CPU island time of a multi-pass frame; zero for single-pass frames.
+    pub(crate) cpu_render_ns: u64,
+    /// A multi-pass frame made only of CPU islands.
+    pub(crate) cpu_fallback: bool,
 }
 
 /// A frame rendered by the CPU fallback on a worker thread. The stream keeps
