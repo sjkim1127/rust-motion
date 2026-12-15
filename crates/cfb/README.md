@@ -1,9 +1,9 @@
-# filmcraft-cfb
+# rust-motion-cfb
 
 A clean-room reader and writer for the Compound File Binary format (Microsoft "structured
-storage"), the low-level container of AAF files. Layer L0: no dependencies beyond `std`, no
-`unsafe`, builds for `wasm32-unknown-unknown`. No third-party implementation (the AAF SDK's
-structured storage code, libgsf, olefile, POI…) was consulted.
+storage"), the low-level container of AAF files. No dependencies beyond `std`, no `unsafe`, builds
+for `wasm32-unknown-unknown`. No third-party implementation (the AAF SDK's structured storage
+code, libgsf, olefile, POI…) was consulted.
 
 ## Specification
 
@@ -15,7 +15,7 @@ structured storage code, libgsf, olefile, POI…) was consulted.
 
 ```rust
 let bytes = std::fs::read("sequence.aaf")?;
-let cf = filmcraft_cfb::CompoundFile::open(&bytes)?;
+let cf = rust_motion_cfb::CompoundFile::open(&bytes)?;
 let header = cf.find("Header-2")?;                      // a storage
 println!("{:02x?}", cf.entries[header].clsid);          // its class id
 let props = cf.read_path("Header-2/properties")?;       // a stream
@@ -32,9 +32,9 @@ for &child in &cf.entries[header].children { /* sorted siblings */ }
 ## Writing
 
 ```rust
-let mut w = filmcraft_cfb::Writer::new(filmcraft_cfb::Version::V4);
-w.set_clsid(filmcraft_cfb::Writer::ROOT, root_class);
-let h = w.storage(filmcraft_cfb::Writer::ROOT, "Header-2", header_class)?;
+let mut w = rust_motion_cfb::Writer::new(rust_motion_cfb::Version::V4);
+w.set_clsid(rust_motion_cfb::Writer::ROOT, root_class);
+let h = w.storage(rust_motion_cfb::Writer::ROOT, "Header-2", header_class)?;
 w.stream(h, "properties", bytes)?;
 let file: Vec<u8> = w.finish();
 ```
@@ -50,3 +50,8 @@ chain is contiguous. Sibling trees are balanced binary search trees in [MS-CFB] 
 bytes) and multi-sector streams and up to 40 siblings; red-black invariants of every sibling tree;
 a 7.5 MB stream that needs DIFAT sectors; Unicode and case-insensitive names; truncation at every
 29 bytes and 1500 random mutations never panic and only return complete streams.
+
+`benches/micro.rs` measures writing, opening and reading back an AAF-like tree of small streams and
+one large stream (`cargo bench -p rust-motion-cfb --bench micro`). The `cargo-fuzz` target `open` in
+`fuzz/` opens arbitrary bytes and reads every stream; run `cargo +nightly fuzz run open` from
+`crates/cfb`.

@@ -11,8 +11,7 @@ use crate::header::{row_bytes, Version};
 use crate::io::Reader;
 
 /// Maximum number of decoded bytes a single decode call may produce: 8 GiB on
-/// 64-bit targets, 2 GiB elsewhere (the same budget as `photocraft-codecs`'
-/// default `Limits::max_alloc`).
+/// 64-bit targets, 2 GiB elsewhere.
 ///
 /// The decoders bound their output by their input on their own (RLE expands
 /// at most 64x, Raw needs every byte present), so this is a backstop against

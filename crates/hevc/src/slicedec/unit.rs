@@ -207,7 +207,7 @@ impl<'a, S: Sample> SliceDecoder<'a, S> {
             start + total_bits.div_ceil(8) <= data.len(),
             "PCM samples truncated"
         );
-        let mut r = filmcraft_bitstream::BitReader::new(&data[start..]);
+        let mut r = rust_motion_bitstream::BitReader::new(&data[start..]);
         let (sy, sc) = (self.pic.bd_y - bl, self.pic.bd_c - bc);
         let w = self.pic.width;
         for y in 0..n {

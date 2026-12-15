@@ -8,7 +8,7 @@
 use crate::cabac::{init_contexts, Contexts, NEXT_STATE, RANGE_TAB_LPS};
 use crate::spec_tables::*;
 use crate::Decoder;
-use filmcraft_bitstream::{escape_rbsp, BitWriter};
+use rust_motion_bitstream::{escape_rbsp, BitWriter};
 
 const W: usize = 96;
 const H: usize = 64;

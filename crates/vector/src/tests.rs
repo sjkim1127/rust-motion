@@ -376,8 +376,7 @@ fn gradient_fill_spans_bounds() {
 }
 
 /// A gradient fill with every non-default field, rendered through `Paint`: the expectations
-/// below are hand-derived (the compositor's own rendering is checked against them by the
-/// parity tests in `photocraft-compose`).
+/// below are hand-derived.
 fn grad(fill: Fill, canvas: Rect) -> Vec<[f32; 4]> {
     let sh = ShapeLayer {
         path: shapes::rect(0.0, 0.0, 100.0, 10.0),

@@ -4,7 +4,7 @@ use rust_motion_rasterizer::scene::{BlendMode, Color, Scene, SceneFilter, SceneN
 use rust_motion_rasterizer::tiny_skia_backend::TinySkiaBackend;
 
 #[test]
-fn test_photocraft_filter_serde_roundtrip() {
+fn test_image_filter_serde_roundtrip() {
     let filters = vec![
         SceneFilter::BoxBlur { radius: 5.0 },
         SceneFilter::RadialBlur {
@@ -183,7 +183,7 @@ fn test_photofilter_direct_algorithm_execution() {
     let backend = TinySkiaBackend::new();
     let config = FrameConfig::new(100, 100, 0, 30.0);
 
-    // Direct PhotoCraft algo execution: Median filter
+    // A rust-motion-algo filter run directly: Median
     let scene = create_test_layer(SceneFilter::PhotoFilter(Box::new(FilterParams::Median {
         radius: 3.0,
     })));

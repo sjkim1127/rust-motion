@@ -1,6 +1,6 @@
-# photocraft-psd
+# rust-motion-psd
 
-A standalone reader and writer for Adobe Photoshop **PSD** (version 1) and **PSB** (version 2, "large document format") files. It keeps everything it reads, so an unmodified file writes back byte for byte. It depends on no other photocraft crate.
+A standalone reader and writer for Adobe Photoshop **PSD** (version 1) and **PSB** (version 2, "large document format") files. It keeps everything it reads, so an unmodified file writes back byte for byte. Its only workspace dependency is `rust-motion-color`: `adjust_map` converts adjustment layers to its adjustment types.
 
 * Clean-room implementation from Adobe's public *Photoshop File Formats Specification*. Where the spec is silent, behavior follows MIT-licensed psd-tools / ag-psd documentation, and the code comments say so.
 * `#![forbid(unsafe_code)]`. Builds for `wasm32-unknown-unknown`. The core API works on byte slices; the file helpers only exist on native targets.
@@ -59,9 +59,11 @@ Layer<'_>::rgba8() -> Result<RgbaImage>; user_mask() -> Option<Result<GrayImage>
 TaggedBlock { signature /* 8BIM | 8B64 */, key, data, padding: Option<Vec<u8>> }
 TaggedBlock::parsed() -> Option<Result<BlockData>>
 BlockData::{UnicodeName, SectionDivider, LayerId, NameSource, BlendClippedAsGroup,
-            BlendInteriorElements, Knockout, Protection, SheetColor, FillOpacity, MetadataSetting}
+            BlendInteriorElements, Knockout, TransparencyShapes, LayerMaskHidesEffects,
+            VectorMaskHidesEffects, Protection, SheetColor, FillOpacity, MetadataSetting}
 constructors: unicode_name, section_divider, layer_id, name_source, blend_clipped_as_group,
-              blend_interior_elements, knockout, protection, sheet_color, fill_opacity
+              blend_interior_elements, knockout, transparency_shapes, layer_mask_hides_effects,
+              vector_mask_hides_effects, protection, sheet_color, fill_opacity
 TaggedBlock::check_structure() -> Result<()>   // strict inner re-parse of PlLd, SoLd, SoLE, lnk2/3/D, lfx2
 tagged::uses_long_length(version, key)   // PSB 8-byte length keys (the spec's 13 + lnk3, lnkE, pths, extd, extn, FELS, cinf, artd)
 LayerInfo::unpadded_len(version), LayerInfo::pad_to(version, 4)   // Photoshop pads the layer info to 4
@@ -105,7 +107,7 @@ testgen::{all_cases, merged_only, layered, small, sample_descriptor, pattern_pla
 | Tagged blocks (raw passthrough) | ✓ | ✓ | – | keeps `8BIM` / `8B64` and exact padding |
 | PSB 8-byte-length keys | ✓ | ✓ | – | LMsk Lr16 Lr32 Layr Mt16 Mt32 Mtrn Alph FMsk lnk2 FEid FXid PxSD |
 | Lr16 / Lr32 / Layr layer info | ✓ | ✓ | ✓ | lifted into `layer_info`; re-inserted at its original position |
-| luni lsct lsdk lyid lnsr clbl infx knko lspf lclr iOpa shmd | ✓ | ✓ | ✓ | `TaggedBlock::parsed()` |
+| luni lsct lsdk lyid lnsr clbl infx knko tsly lmgm vmgm lspf lclr iOpa shmd | ✓ | ✓ | ✓ | `TaggedBlock::parsed()` |
 | ActionDescriptor (all OSTypes) | ✓ | ✓ | ✓ | including references, `ObAr` (best effort), `UnFl`, `Pth `, version-16 wrapper |
 | Layer tree (groups) | ✓ | ✓ | ✓ | open/closed folders plus bounding dividers; tolerant of malformed nesting |
 | RGBA8 extraction | ✓ | – | – | RGB / gray / CMYK layers; merged image also supports indexed / bitmap / duotone |
@@ -121,18 +123,20 @@ padding in total. `parse_pattern_block_with` lets several blocks of one document
 same depth. Fully populated channels reuse their decoded buffer without a second copy;
 allocations for padded channels return an error on failure.
 
-### Preserved raw, not yet typed (parsers planned for M8)
+### Preserved raw, not yet typed
 
 * Layer effects: `lfx2`, `lrFX`, `lmfx`. The descriptors inside can be parsed on demand with `VersionedDescriptor::from_bytes(&block.data[4..])`.
 * Type layers: `TySh`, `tySh`, and the EngineData inside them.
 * Smart objects: `SoLd`, `PlLd`, `SoLE`, `lnk2`, `lnkD`, `lnk3`.
-* Vector masks and shapes: `vmsk`, `vsms`, `vogk`, `vscg`.
-* Adjustment and fill layers: `curv`, `levl`, `hue2`, `SoCo`, `GdFl`, `PtFl`, …, plus `Patt`, `Txt2`, `FMsk`, 3D and video blocks.
-* Global layer mask info (raw, with accessors), thumbnails (raw), slices, guides, paths, and every other resource id.
+* Vector origination and stroke data: `vogk`, `vscg`. (Vector masks `vmsk` / `vsms`, saved paths and the work path are parsed on demand by `path`.)
+* Fill layers: `SoCo`, `GdFl`, `PtFl`, plus `Txt2`, `FMsk`, 3D and video blocks. (Adjustment layers such as `levl`, `curv` and `hue2` stay raw in the file and are mapped to `rust_motion_color` adjustments by `adjust_map`.)
+* Global layer mask info (raw, with accessors), thumbnails (raw), guides, and every resource id not listed above. (The slices resource is parsed on demand by `slices`.)
+
+Other modules read and write the related Photoshop files and blocks: `abr` (brushes), `aco` and `ase` (swatches), `grd` (gradients), `shc` (contours), `hdr` (32-bit HDR toning data), `filter_effects` (smart-filter caches), `metadata` (`shmd`) and `tiff` (Photoshop layers in layered TIFF files).
 
 ## Testing
 
-`cargo test -p photocraft-psd --all-features` runs the unit tests, integration tests and proptests:
+`cargo test -p rust-motion-psd --all-features` runs the unit tests, integration tests and proptests:
 
 * Byte stability and model round-trips for every generated case: all depths, color modes and compressions, PSD and PSB.
 * PackBits edge cases.
@@ -144,9 +148,11 @@ allocations for padded channels return an error on failure.
 * Builder → `rgba8` correctness.
 * Unknown blend modes and unknown blocks pass through unchanged.
 
-`tests/corpus.rs` walks `corpus/psd/**/*.{psd,psb}` at the workspace root when that directory exists. For each file it asserts that parsing succeeds and the file round-trips byte for byte, and it prints a result per file. Without the directory it skips silently.
+`tests/swatch_malformed.rs` feeds hostile input to the `.grd`, `.ase` and `.aco` parsers.
 
-A `cargo-fuzz` skeleton lives in `fuzz/`. It is its own workspace and is excluded from photocraft's. Run it with `cargo +nightly fuzz run parse` (or `descriptor`) from `crates/psd`.
+`fuzz/` holds a `cargo-fuzz` package (its own workspace) with one target, `document`: a whole PSD/PSB parse, the layer tree, every layer's channels and mask, and the merged composite. Run it with `cargo +nightly fuzz run document` from `crates/psd`.
+
+`benches/micro.rs` measures PackBits and ZIP-with-prediction plane coding, writing a layered document and parsing plus decoding one (`cargo bench -p rust-motion-psd --bench micro`).
 
 ## Spec ambiguities and decisions
 

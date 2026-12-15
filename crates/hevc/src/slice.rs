@@ -2,7 +2,7 @@
 
 use crate::error::{ensure, invalid, plus, plus_i32, Result};
 use crate::params::{Pps, Sps, StRps};
-use filmcraft_bitstream::BitReader;
+use rust_motion_bitstream::BitReader;
 
 pub mod nal_type {
     pub const TRAIL_N: u8 = 0;

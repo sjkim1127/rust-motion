@@ -541,7 +541,7 @@ pub enum SceneFilter {
         #[serde(default = "default_ripple_size")]
         size: f32,
     },
-    /// Direct PhotoCraft FilterParams algorithm execution.
+    /// A `rust-motion-algo` filter, run directly on the layer.
     PhotoFilter(Box<rust_motion_algo::FilterParams>),
     /// Sandboxed WebAssembly (Wasm) filter plugin.
     WasmPlugin {

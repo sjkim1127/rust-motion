@@ -80,7 +80,7 @@ pub struct Effects {
 /// PSD export, `.pcraft` save and load) recurses once per level, so deeper trees risk
 /// overflowing the 1 MiB main-thread stacks of Windows and wasm. PSD import and the engine
 /// commands that nest layers (`layer.groupLayers`, `layer.moveTo`, Artboard from Layers) enforce
-/// this up front; `photocraft-format` refuses to save deeper trees.
+/// this up front.
 pub const MAX_GROUP_DEPTH: usize = 100;
 
 #[derive(Clone, Debug, PartialEq)]
