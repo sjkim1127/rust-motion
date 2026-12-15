@@ -148,8 +148,10 @@ jobs:
         with:
           tool: cargo-fuzz
 
+      # The prebuilt cargo-fuzz is a musl binary and would default to the musl target, where
+      # the sanitizers cannot run; name the glibc target explicitly.
       - name: Build the fuzz targets
-        run: cargo +nightly fuzz build
+        run: cargo +nightly fuzz build --target x86_64-unknown-linux-gnu
 
       # Each target starts from the crate's fixtures when it has any, then runs for
       # FUZZ_SECONDS. A crash, a timeout or running out of memory fails the job.
@@ -164,7 +166,7 @@ jobs:
               find tests/fixtures -type f -size -1M -exec cp {} "$corpus/" \;
             fi
             echo "::group::$target"
-            cargo +nightly fuzz run "$target" "$corpus" -- \
+            cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$target" "$corpus" -- \
               -max_total_time="$FUZZ_SECONDS" -rss_limit_mb=2048 -timeout=20
             echo "::endgroup::"
           done
