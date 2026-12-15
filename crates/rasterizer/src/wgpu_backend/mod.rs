@@ -60,6 +60,10 @@ pub struct WgpuBackend {
     /// intentionally separate from the frame readback ring so a future layer
     /// pass cannot stall the ordered output slots.
     layer_resources: GpuLayerResourcePool,
+    /// Reusable single-sample surfaces for multi-pass renderer plans.
+    compute_surface_pool: Mutex<HashMap<(u32, u32), Vec<GpuReusableSurface>>>,
+    /// Reusable mapped-readback staging buffers for multi-pass plans.
+    compute_readback_pool: Mutex<HashMap<(u32, u32), Vec<wgpu::Buffer>>>,
     fallback: TinySkiaBackend,
     /// Decoded image ownership for the future GPU texture cache. Keeping this
     /// separate from the CPU backend prevents a GPU render from depending on
@@ -113,6 +117,8 @@ impl WgpuBackend {
             shader_runner,
             frame_resources: Mutex::new(HashMap::new()),
             layer_resources: Mutex::new(HashMap::new()),
+            compute_surface_pool: Mutex::new(HashMap::new()),
+            compute_readback_pool: Mutex::new(HashMap::new()),
             fallback: TinySkiaBackend::new(),
             image_cache: ImageCache::default(),
             video_cache: VideoFrameCache::default(),
@@ -516,6 +522,8 @@ impl RasterizerBackend for WgpuBackend {
                         width,
                         height,
                         self.ctx.supports_timestamp_queries,
+                        &self.ctx.globals_layout,
+                        &self.ctx.dummy_image_view,
                     )))
                 })
                 .clone()
@@ -585,13 +593,21 @@ impl RasterizerBackend for WgpuBackend {
                 else {
                     let plan = self.compile_render_plan(&scene, &cfg).ok();
                     let multi_pass_plan = plan.as_ref().filter(|plan| {
+                        // A single Raster2D/CpuIsland pass is either the fast path
+                        // (already attempted above) or a whole-frame CPU fallback.
+                        // Let whole-frame fallbacks use the worker pool below instead
+                        // of doing the CPU render on this thread.
                         !(plan.pass_order.len() == 1
                             && plan
                                 .pass_order
                                 .first()
                                 .and_then(|pid| plan.graph.pass(*pid))
                                 .is_some_and(|p| {
-                                    matches!(p.op, crate::render_ir::PassOp::CpuIsland { .. })
+                                    matches!(
+                                        p.op,
+                                        crate::render_ir::PassOp::CpuIsland { .. }
+                                            | crate::render_ir::PassOp::Raster2D { .. }
+                                    )
                                 }))
                     });
                     if let Some(plan) = multi_pass_plan {
@@ -693,6 +709,8 @@ impl RasterizerBackend for WgpuBackend {
                     slot: &res.slots[slot_idx],
                     shader_suffix: None,
                     readback: true,
+                    target_texture: None,
+                    target_view: None,
                 })?;
                 let submission_index = submitted.submission_index;
                 let rx = submitted.readback_rx;

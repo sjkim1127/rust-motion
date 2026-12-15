@@ -21,6 +21,9 @@ pub(crate) struct FrameSubmission<'a> {
     pub(crate) slot: &'a GpuFrameSlot,
     pub(crate) shader_suffix: Option<&'a [SceneNode]>,
     pub(crate) readback: bool,
+    /// Optional resolved color target; defaults to the slot's own texture.
+    pub(crate) target_texture: Option<&'a wgpu::Texture>,
+    pub(crate) target_view: Option<&'a wgpu::TextureView>,
 }
 
 pub(crate) struct SubmittedFrame {

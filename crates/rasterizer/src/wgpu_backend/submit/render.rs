@@ -50,6 +50,8 @@ impl WgpuBackend {
                         config.width,
                         config.height,
                         self.ctx.supports_timestamp_queries,
+                        &self.ctx.globals_layout,
+                        &self.ctx.dummy_image_view,
                     )))
                 })
                 .clone()
@@ -68,6 +70,8 @@ impl WgpuBackend {
             slot: &resources.slots[slot_idx],
             shader_suffix: None,
             readback: false,
+            target_texture: None,
+            target_view: None,
         })?;
         let submission_index = submitted.submission_index;
         let rx = submitted.readback_rx;
@@ -129,6 +133,8 @@ impl WgpuBackend {
                         first.width,
                         first.height,
                         self.ctx.supports_timestamp_queries,
+                        &self.ctx.globals_layout,
+                        &self.ctx.dummy_image_view,
                     )))
                 })
                 .clone()
@@ -193,6 +199,8 @@ impl WgpuBackend {
                 slot: &resources.slots[slot_idx],
                 shader_suffix: None,
                 readback: false,
+                target_texture: None,
+                target_view: None,
             })?;
             let submission_index = submitted.submission_index;
             let rx = submitted.readback_rx;

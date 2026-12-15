@@ -1,4 +1,5 @@
 use super::types::*;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
@@ -6,6 +7,23 @@ use std::sync::{Arc, Mutex};
 pub(crate) const RING_BUFFER_SIZE: usize = 2;
 
 /// A single buffered set of GPU render resources (MSAA texture, resolve target, readback buffer).
+pub(crate) struct GpuInstanceBuffer {
+    pub(crate) buffer: wgpu::Buffer,
+    pub(crate) bind_group: wgpu::BindGroup,
+    pub(crate) capacity: usize,
+}
+
+pub(crate) struct GpuBackdropSlot {
+    pub(crate) _texture: wgpu::Texture,
+    pub(crate) _view: wgpu::TextureView,
+    pub(crate) bind_group: wgpu::BindGroup,
+}
+
+pub(crate) struct GpuReusableSurface {
+    pub(crate) texture: wgpu::Texture,
+    pub(crate) view: wgpu::TextureView,
+}
+
 pub(crate) struct GpuFrameSlot {
     pub(crate) texture: wgpu::Texture,
     pub(crate) texture_view: wgpu::TextureView,
@@ -16,6 +34,10 @@ pub(crate) struct GpuFrameSlot {
     pub(crate) query_set: Option<wgpu::QuerySet>,
     pub(crate) query_resolve_buffer: Option<wgpu::Buffer>,
     pub(crate) query_readback_buffer: Option<wgpu::Buffer>,
+    pub(crate) globals_buffer: wgpu::Buffer,
+    pub(crate) globals_bind_group: wgpu::BindGroup,
+    pub(crate) instance_state: RefCell<Option<GpuInstanceBuffer>>,
+    pub(crate) backdrop_state: RefCell<Option<GpuBackdropSlot>>,
 }
 
 impl GpuFrameSlot {
@@ -24,6 +46,8 @@ impl GpuFrameSlot {
         width: u32,
         height: u32,
         supports_timestamps: bool,
+        globals_layout: &wgpu::BindGroupLayout,
+        dummy_image_view: &wgpu::TextureView,
     ) -> Self {
         let bytes_per_row = align_to_256(width * 4);
 
@@ -91,6 +115,27 @@ impl GpuFrameSlot {
             (None, None, None)
         };
 
+        let globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("gpu_frame_globals_buffer"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let globals_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("gpu_frame_globals_bg"),
+            layout: globals_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: globals_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(dummy_image_view),
+                },
+            ],
+        });
+
         Self {
             texture,
             texture_view,
@@ -101,6 +146,10 @@ impl GpuFrameSlot {
             query_set,
             query_resolve_buffer,
             query_readback_buffer,
+            globals_buffer,
+            globals_bind_group,
+            instance_state: RefCell::new(None),
+            backdrop_state: RefCell::new(None),
         }
     }
 }
@@ -120,11 +169,27 @@ impl GpuFrameResources {
         width: u32,
         height: u32,
         supports_timestamps: bool,
+        globals_layout: &wgpu::BindGroupLayout,
+        dummy_image_view: &wgpu::TextureView,
     ) -> Self {
         Self {
             slots: [
-                GpuFrameSlot::new(device, width, height, supports_timestamps),
-                GpuFrameSlot::new(device, width, height, supports_timestamps),
+                GpuFrameSlot::new(
+                    device,
+                    width,
+                    height,
+                    supports_timestamps,
+                    globals_layout,
+                    dummy_image_view,
+                ),
+                GpuFrameSlot::new(
+                    device,
+                    width,
+                    height,
+                    supports_timestamps,
+                    globals_layout,
+                    dummy_image_view,
+                ),
             ],
             active_index: 0,
         }

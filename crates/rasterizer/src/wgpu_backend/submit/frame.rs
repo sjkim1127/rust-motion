@@ -7,6 +7,57 @@ impl WgpuBackend {
         &self,
         submission: FrameSubmission<'_>,
     ) -> Result<SubmittedFrame, RasterError> {
+        let readback = submission.readback;
+        let slot = submission.slot;
+        let mut encoder = self
+            .ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("frame_encoder"),
+            });
+        self.encode_frame_to_slot(submission, &mut encoder)?;
+        let submission_index = self.ctx.queue.submit(Some(encoder.finish()));
+        let query_rx = if self.is_profiling_enabled() && readback {
+            if let Some(readback_buf) = &slot.query_readback_buffer {
+                let (tx, rx) = std::sync::mpsc::channel();
+                readback_buf
+                    .slice(..)
+                    .map_async(wgpu::MapMode::Read, move |result| {
+                        let _ = tx.send(result);
+                    });
+                Some(rx)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let rx = if readback {
+            let (tx, rx) = std::sync::mpsc::channel();
+            slot.readback
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    let _ = tx.send(result);
+                });
+            Some(rx)
+        } else {
+            None
+        };
+        Ok(SubmittedFrame {
+            submission_index,
+            readback_rx: rx,
+            query_rx,
+        })
+    }
+
+    /// Encode one frame into `encoder` without submitting it. The caller owns
+    /// ordering and submission, which lets the multi-pass executor batch
+    /// several passes into a single queue submission.
+    pub(crate) fn encode_frame_to_slot(
+        &self,
+        submission: FrameSubmission<'_>,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<(), RasterError> {
         let commands = submission.commands;
         let path_mask = submission.path_mask;
         let width = submission.width;
@@ -17,59 +68,61 @@ impl WgpuBackend {
         let readback = submission.readback;
         let device = &self.ctx.device;
         let queue = &self.ctx.queue;
+        let target_texture = submission.target_texture.unwrap_or(&slot.texture);
+        let target_view = submission.target_view.unwrap_or(&slot.texture_view);
 
-        // Globals uniform
+        // Globals uniform: reuse the per-slot buffer and bind group rather than
+        // creating and binding a new uniform buffer every frame.
         let globals_data: [f32; 4] = [width as f32, height as f32, 0.0, 0.0];
-        let globals_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("globals_buf"),
-            contents: bytemuck_cast(&globals_data),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        queue.write_buffer(&slot.globals_buffer, 0, bytemuck_cast(&globals_data));
         // Darken/lighten draws read the frame as it was before them, so the
         // frame is split into passes and the resolved target is copied here
-        // before each run of such draws.
+        // before each run of such draws. Reuse the per-slot backdrop texture.
         let segments = backdrop_segments(commands);
-        let backdrop = segments.iter().any(|(_, reads)| *reads).then(|| {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("backdrop_texture"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: RENDER_FORMAT,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            (texture, view)
-        });
-        let globals_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("globals_bg"),
-            layout: &self.ctx.globals_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: globals_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(
-                        backdrop
-                            .as_ref()
-                            .map(|(_, view)| view)
-                            .unwrap_or(&self.ctx.dummy_image_view),
-                    ),
-                },
-            ],
-        });
-
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("frame_encoder"),
-        });
+        let needs_backdrop = segments.iter().any(|(_, reads)| *reads);
+        let mut backdrop_guard = needs_backdrop.then(|| slot.backdrop_state.borrow_mut());
+        if let Some(guard) = backdrop_guard.as_mut() {
+            if guard.is_none() {
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("backdrop_texture"),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: RENDER_FORMAT,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("backdrop_globals_bg"),
+                    layout: &self.ctx.globals_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: slot.globals_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&view),
+                        },
+                    ],
+                });
+                **guard = Some(GpuBackdropSlot {
+                    _texture: texture,
+                    _view: view,
+                    bind_group,
+                });
+            }
+        }
+        let globals_bg = match backdrop_guard.as_ref() {
+            Some(guard) => &guard.as_ref().expect("backdrop initialized").bind_group,
+            None => &slot.globals_bind_group,
+        };
 
         let mut all_instances: Vec<GpuInstance> = commands.iter().map(|c| *c.instance()).collect();
         let mut image_resources = Vec::with_capacity(commands.len());
@@ -138,19 +191,38 @@ impl WgpuBackend {
         }
 
         if !all_instances.is_empty() {
-            let instance_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("instances_storage_buf"),
-                contents: bytemuck_cast(&all_instances),
-                usage: wgpu::BufferUsages::STORAGE,
-            });
-            let instance_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("instances_bg"),
-                layout: &self.ctx.instance_layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: instance_buf.as_entire_binding(),
-                }],
-            });
+            let bytes = bytemuck_cast(&all_instances);
+            let needed = bytes.len();
+            let mut guard = slot.instance_state.borrow_mut();
+            let reallocate = guard.as_ref().is_none_or(|state| state.capacity < needed);
+            if reallocate {
+                let capacity = needed.max(256).next_power_of_two();
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("instances_storage_buf"),
+                    size: capacity as u64,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("instances_bg"),
+                    layout: &self.ctx.instance_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    }],
+                });
+                *guard = Some(GpuInstanceBuffer {
+                    buffer,
+                    bind_group,
+                    capacity,
+                });
+            }
+            let state = guard.as_mut().expect("instance buffer allocated");
+            queue.write_buffer(&state.buffer, 0, bytes);
+            let instance_bg = &guard
+                .as_ref()
+                .expect("instance buffer allocated")
+                .bind_group;
 
             let dummy_image_bg = &self.ctx.dummy_image_bg;
             let default_path_mask_bg = &self.ctx.default_path_mask_bg;
@@ -273,11 +345,14 @@ impl WgpuBackend {
             let last_segment = segments.len() - 1;
             for (segment_index, (range, reads_backdrop)) in segments.iter().enumerate() {
                 if *reads_backdrop {
-                    let (backdrop_texture, _) = backdrop
+                    let backdrop_texture = &backdrop_guard
                         .as_ref()
-                        .expect("backdrop allocated for its segments");
+                        .expect("backdrop allocated for its segments")
+                        .as_ref()
+                        .expect("backdrop initialized")
+                        ._texture;
                     encoder.copy_texture_to_texture(
-                        slot.texture.as_image_copy(),
+                        target_texture.as_image_copy(),
                         backdrop_texture.as_image_copy(),
                         wgpu::Extent3d {
                             width,
@@ -302,7 +377,7 @@ impl WgpuBackend {
                     label: Some("frame_pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: &slot.msaa_view,
-                        resolve_target: Some(&slot.texture_view),
+                        resolve_target: Some(target_view),
                         ops: wgpu::Operations {
                             load: if segment_index == 0 {
                                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
@@ -403,7 +478,7 @@ impl WgpuBackend {
                 label: Some("clear_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &slot.msaa_view,
-                    resolve_target: Some(&slot.texture_view),
+                    resolve_target: Some(target_view),
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                         store: wgpu::StoreOp::Store,
@@ -447,8 +522,8 @@ impl WgpuBackend {
                 }
                 let shader_source = shader_source_with_opacity(source, *opacity);
                 self.shader_runner.render_into_region(
-                    &mut encoder,
-                    &slot.texture_view,
+                    encoder,
+                    target_view,
                     crate::shader::ShaderRenderRegion {
                         target_width: width,
                         target_height: height,
@@ -469,7 +544,7 @@ impl WgpuBackend {
 
         if readback {
             encoder.copy_texture_to_buffer(
-                slot.texture.as_image_copy(),
+                target_texture.as_image_copy(),
                 wgpu::ImageCopyBuffer {
                     buffer: &slot.readback,
                     layout: wgpu::ImageDataLayout {
@@ -502,37 +577,8 @@ impl WgpuBackend {
             None
         };
 
-        let submission_index = queue.submit([encoder.finish()]);
-
-        let query_rx = if let Some(readback_buf) = has_queries {
-            let (tx, rx) = std::sync::mpsc::channel();
-            readback_buf
-                .slice(..)
-                .map_async(wgpu::MapMode::Read, move |result| {
-                    let _ = tx.send(result);
-                });
-            Some(rx)
-        } else {
-            None
-        };
-
-        let rx = if readback {
-            let (tx, rx) = std::sync::mpsc::channel();
-            slot.readback
-                .slice(..)
-                .map_async(wgpu::MapMode::Read, move |result| {
-                    let _ = tx.send(result);
-                });
-            Some(rx)
-        } else {
-            None
-        };
-
-        Ok(SubmittedFrame {
-            submission_index,
-            readback_rx: rx,
-            query_rx,
-        })
+        let _ = has_queries;
+        Ok(())
     }
 }
 

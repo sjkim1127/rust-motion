@@ -15,6 +15,8 @@ impl WgpuBackend {
                     width,
                     height,
                     false,
+                    &self.ctx.globals_layout,
+                    &self.ctx.dummy_image_view,
                 )))
             })
             .clone()
@@ -94,6 +96,36 @@ impl WgpuBackend {
         opacity: f32,
         premultiplied: bool,
     ) -> Result<wgpu::SubmissionIndex, RasterError> {
+        let mut encoder = self
+            .ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("layer_composite_encoder"),
+            });
+        self.composite_external_texture_view_into(
+            &mut encoder,
+            source_view,
+            destination_view,
+            width,
+            height,
+            region,
+            opacity,
+            premultiplied,
+        )?;
+        Ok(self.ctx.queue.submit(Some(encoder.finish())))
+    }
+
+    pub(crate) fn composite_external_texture_view_into(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        source_view: &wgpu::TextureView,
+        destination_view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        region: Option<crate::render_ir::RectBounds>,
+        opacity: f32,
+        premultiplied: bool,
+    ) -> Result<(), RasterError> {
         if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {
             return Err(RasterError::Scene("invalid offscreen layer opacity".into()));
         }
@@ -143,9 +175,6 @@ impl WgpuBackend {
             ..Default::default()
         });
         let source_bg = self.image_bind_group(source_view, &sampler, "offscreen_layer_texture_bg");
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("layer_composite_encoder"),
-        });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("layer_composite_pass"),
@@ -171,7 +200,7 @@ impl WgpuBackend {
             pass.set_bind_group(3, &self.ctx.default_path_mask_bg, &[]);
             pass.draw(0..6, 0..1);
         }
-        Ok(self.ctx.queue.submit(Some(encoder.finish())))
+        Ok(())
     }
 
     pub(crate) fn readback_resolved_slot(
@@ -265,6 +294,8 @@ impl WgpuBackend {
                         config.width,
                         config.height,
                         self.ctx.supports_timestamp_queries,
+                        &self.ctx.globals_layout,
+                        &self.ctx.dummy_image_view,
                     )))
                 })
                 .clone()
@@ -288,6 +319,8 @@ impl WgpuBackend {
             slot: output_slot,
             shader_suffix: None,
             readback: false,
+            target_texture: None,
+            target_view: None,
         })?;
         let base_submission = base_frame.submission_index;
         let layer_frame = self.submit_frame_to_slot(FrameSubmission {
@@ -299,6 +332,8 @@ impl WgpuBackend {
             slot: &layer_slot,
             shader_suffix: None,
             readback: false,
+            target_texture: None,
+            target_view: None,
         })?;
         let layer_submission = layer_frame.submission_index;
         self.ctx

@@ -41,7 +41,14 @@ fn offscreen_layer_pool_reuses_resolution_slots() {
     assert!(!Arc::ptr_eq(&first, &different));
     let slot = first.lock().expect("offscreen layer slot lock poisoned");
     let _binding = backend.offscreen_layer_binding(&slot);
-    let destination = GpuFrameSlot::new(&backend.ctx.device, 64, 32, false);
+    let destination = GpuFrameSlot::new(
+        &backend.ctx.device,
+        64,
+        32,
+        false,
+        &backend.ctx.globals_layout,
+        &backend.ctx.dummy_image_view,
+    );
     let submission = backend
         .composite_external_texture(&slot, &destination, 64, 32, 0.5)
         .expect("offscreen composite submission failed");

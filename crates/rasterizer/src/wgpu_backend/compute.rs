@@ -185,6 +185,37 @@ impl GpuComputePipelines {
 }
 
 impl WgpuBackend {
+    pub(crate) fn acquire_compute_surface(
+        &self,
+        width: u32,
+        height: u32,
+        label: &str,
+    ) -> (wgpu::Texture, wgpu::TextureView) {
+        if let Ok(mut pool) = self.compute_surface_pool.lock() {
+            if let Some(reused) = pool
+                .get_mut(&(width, height))
+                .and_then(|surfaces| surfaces.pop())
+            {
+                return (reused.texture, reused.view);
+            }
+        }
+        self.create_compute_texture(width, height, label)
+    }
+
+    pub(crate) fn release_compute_surface(
+        &self,
+        width: u32,
+        height: u32,
+        texture: wgpu::Texture,
+        view: wgpu::TextureView,
+    ) {
+        if let Ok(mut pool) = self.compute_surface_pool.lock() {
+            pool.entry((width, height))
+                .or_default()
+                .push(GpuReusableSurface { texture, view });
+        }
+    }
+
     pub(crate) fn create_compute_texture(
         &self,
         width: u32,
@@ -352,25 +383,28 @@ impl WgpuBackend {
         pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
     }
 
-    pub(crate) fn readback_texture(
+    pub(crate) fn encode_readback_texture(
         &self,
+        encoder: &mut wgpu::CommandEncoder,
         texture: &wgpu::Texture,
         width: u32,
         height: u32,
-    ) -> Result<image::RgbaImage, RasterError> {
+    ) -> Result<(wgpu::Buffer, u32), RasterError> {
         let bytes_per_row = align_to_256(width * 4);
-        let staging = self.ctx.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("compute_readback_buffer"),
-            size: u64::from(bytes_per_row) * u64::from(height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
+        let pool_key = (width, height);
+        let pooled = self
+            .compute_readback_pool
+            .lock()
+            .ok()
+            .and_then(|mut pool| pool.get_mut(&pool_key).and_then(|buffers| buffers.pop()));
+        let staging = pooled.unwrap_or_else(|| {
+            self.ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("compute_readback_buffer"),
+                size: u64::from(bytes_per_row) * u64::from(height),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            })
         });
-        let mut encoder = self
-            .ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("compute_readback_encoder"),
-            });
         encoder.copy_texture_to_buffer(
             texture.as_image_copy(),
             wgpu::ImageCopyBuffer {
@@ -387,7 +421,16 @@ impl WgpuBackend {
                 depth_or_array_layers: 1,
             },
         );
-        self.ctx.queue.submit(Some(encoder.finish()));
+        Ok((staging, bytes_per_row))
+    }
+
+    pub(crate) fn map_readback_buffer(
+        &self,
+        staging: wgpu::Buffer,
+        width: u32,
+        height: u32,
+        bytes_per_row: u32,
+    ) -> Result<image::RgbaImage, RasterError> {
         let (tx, rx) = std::sync::mpsc::channel();
         staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
@@ -405,6 +448,9 @@ impl WgpuBackend {
         }
         drop(mapped);
         staging.unmap();
+        if let Ok(mut pool) = self.compute_readback_pool.lock() {
+            pool.entry((width, height)).or_default().push(staging);
+        }
         image::RgbaImage::from_raw(width, height, pixels)
             .ok_or_else(|| RasterError::ImageEncode("invalid texture readback".into()))
     }

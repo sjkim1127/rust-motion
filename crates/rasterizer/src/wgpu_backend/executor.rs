@@ -133,6 +133,8 @@ impl WgpuBackend {
                         width,
                         height,
                         self.ctx.supports_timestamp_queries,
+                        &self.ctx.globals_layout,
+                        &self.ctx.dummy_image_view,
                     )))
                 })
                 .clone()
@@ -153,6 +155,8 @@ impl WgpuBackend {
             slot: &res.slots[slot_idx],
             shader_suffix,
             readback: true,
+            target_texture: None,
+            target_view: None,
         })?;
         let submission_index = submitted.submission_index;
         let rx = submitted.readback_rx;
@@ -279,7 +283,7 @@ impl WgpuBackend {
         for res in &plan.graph.resources {
             if res.format.is_color() {
                 let (texture, view) =
-                    self.create_compute_texture(res.width, res.height, &res.label);
+                    self.acquire_compute_surface(res.width, res.height, &res.label);
                 surfaces.insert(
                     res.id,
                     Surface::GpuTexture(GpuSurface {
@@ -292,10 +296,25 @@ impl WgpuBackend {
             }
         }
 
-        // GPU-only passes are submitted back to back without waiting: the queue
-        // executes submissions in order, so a later pass sees the earlier pass's
-        // output. The only host synchronization is the final readback (and CPU
-        // islands, which write to the queue rather than read from it).
+        // Encode consecutive passes into one command encoder and submit once
+        // whenever the same frame slot would otherwise be reused (Raster2D
+        // passes, which write per-slot globals/instance buffers). This keeps
+        // multi-pass plans at one or two queue submissions instead of one per
+        // pass while preserving slot reuse safety.
+        let mut encoder = self
+            .ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("render_plan_encoder"),
+            });
+        let mut encoder_has_commands = false;
+        let fresh_encoder = || {
+            self.ctx
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("render_plan_encoder"),
+                })
+        };
         let mut gpu_passes = 0usize;
         let mut compute_passes = 0usize;
         let mut cpu_island_passes = 0usize;
@@ -371,53 +390,68 @@ impl WgpuBackend {
                         });
 
                     if let Some((commands, final_mask)) = compiled {
+                        if encoder_has_commands {
+                            let finished = std::mem::replace(&mut encoder, fresh_encoder());
+                            self.ctx.queue.submit(Some(finished.finish()));
+                        }
                         let slot_arc = self.offscreen_layer_slot(dst_w, dst_h);
                         let slot = slot_arc.lock().map_err(|_| {
                             RasterError::Init("GPU layer resource mutex poisoned".into())
                         })?;
-                        self.submit_frame_to_slot(FrameSubmission {
-                            commands: &commands,
-                            path_mask: final_mask.as_ref(),
-                            width: dst_w,
-                            height: dst_h,
-                            sampling_fps: config.fps,
-                            slot: &slot,
-                            shader_suffix: None,
-                            readback: false,
-                        })?;
-
-                        let Some(Surface::GpuTexture(dst_surf)) = surfaces.get(&dst_id) else {
-                            unreachable!();
-                        };
-                        match clear {
-                            ClearOp::Clear(_) | ClearOp::DontCare => {
-                                let mut encoder = self.ctx.device.create_command_encoder(
-                                    &wgpu::CommandEncoderDescriptor {
-                                        label: Some("raster2d_copy_to_surface"),
-                                    },
-                                );
-                                encoder.copy_texture_to_texture(
-                                    slot.texture.as_image_copy(),
-                                    dst_surf.texture.as_image_copy(),
-                                    wgpu::Extent3d {
-                                        width: dst_w,
-                                        height: dst_h,
-                                        depth_or_array_layers: 1,
-                                    },
-                                );
-                                self.ctx.queue.submit(Some(encoder.finish()));
-                            }
-                            ClearOp::Load => {
-                                self.composite_external_texture_view(
-                                    &slot.texture_view,
-                                    &dst_surf.view,
-                                    dst_w,
-                                    dst_h,
-                                    None,
-                                    1.0,
-                                    true,
-                                )?;
-                            }
+                        let direct = !matches!(clear, ClearOp::Load);
+                        if direct {
+                            // The pass starts from a clear, so render directly into the
+                            // destination surface instead of resolving into a layer slot
+                            // and copying the whole frame afterwards.
+                            let Some(Surface::GpuTexture(dst_surf)) = surfaces.get(&dst_id) else {
+                                unreachable!();
+                            };
+                            self.encode_frame_to_slot(
+                                FrameSubmission {
+                                    commands: &commands,
+                                    path_mask: final_mask.as_ref(),
+                                    width: dst_w,
+                                    height: dst_h,
+                                    sampling_fps: config.fps,
+                                    slot: &slot,
+                                    shader_suffix: None,
+                                    readback: false,
+                                    target_texture: Some(&dst_surf.texture),
+                                    target_view: Some(&dst_surf.view),
+                                },
+                                &mut encoder,
+                            )?;
+                            encoder_has_commands = true;
+                        } else {
+                            self.encode_frame_to_slot(
+                                FrameSubmission {
+                                    commands: &commands,
+                                    path_mask: final_mask.as_ref(),
+                                    width: dst_w,
+                                    height: dst_h,
+                                    sampling_fps: config.fps,
+                                    slot: &slot,
+                                    shader_suffix: None,
+                                    readback: false,
+                                    target_texture: None,
+                                    target_view: None,
+                                },
+                                &mut encoder,
+                            )?;
+                            let Some(Surface::GpuTexture(dst_surf)) = surfaces.get(&dst_id) else {
+                                unreachable!();
+                            };
+                            self.composite_external_texture_view_into(
+                                &mut encoder,
+                                &slot.texture_view,
+                                &dst_surf.view,
+                                dst_w,
+                                dst_h,
+                                None,
+                                1.0,
+                                true,
+                            )?;
+                            encoder_has_commands = true;
                         }
                         gpu_passes += 1;
                     } else {
@@ -430,31 +464,40 @@ impl WgpuBackend {
                         )?;
                         let pixels = img.into_raw();
                         let upload_bytes = pixels.len() as u64;
-                        let (tmp_tex, tmp_view) =
-                            self.upload_rgba_texture(dst_w, dst_h, &pixels, "raster_cpu_fallback");
+                        if encoder_has_commands {
+                            let finished = std::mem::replace(&mut encoder, fresh_encoder());
+                            self.ctx.queue.submit(Some(finished.finish()));
+                            encoder_has_commands = false;
+                        }
                         let Some(Surface::GpuTexture(dst_surf)) = surfaces.get(&dst_id) else {
                             unreachable!();
                         };
                         match clear {
                             ClearOp::Clear(_) | ClearOp::DontCare => {
-                                let mut encoder = self.ctx.device.create_command_encoder(
-                                    &wgpu::CommandEncoderDescriptor {
-                                        label: Some("raster_cpu_fallback_copy"),
-                                    },
-                                );
-                                encoder.copy_texture_to_texture(
-                                    tmp_tex.as_image_copy(),
+                                self.ctx.queue.write_texture(
                                     dst_surf.texture.as_image_copy(),
+                                    &pixels,
+                                    wgpu::ImageDataLayout {
+                                        offset: 0,
+                                        bytes_per_row: Some(dst_w * 4),
+                                        rows_per_image: Some(dst_h),
+                                    },
                                     wgpu::Extent3d {
                                         width: dst_w,
                                         height: dst_h,
                                         depth_or_array_layers: 1,
                                     },
                                 );
-                                self.ctx.queue.submit(Some(encoder.finish()));
                             }
                             ClearOp::Load => {
-                                self.composite_external_texture_view(
+                                let (tmp_tex, tmp_view) = self.upload_rgba_texture(
+                                    dst_w,
+                                    dst_h,
+                                    &pixels,
+                                    "raster_cpu_fallback",
+                                );
+                                self.composite_external_texture_view_into(
+                                    &mut encoder,
                                     &tmp_view,
                                     &dst_surf.view,
                                     dst_w,
@@ -463,6 +506,8 @@ impl WgpuBackend {
                                     1.0,
                                     true,
                                 )?;
+                                encoder_has_commands = true;
+                                drop(tmp_tex);
                             }
                         }
                         cpu_island_passes += 1;
@@ -507,12 +552,6 @@ impl WgpuBackend {
                             reason: "Compute source and destination dimensions must match".into(),
                         });
                     }
-                    let mut encoder =
-                        self.ctx
-                            .device
-                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                                label: Some("compute_pass_encoder"),
-                            });
                     match kernel.as_str() {
                         KERNEL_SEPARABLE_BOX_BLUR_H | KERNEL_SEPARABLE_BOX_BLUR_V => {
                             let radius = params.first().copied().unwrap_or(0.0).max(0.0) as u32;
@@ -552,8 +591,7 @@ impl WgpuBackend {
                             });
                         }
                     }
-                    self.ctx.queue.submit(Some(encoder.finish()));
-
+                    encoder_has_commands = true;
                     self.compute_pass_count.fetch_add(1, Ordering::Relaxed);
                     compute_passes += 1;
                     gpu_passes += 1;
@@ -570,6 +608,11 @@ impl WgpuBackend {
                     opacity,
                     clear,
                 } => {
+                    if encoder_has_commands {
+                        let finished = std::mem::replace(&mut encoder, fresh_encoder());
+                        self.ctx.queue.submit(Some(finished.finish()));
+                        encoder_has_commands = false;
+                    }
                     let node = SceneNode::Shader {
                         x: *x,
                         y: *y,
@@ -655,7 +698,8 @@ impl WgpuBackend {
                             })
                         }
                     };
-                    self.composite_external_texture_view(
+                    self.composite_external_texture_view_into(
+                        &mut encoder,
                         &src_surf.view,
                         &dst_surf.view,
                         dst_surf.width,
@@ -664,6 +708,7 @@ impl WgpuBackend {
                         *opacity,
                         true,
                     )?;
+                    encoder_has_commands = true;
 
                     gpu_passes += 1;
                 }
@@ -678,12 +723,6 @@ impl WgpuBackend {
                             })
                         }
                     };
-                    let mut encoder =
-                        self.ctx
-                            .device
-                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                                label: Some("copy_pass_encoder"),
-                            });
                     encoder.copy_texture_to_texture(
                         src_surf.texture.as_image_copy(),
                         wgpu::ImageCopyTexture {
@@ -702,7 +741,7 @@ impl WgpuBackend {
                             depth_or_array_layers: 1,
                         },
                     );
-                    self.ctx.queue.submit(Some(encoder.finish()));
+                    encoder_has_commands = true;
 
                     gpu_passes += 1;
                 }
@@ -743,6 +782,11 @@ impl WgpuBackend {
                     )?;
                     let pixels = pixmap.take();
                     let upload_bytes = pixels.len() as u64;
+                    if encoder_has_commands {
+                        let finished = std::mem::replace(&mut encoder, fresh_encoder());
+                        self.ctx.queue.submit(Some(finished.finish()));
+                        encoder_has_commands = false;
+                    }
                     self.ctx.queue.write_texture(
                         dst_surf.texture.as_image_copy(),
                         &pixels,
@@ -793,7 +837,31 @@ impl WgpuBackend {
                 })
             }
         };
-        let out_img = self.readback_texture(&out_surf.texture, out_surf.width, out_surf.height)?;
+        let (staging, bytes_per_row) = self.encode_readback_texture(
+            &mut encoder,
+            &out_surf.texture,
+            out_surf.width,
+            out_surf.height,
+        )?;
+        self.ctx.queue.submit(Some(encoder.finish()));
+        let out_img =
+            self.map_readback_buffer(staging, out_surf.width, out_surf.height, bytes_per_row)?;
+        self.release_compute_surface(
+            out_surf.width,
+            out_surf.height,
+            out_surf.texture,
+            out_surf.view,
+        );
+        for surface in surfaces.into_values() {
+            if let Surface::GpuTexture(surface) = surface {
+                self.release_compute_surface(
+                    surface.width,
+                    surface.height,
+                    surface.texture,
+                    surface.view,
+                );
+            }
+        }
 
         Ok((
             out_img,
