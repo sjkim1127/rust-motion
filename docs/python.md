@@ -87,4 +87,4 @@ print(f"Frame shape: {frame_array.shape}")
 
 ## 5. Version Synchronization
 
-The Python package versions remain strictly synchronized with the Rust workspace releases. For example, Rust Motion 1.2.1 corresponds directly to `rust-motion == 1.2.1` on PyPI.
+The Python package versions remain strictly synchronized with the Rust workspace releases. For example, Rust Motion 1.3.0 corresponds directly to `rust-motion == 1.3.0` on PyPI.

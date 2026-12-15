@@ -6,7 +6,7 @@
 class RustMotion < Formula
   desc "Deterministic, browser-free programmatic video rendering platform"
   homepage "https://github.com/sjkim1127/rust-motion"
-  version "1.2.1"
+  version "1.3.0"
   license any_of: ["MIT", "Apache-2.0"]
 
   on_macos do
