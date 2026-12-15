@@ -553,11 +553,12 @@ impl RasterizerBackend for WgpuBackend {
         let max_pending = RING_BUFFER_SIZE + max_cpu_workers;
         let mut pending: std::collections::VecDeque<PendingFrame> =
             std::collections::VecDeque::with_capacity(max_pending);
-        let mut gpu_seq = 0usize;
         let mut scratch = Vec::new();
 
         let outcome = std::thread::scope(|scope| -> Result<(), RasterError> {
             for frame in 0..total {
+                // Islands rendered since the last frame can go to the GPU now.
+                self.submit_ready_islands(&mut pending, &res, width, height)?;
                 let frame_started = Instant::now();
                 let decode_before = if is_profiling {
                     self.video_decode_ns.load(Ordering::Relaxed)
@@ -603,105 +604,111 @@ impl RasterizerBackend for WgpuBackend {
                     let plan_compile_ns = encode_start
                         .map(|t| t.elapsed().as_nanos() as u64)
                         .unwrap_or(0);
-                    let multi_pass_plan = plan.as_ref().filter(|plan| {
-                        !(plan.pass_order.len() == 1
+                    // A plan that is one full-frame CPU island renders like any
+                    // CPU fallback frame, below.
+                    let plan = plan.filter(|plan| {
+                        let single_island = plan.pass_order.len() == 1
                             && plan
                                 .pass_order
                                 .first()
                                 .and_then(|pid| plan.graph.pass(*pid))
                                 .is_some_and(|p| {
                                     matches!(p.op, crate::render_ir::PassOp::CpuIsland { .. })
-                                }))
+                                });
+                        !single_island && plan_output_is(plan, width, height)
                     });
-                    if let Some(plan) =
-                        multi_pass_plan.filter(|plan| plan_output_is(plan, width, height))
-                    {
-                        if crate::wgpu_backend::executor::plan_uses_general_dag(plan) {
+                    if let Some(plan) = plan {
+                        let meta = DagFrameMeta {
+                            frame_idx: frame,
+                            frame_started,
+                            scene_eval_ns,
+                            plan_compile_ns,
+                        };
+                        if executor::plan_uses_general_dag(&plan) {
                             // The general multi-pass path draws into its own
                             // textures and the layer pool, not the frame ring, so
                             // it can run while earlier frames are in flight. Its
                             // output takes a ring slot like a single-pass frame:
                             // copied out now and read back when drained, so the
                             // GPU works on it while this thread starts the next.
-                            let slot_idx = gpu_seq % RING_BUFFER_SIZE;
-                            gpu_seq += 1;
-                            while pending
-                                .iter()
-                                .filter(|p| matches!(p, PendingFrame::Gpu(_)))
-                                .count()
-                                >= RING_BUFFER_SIZE
-                            {
-                                let prev = pending.pop_front().expect("pending length was checked");
-                                self.drain_pending(prev, &res, width, height, &mut scratch, sink)?;
-                            }
-                            let (dag, _report) = self
-                                .submit_plan_deferred(plan, &cfg)?
-                                .expect("plan_uses_general_dag was checked");
-                            let copy_start = is_profiling.then(Instant::now);
-                            let slot = &res.slots[slot_idx];
-                            let mut encoder = self.ctx.device.create_command_encoder(
-                                &wgpu::CommandEncoderDescriptor {
-                                    label: Some("multi_pass_readback_copy"),
-                                },
-                            );
-                            encoder.copy_texture_to_buffer(
-                                dag.texture.as_image_copy(),
-                                wgpu::ImageCopyBuffer {
-                                    buffer: &slot.readback,
-                                    layout: wgpu::ImageDataLayout {
-                                        offset: 0,
-                                        bytes_per_row: Some(slot.bytes_per_row),
-                                        rows_per_image: Some(height),
+                            //
+                            // CPU islands render on a worker first, like CPU
+                            // fallback frames. Strict mode refuses them when the
+                            // plan runs, so it skips the worker.
+                            let islands = if self.is_strict_gpu() {
+                                Vec::new()
+                            } else {
+                                executor::IslandJob::from_plan(&plan)
+                            };
+                            if !islands.is_empty() {
+                                while pending.len() >= max_pending {
+                                    self.drain_front(
+                                        &mut pending,
+                                        &res,
+                                        width,
+                                        height,
+                                        &mut scratch,
+                                        sink,
+                                    )?;
+                                }
+                                let (tx, rx) = std::sync::mpsc::channel();
+                                let fallback = &self.fallback;
+                                let fps = cfg.fps;
+                                scope.spawn(move || {
+                                    let _ = tx.send(executor::IslandJob::render_all(
+                                        &islands, fallback, fps,
+                                    ));
+                                });
+                                pending.push_back(PendingFrame::Island(Box::new(
+                                    PendingIslandFrame {
+                                        frame_idx: frame,
+                                        plan,
+                                        cfg,
+                                        rx,
+                                        ready: None,
+                                        frame_started,
+                                        scene_eval_ns,
+                                        plan_compile_ns,
                                     },
-                                },
-                                wgpu::Extent3d {
+                                )));
+                                continue;
+                            }
+                            while gpu_in_flight(&pending) >= RING_BUFFER_SIZE {
+                                self.drain_front(
+                                    &mut pending,
+                                    &res,
                                     width,
                                     height,
-                                    depth_or_array_layers: 1,
-                                },
-                            );
-                            let submission_index = self.ctx.queue.submit([encoder.finish()]);
-                            self.release_dag_texture(dag.width, dag.height, dag.texture, dag.view);
-                            let (tx, rx) = std::sync::mpsc::channel();
-                            slot.readback
-                                .slice(..)
-                                .map_async(wgpu::MapMode::Read, move |result| {
-                                    let _ = tx.send(result);
-                                });
-                            let encode_submit_ns = dag.encode_submit_ns
-                                + copy_start
-                                    .map(|t| t.elapsed().as_nanos() as u64)
-                                    .unwrap_or(0);
-                            pending.push_back(PendingFrame::Gpu(InFlight {
-                                frame_idx: frame,
-                                slot_idx,
-                                submission_index,
-                                rx,
-                                query_rx: None,
-                                frame_started,
-                                scene_eval_ns,
-                                decode_ns: 0,
-                                upload_ns: 0,
-                                upload_bytes: dag.upload_bytes,
-                                compile_encode_ns: plan_compile_ns + encode_submit_ns,
-                                scene_compile_ns: plan_compile_ns,
-                                encode_submit_ns,
-                                cpu_render_ns: dag.cpu_render_ns,
-                                cpu_fallback: dag.cpu_fallback,
-                            }));
+                                    &mut scratch,
+                                    sink,
+                                )?;
+                            }
+                            let slot_idx =
+                                free_ring_slot(&pending).expect("a ring slot was drained");
+                            let in_flight = self.submit_dag_frame(
+                                &plan, &cfg, None, &res, slot_idx, width, height, meta,
+                            )?;
+                            pending.push_back(PendingFrame::Gpu(in_flight));
                             continue;
                         }
                         // The single-pass fast paths of the executor draw into the
                         // frame ring; finish everything in flight first.
-                        while let Some(prev) = pending.pop_front() {
-                            self.drain_pending(prev, &res, width, height, &mut scratch, sink)?;
+                        while !pending.is_empty() {
+                            self.drain_front(
+                                &mut pending,
+                                &res,
+                                width,
+                                height,
+                                &mut scratch,
+                                sink,
+                            )?;
                         }
                         drop(res);
                         let samples_before =
                             self.profile_samples.lock().map(|s| s.len()).unwrap_or(0);
                         let execute_start = is_profiling.then(Instant::now);
                         let (img, report) =
-                            crate::render_ir::RenderExecutor::execute_plan(self, plan, &cfg)?;
+                            crate::render_ir::RenderExecutor::execute_plan(self, &plan, &cfg)?;
                         let execute_ns = execute_start
                             .map(|t| t.elapsed().as_nanos() as u64)
                             .unwrap_or(0);
@@ -766,8 +773,7 @@ impl RasterizerBackend for WgpuBackend {
                     }
                     self.record_cpu_fallback(cfg.frame, gpu_fallback_reason(&scene))?;
                     while pending.len() >= max_pending {
-                        let prev = pending.pop_front().expect("pending length was checked");
-                        self.drain_pending(prev, &res, width, height, &mut scratch, sink)?;
+                        self.drain_front(&mut pending, &res, width, height, &mut scratch, sink)?;
                     }
                     let (tx, rx) = std::sync::mpsc::channel();
                     let fallback = &self.fallback;
@@ -791,17 +797,10 @@ impl RasterizerBackend for WgpuBackend {
                 // fallback frames in between do not skip a slot. Do not reuse a slot
                 // until its oldest submission has been consumed; FIFO draining
                 // preserves the stream's frame order.
-                let slot_idx = gpu_seq % RING_BUFFER_SIZE;
-                gpu_seq += 1;
-                while pending
-                    .iter()
-                    .filter(|p| matches!(p, PendingFrame::Gpu(_)))
-                    .count()
-                    >= RING_BUFFER_SIZE
-                {
-                    let prev = pending.pop_front().expect("pending length was checked");
-                    self.drain_pending(prev, &res, width, height, &mut scratch, sink)?;
+                while gpu_in_flight(&pending) >= RING_BUFFER_SIZE {
+                    self.drain_front(&mut pending, &res, width, height, &mut scratch, sink)?;
                 }
+                let slot_idx = free_ring_slot(&pending).expect("a ring slot was drained");
 
                 // Submit this frame to GPU. Only this call counts as encode and
                 // submit time: the ring drain above waits on an older frame,
@@ -871,8 +870,8 @@ impl RasterizerBackend for WgpuBackend {
             }
 
             // Drain any remaining in-flight frame at the end of the stream
-            while let Some(prev) = pending.pop_front() {
-                self.drain_pending(prev, &res, width, height, &mut scratch, sink)?;
+            while !pending.is_empty() {
+                self.drain_front(&mut pending, &res, width, height, &mut scratch, sink)?;
             }
             Ok(())
         });

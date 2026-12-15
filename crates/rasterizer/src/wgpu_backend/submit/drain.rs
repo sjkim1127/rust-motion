@@ -46,7 +46,166 @@ impl WgpuBackend {
                 }
                 Ok(())
             }
+            PendingFrame::Island(mut island) => {
+                // Its worker had not finished when the frame was due, so it
+                // never got a ring slot; run it now and wait for the output.
+                let islands = island.wait()?;
+                let samples_before = self.profile_samples.lock().map(|s| s.len()).unwrap_or(0);
+                let (img, _report) =
+                    self.execute_general_dag_now(&island.plan, &island.cfg, Some(islands))?;
+                sink.consume(island.frame_idx, img.as_raw())?;
+                if self.is_profiling_enabled() {
+                    if let Ok(mut samples) = self.profile_samples.lock() {
+                        if samples.len() > samples_before {
+                            if let Some(last) = samples.last_mut() {
+                                last.frame_idx = island.frame_idx;
+                                last.scene_eval_ns = island.scene_eval_ns;
+                                last.scene_compile_ns += island.plan_compile_ns;
+                                last.compile_encode_ns += island.plan_compile_ns;
+                                last.total_frame_ns =
+                                    island.frame_started.elapsed().as_nanos() as u64;
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            }
         }
+    }
+
+    /// Deliver the oldest pending frame, then submit island frames whose
+    /// workers have finished, now that a ring slot may be free.
+    pub(crate) fn drain_front(
+        &self,
+        pending: &mut std::collections::VecDeque<PendingFrame>,
+        res: &GpuFrameResources,
+        width: u32,
+        height: u32,
+        scratch: &mut Vec<u8>,
+        sink: &mut dyn FrameSink,
+    ) -> Result<(), RasterError> {
+        if let Some(front) = pending.pop_front() {
+            self.drain_pending(front, res, width, height, scratch, sink)?;
+        }
+        self.submit_ready_islands(pending, res, width, height)
+    }
+
+    /// Submit the GPU passes of island frames whose islands are rendered,
+    /// oldest first, while ring slots are free. Each keeps its queue position,
+    /// so frames are still delivered in order.
+    pub(crate) fn submit_ready_islands(
+        &self,
+        pending: &mut std::collections::VecDeque<PendingFrame>,
+        res: &GpuFrameResources,
+        width: u32,
+        height: u32,
+    ) -> Result<(), RasterError> {
+        for idx in 0..pending.len() {
+            let Some(slot_idx) = free_ring_slot(pending) else {
+                return Ok(());
+            };
+            let ready = match &mut pending[idx] {
+                PendingFrame::Island(island) => island.is_ready(),
+                _ => false,
+            };
+            if !ready {
+                continue;
+            }
+            let Some(PendingFrame::Island(mut island)) = pending.remove(idx) else {
+                unreachable!("checked above");
+            };
+            let islands = island.wait()?;
+            let meta = DagFrameMeta {
+                frame_idx: island.frame_idx,
+                frame_started: island.frame_started,
+                scene_eval_ns: island.scene_eval_ns,
+                plan_compile_ns: island.plan_compile_ns,
+            };
+            let in_flight = self.submit_dag_frame(
+                &island.plan,
+                &island.cfg,
+                Some(islands),
+                res,
+                slot_idx,
+                width,
+                height,
+                meta,
+            )?;
+            pending.insert(idx, PendingFrame::Gpu(in_flight));
+        }
+        Ok(())
+    }
+
+    /// Submit a general multi-pass frame and queue the copy of its output
+    /// into ring slot `slot_idx`, to be read back when drained.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn submit_dag_frame(
+        &self,
+        plan: &crate::render_ir::ExecutionPlan,
+        cfg: &FrameConfig,
+        islands: Option<super::executor::PrerenderedIslands>,
+        res: &GpuFrameResources,
+        slot_idx: usize,
+        width: u32,
+        height: u32,
+        meta: DagFrameMeta,
+    ) -> Result<InFlight, RasterError> {
+        let (dag, _report) = self
+            .submit_plan_deferred(plan, cfg, islands)?
+            .expect("the caller checked plan_uses_general_dag");
+        let copy_start = self.is_profiling_enabled().then(Instant::now);
+        let slot = &res.slots[slot_idx];
+        let mut encoder = self
+            .ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("multi_pass_readback_copy"),
+            });
+        encoder.copy_texture_to_buffer(
+            dag.texture.as_image_copy(),
+            wgpu::ImageCopyBuffer {
+                buffer: &slot.readback,
+                layout: wgpu::ImageDataLayout {
+                    offset: 0,
+                    bytes_per_row: Some(slot.bytes_per_row),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let submission_index = self.ctx.queue.submit([encoder.finish()]);
+        self.release_dag_texture(dag.width, dag.height, dag.texture, dag.view);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slot.readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = tx.send(result);
+            });
+        let encode_submit_ns = dag.encode_submit_ns
+            + copy_start
+                .map(|t| t.elapsed().as_nanos() as u64)
+                .unwrap_or(0);
+        Ok(InFlight {
+            frame_idx: meta.frame_idx,
+            slot_idx,
+            submission_index,
+            rx,
+            query_rx: None,
+            frame_started: meta.frame_started,
+            scene_eval_ns: meta.scene_eval_ns,
+            decode_ns: 0,
+            upload_ns: 0,
+            upload_bytes: dag.upload_bytes,
+            compile_encode_ns: meta.plan_compile_ns + encode_submit_ns,
+            scene_compile_ns: meta.plan_compile_ns,
+            encode_submit_ns,
+            cpu_render_ns: dag.cpu_render_ns,
+            cpu_fallback: dag.cpu_fallback,
+        })
     }
 
     /// Release frames a stream will not deliver: wait for their GPU work and

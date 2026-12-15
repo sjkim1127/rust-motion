@@ -5129,6 +5129,117 @@ fn general_dag_route_matches_plan_shapes() {
     );
 }
 
+/// A bounded CPU island whose noise and position change with the frame.
+fn moving_noise_island_scene(frame: u32) -> Scene {
+    let mut scene = noise_island_scene();
+    if let SceneNode::FractalNoise { x, evolution, .. } = &mut scene.nodes[1] {
+        *x = 4.0 + (frame % 16) as f32;
+        *evolution = frame as f32 * 0.25;
+    }
+    scene
+}
+
+#[test]
+fn stream_renders_island_frames_on_workers_in_order() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping island worker test");
+        return;
+    };
+    let Ok(reference) = WgpuBackend::new() else {
+        return;
+    };
+    // Mostly island frames, so several render at once and reach the GPU out
+    // of queue order, with ring and deferred multi-pass frames in between.
+    let scene_for = |frame: u32| match frame % 6 {
+        2 => plain_rect_scene(frame),
+        5 => blur_layer_scene(frame),
+        _ => moving_noise_island_scene(frame),
+    };
+    let total = 36;
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+    gpu.render_stream(
+        total,
+        &|f| Ok(scene_for(f)),
+        &|f| FrameConfig::new(64, 64, f, 30.0),
+        &mut |f, rgba: &[u8]| {
+            frames.push((f, rgba.to_vec()));
+            Ok(())
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        frames.iter().map(|(f, _)| *f).collect::<Vec<_>>(),
+        (0..total).collect::<Vec<_>>()
+    );
+    for (f, streamed) in &frames {
+        let expected = reference
+            .render_frame(&scene_for(*f), &FrameConfig::new(64, 64, *f, 30.0))
+            .unwrap();
+        assert_eq!(
+            streamed,
+            expected.as_raw(),
+            "frame {f} differs from render_frame"
+        );
+    }
+    assert_eq!(gpu.cpu_island_frames(), 24);
+    assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+}
+
+#[test]
+fn island_frame_due_before_its_worker_finishes_renders_in_place() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping late island test");
+        return;
+    };
+    let cfg = FrameConfig::new(64, 64, 7, 30.0);
+    let scene = moving_noise_island_scene(7);
+    let plan = gpu.compile_render_plan(&scene, &cfg).unwrap();
+    let jobs = executor::IslandJob::from_plan(&plan);
+    assert_eq!(jobs.len(), 1);
+    // The worker answers only after the frame is due, so it cannot have been
+    // submitted to a ring slot and the drain renders it itself.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let cpu = TinySkiaBackend::new();
+    let worker = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let _ = tx.send(executor::IslandJob::render_all(&jobs, &cpu, 30.0));
+    });
+    let frame = PendingFrame::Island(Box::new(PendingIslandFrame {
+        frame_idx: 7,
+        plan,
+        cfg: cfg.clone(),
+        rx,
+        ready: None,
+        frame_started: Instant::now(),
+        scene_eval_ns: 0,
+        plan_compile_ns: 0,
+    }));
+    let res = GpuFrameResources::new(&gpu.ctx.device, 64, 64, false);
+    let mut delivered = Vec::new();
+    gpu.drain_pending(
+        frame,
+        &res,
+        64,
+        64,
+        &mut Vec::new(),
+        &mut |f, rgba: &[u8]| {
+            delivered.push((f, rgba.to_vec()));
+            Ok(())
+        },
+    )
+    .unwrap();
+    worker.join().unwrap();
+
+    let expected = WgpuBackend::new()
+        .unwrap()
+        .render_frame(&scene, &cfg)
+        .unwrap();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].0, 7);
+    assert_eq!(&delivered[0].1, expected.as_raw());
+}
+
 #[test]
 fn stream_pipelines_multi_pass_frames_in_order() {
     let Ok(gpu) = WgpuBackend::new() else {
