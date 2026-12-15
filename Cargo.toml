@@ -45,6 +45,7 @@ members = [
     "crates/mcp",
     "crates/ts",
     "crates/wasm",
+    "xtask",
 ]
 
 

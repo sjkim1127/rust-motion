@@ -27,6 +27,8 @@ roadmap is issue #193 (an agent-first graphics and geometry engine).
 | Path | Contents |
 |---|---|
 | `Cargo.toml` | Virtual workspace manifest: members, shared package metadata, dependencies, lints and profiles |
+| `xtask/`, `.cargo/config.toml` | Repository automation (`cargo xtask ci`) and Cargo aliases |
+| `deny.toml`, `.config/nextest.toml` | cargo-deny policy and nextest profiles |
 | `crates/` | All crates; see the groups below |
 | `examples/` | Example compositions (Rhai, JSON, props files, templates) |
 | `schemas/` | JSON schemas for project and composition files |
@@ -63,7 +65,7 @@ passing.
 | Level | Command or workflow | When |
 |---|---|---|
 | L0 | `cargo fmt --all -- --check` and `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | every change |
-| L1 | `cargo nextest run --locked --workspace --exclude rust-motion-python` (or `cargo test`), plus `cargo test --locked --workspace --exclude rust-motion-python --doc` | every change |
+| L1 | `cargo nextest run --locked --workspace --exclude rust-motion-python --profile ci` (or `cargo test`), plus `cargo test --locked --workspace --exclude rust-motion-python --doc` | every change |
 | L1 | `cargo test --locked -p rust-motion-rasterizer --features gpu --test conformance` and `--test gpu_cpu_parity` | rendering changes |
 | L2 | `cargo deny check licenses bans sources` and `cargo audit` (`security.yml`) | dependency changes |
 | L3 | `cargo bench -p <crate> --bench micro`, and the `gpu_profile` A/B in `benchmark.yml` | performance changes |
@@ -71,6 +73,11 @@ passing.
 
 CI runs L0, L1, the dependency checks and a smoke run of every micro-benchmark on each pull
 request; see [docs/ci.md](docs/ci.md).
+
+`cargo xtask ci` runs L0, L1, `cargo deny` and the micro-benchmark smoke run locally, with the same
+flags as CI, and prints a passed/failed/skipped/not-run summary. `cargo xtask ci --quick` runs L0
+only. `cargo bench-smoke` runs only the micro-benchmark smoke run. Tests run through nextest use
+`.config/nextest.toml`.
 
 ## Rules
 

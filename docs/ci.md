@@ -19,6 +19,13 @@ check is relative to it:
 Remotion is not an oracle. The Remotion-style TypeScript API is a front end, tested on its own
 behaviour, and the Remotion comparison scripts under `benchmarks/` are not run in CI.
 
+## Running the checks locally
+
+`cargo xtask ci` runs the checks of the `Code Quality` and `Test` jobs with the same flags: rustfmt,
+clippy, the workspace tests (through nextest with `.config/nextest.toml`'s `ci` profile when
+nextest is installed), doctests, `cargo deny` and the micro-benchmark smoke run. It does not run
+the GPU, visual, E2E, TypeScript or WebAssembly jobs.
+
 ## Workflows
 
 | Workflow | When | What |

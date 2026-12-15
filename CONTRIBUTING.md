@@ -23,14 +23,16 @@ cargo run -p rust-motion-cli -- --help
 
 ## Before opening a pull request
 
-Run at least:
+Run the pull-request checks with:
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-cargo nextest run --locked --workspace --exclude rust-motion-python   # or: cargo test
-cargo test --locked --workspace --exclude rust-motion-python --doc
+cargo xtask ci           # rustfmt, clippy, tests, doctests, cargo deny, micro-benchmark smoke
+cargo xtask ci --quick   # rustfmt and clippy only
 ```
+
+It uses the same flags as CI and prints a summary of what passed, failed, was skipped (for
+example when cargo-deny is not installed) or did not run. The individual commands are listed in
+[AGENTS.md](AGENTS.md#verification-levels).
 
 Depending on the change, also run:
 

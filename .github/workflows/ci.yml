@@ -96,7 +96,7 @@ jobs:
       # the test step went from 20.1 to 13.2 min on Linux and 17.1 to 15.7 min on macOS, but from
       # 14.9 to 23.9 min on Windows (one process per test is expensive there), so Windows keeps
       # `cargo test`. nextest cannot list `harness = false` targets and does not run doctests, so
-      # both run separately.
+      # both run separately; .config/nextest.toml excludes the custom-harness target.
       - name: Install cargo-nextest
         if: runner.os != 'Windows'
         uses: taiki-e/install-action@v2
@@ -105,7 +105,7 @@ jobs:
 
       - name: Run All Workspace Tests
         if: runner.os != 'Windows'
-        run: cargo nextest run --locked --workspace --exclude rust-motion-python --no-fail-fast -E 'not binary(monitor_macos)'
+        run: cargo nextest run --locked --workspace --exclude rust-motion-python --profile ci
 
       - name: Run tests with a custom harness
         if: runner.os != 'Windows'

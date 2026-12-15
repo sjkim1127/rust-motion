@@ -6,6 +6,7 @@
 
 - **Micro-benchmarks for every crate**: each crate except `rust-motion-python` has a criterion suite in `benches/micro.rs`, run with `cargo bench -p <crate> --bench micro`. The suites cover 43 crates and time codecs, file formats, image and colour processing, vector and paint operations, animation, composition, captions and the front ends. Their inputs are fixed and built in memory. CI runs each benchmark once as a smoke test; see [docs/ci.md](docs/ci.md#micro-benchmarks).
 - **Contributor and security docs**: `AGENTS.md` (layout, verification levels and project rules for contributors and coding agents), `CONTRIBUTING.md` and a root `SECURITY.md`.
+- **`cargo xtask ci`** runs the pull-request checks locally with CI's flags and reports each as passed, failed, skipped or not run; `--quick` runs only rustfmt and clippy. `cargo bench-smoke` runs every micro-benchmark once. `.config/nextest.toml` holds the nextest settings shared by local runs and CI.
 - **Licence and source checks**: `deny.toml` lists the allowed licences and package sources, and `security.yml` runs `cargo deny check licenses bans sources` next to `cargo audit`.
 
 ### Changed
