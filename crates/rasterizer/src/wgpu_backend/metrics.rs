@@ -165,7 +165,21 @@ pub struct FrameProfileSample {
     /// Total bytes uploaded to GPU textures for this frame.
     pub upload_bytes: u64,
     /// Time spent compiling the scene and encoding WGPU render passes/commands.
+    /// For a GPU frame this is `scene_compile_ns + encode_submit_ns`; for a CPU
+    /// fallback frame it holds the CPU render time, as `cpu_render_ns` does.
     pub compile_encode_ns: u64,
+    /// CPU time turning the scene into GPU work: draw lists, path
+    /// tessellation, text layout, or lowering to a multi-pass plan.
+    #[serde(default)]
+    pub scene_compile_ns: u64,
+    /// CPU time recording command buffers, creating per-frame GPU resources and
+    /// submitting them to the queue.
+    #[serde(default)]
+    pub encode_submit_ns: u64,
+    /// CPU rasterization time: a whole fallback frame, or the bounded CPU
+    /// islands of a mixed GPU/CPU frame.
+    #[serde(default)]
+    pub cpu_render_ns: u64,
     /// CPU residual wait time waiting for GPU hardware fence (`poll(Maintain::wait_for(submission))`).
     pub submission_wait_ns: u64,
     /// Exact GPU hardware execution time measured via WGPU timestamp queries (if supported).
@@ -209,6 +223,12 @@ pub struct ProfilingSummary {
     pub decode: StageSummary,
     pub upload: StageSummary,
     pub compile_encode: StageSummary,
+    #[serde(default)]
+    pub scene_compile: StageSummary,
+    #[serde(default)]
+    pub encode_submit: StageSummary,
+    #[serde(default)]
+    pub cpu_render: StageSummary,
     pub submission_wait: StageSummary,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpu_exec: Option<StageSummary>,
@@ -246,6 +266,9 @@ impl ProfilingSummary {
         let mut upload_ns = Vec::with_capacity(samples.len());
         let mut upload_bytes = Vec::with_capacity(samples.len());
         let mut compile_encode_ns = Vec::with_capacity(samples.len());
+        let mut scene_compile_ns = Vec::with_capacity(samples.len());
+        let mut encode_submit_ns = Vec::with_capacity(samples.len());
+        let mut cpu_render_ns = Vec::with_capacity(samples.len());
         let mut submission_wait_ns = Vec::with_capacity(samples.len());
         let mut gpu_exec_ns = Vec::new();
         let mut readback_ns = Vec::with_capacity(samples.len());
@@ -264,6 +287,9 @@ impl ProfilingSummary {
             upload_ns.push(sample.upload_ns);
             upload_bytes.push(sample.upload_bytes);
             compile_encode_ns.push(sample.compile_encode_ns);
+            scene_compile_ns.push(sample.scene_compile_ns);
+            encode_submit_ns.push(sample.encode_submit_ns);
+            cpu_render_ns.push(sample.cpu_render_ns);
             submission_wait_ns.push(sample.submission_wait_ns);
             if let Some(exec) = sample.gpu_exec_ns {
                 gpu_exec_ns.push(exec);
@@ -278,6 +304,9 @@ impl ProfilingSummary {
         let decode = summarize_stage(&decode_ns, &[]);
         let upload = summarize_stage(&upload_ns, &upload_bytes);
         let compile_encode = summarize_stage(&compile_encode_ns, &[]);
+        let scene_compile = summarize_stage(&scene_compile_ns, &[]);
+        let encode_submit = summarize_stage(&encode_submit_ns, &[]);
+        let cpu_render = summarize_stage(&cpu_render_ns, &[]);
         let submission_wait = summarize_stage(&submission_wait_ns, &[]);
         let gpu_exec = if !gpu_exec_ns.is_empty() {
             Some(summarize_stage(&gpu_exec_ns, &[]))
@@ -316,6 +345,9 @@ impl ProfilingSummary {
             decode,
             upload,
             compile_encode,
+            scene_compile,
+            encode_submit,
+            cpu_render,
             submission_wait,
             gpu_exec,
             readback,
@@ -345,6 +377,23 @@ impl ProfilingSummary {
             &self.compile_encode,
             false,
         );
+        if self.scene_compile.total_ms > 0.0 || self.encode_submit.total_ms > 0.0 {
+            append_stage_row(
+                &mut out,
+                "  3a. Scene Compile (CPU)",
+                &self.scene_compile,
+                false,
+            );
+            append_stage_row(
+                &mut out,
+                "  3b. Encode & Submit",
+                &self.encode_submit,
+                false,
+            );
+        }
+        if self.cpu_render.total_ms > 0.0 {
+            append_stage_row(&mut out, "  3c. CPU Render", &self.cpu_render, false);
+        }
         append_stage_row(
             &mut out,
             "4. GPU Fence Wait (CPU)",
@@ -552,6 +601,9 @@ mod tests {
                 upload_ns: 1_000_000,
                 upload_bytes: 1024,
                 compile_encode_ns: 3_000_000,
+                scene_compile_ns: 0,
+                encode_submit_ns: 0,
+                cpu_render_ns: 0,
                 submission_wait_ns: 5_000_000,
                 gpu_exec_ns: Some(3_500_000),
                 readback_ns: 2_000_000,
@@ -567,6 +619,9 @@ mod tests {
                 upload_ns: 500_000,
                 upload_bytes: 0,
                 compile_encode_ns: 2_000_000,
+                scene_compile_ns: 0,
+                encode_submit_ns: 0,
+                cpu_render_ns: 0,
                 submission_wait_ns: 4_000_000,
                 gpu_exec_ns: Some(2_500_000),
                 readback_ns: 1_500_000,

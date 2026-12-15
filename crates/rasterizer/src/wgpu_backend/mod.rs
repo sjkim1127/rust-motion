@@ -60,6 +60,10 @@ pub struct WgpuBackend {
     /// intentionally separate from the frame readback ring so a future layer
     /// pass cannot stall the ordered output slots.
     layer_resources: GpuLayerResourcePool,
+    /// Staging buffer reused by blocking texture readbacks, keyed by its size.
+    /// A fresh buffer per frame costs an allocation and page faults on first
+    /// touch, which at 8K (132 MB a frame) took longer than the copy itself.
+    readback_staging: Mutex<Option<(u64, wgpu::Buffer)>>,
     fallback: TinySkiaBackend,
     /// Decoded image ownership for the future GPU texture cache. Keeping this
     /// separate from the CPU backend prevents a GPU render from depending on
@@ -108,12 +112,17 @@ impl WgpuBackend {
     pub fn new() -> Result<Self, RasterError> {
         let ctx = GpuContext::new()?;
         let shader_runner = crate::shader::WgpuShaderRunner::from_device(&ctx.device, &ctx.queue);
+        let fallback = TinySkiaBackend::new();
+        fallback.set_text_atlas_max_dimension(
+            ctx.max_texture_dimension_2d.min(TEXT_ATLAS_MAX_DIMENSION),
+        );
         Ok(Self {
             ctx,
             shader_runner,
             frame_resources: Mutex::new(HashMap::new()),
             layer_resources: Mutex::new(HashMap::new()),
-            fallback: TinySkiaBackend::new(),
+            readback_staging: Mutex::new(None),
+            fallback,
             image_cache: ImageCache::default(),
             video_cache: VideoFrameCache::default(),
             gpu_images: Mutex::new(GpuImageCacheState::new(256 * 1024 * 1024)),
@@ -580,10 +589,15 @@ impl RasterizerBackend for WgpuBackend {
                 } else {
                     None
                 };
-                let Some((commands, path_mask, asset_decode_ns)) =
-                    compile_scene_with_path_mask(&scene, &self.fallback)
-                else {
+                let compiled = compile_scene_with_path_mask(&scene, &self.fallback);
+                let compile_done = encode_start.map(|_| Instant::now());
+                let Some((commands, path_mask, asset_decode_ns)) = compiled else {
                     let plan = self.compile_render_plan(&scene, &cfg).ok();
+                    // Failed single-pass compile plus lowering to the plan; taken
+                    // before draining frames in flight, which is not compile time.
+                    let plan_compile_ns = encode_start
+                        .map(|t| t.elapsed().as_nanos() as u64)
+                        .unwrap_or(0);
                     let multi_pass_plan = plan.as_ref().filter(|plan| {
                         !(plan.pass_order.len() == 1
                             && plan
@@ -603,8 +617,12 @@ impl RasterizerBackend for WgpuBackend {
                         drop(res);
                         let samples_before =
                             self.profile_samples.lock().map(|s| s.len()).unwrap_or(0);
+                        let execute_start = is_profiling.then(Instant::now);
                         let (img, report) =
                             crate::render_ir::RenderExecutor::execute_plan(self, plan, &cfg)?;
+                        let execute_ns = execute_start
+                            .map(|t| t.elapsed().as_nanos() as u64)
+                            .unwrap_or(0);
                         let enc_start = if is_profiling {
                             Some(Instant::now())
                         } else {
@@ -614,30 +632,50 @@ impl RasterizerBackend for WgpuBackend {
                         let enc_ns = enc_start
                             .map(|t| t.elapsed().as_nanos() as u64)
                             .unwrap_or(0);
-                        // The executor records its own sample for some paths; do not
-                        // count the same frame twice.
-                        let executor_recorded = self
-                            .profile_samples
-                            .lock()
-                            .map(|s| s.len() > samples_before)
-                            .unwrap_or(false);
-                        if is_profiling && !executor_recorded {
-                            self.record_profile_sample(FrameProfileSample {
-                                frame_idx: frame,
-                                scene_eval_ns,
-                                decode_ns: 0,
-                                upload_ns: 0,
-                                upload_bytes: report.cpu_island_upload_bytes,
-                                compile_encode_ns: 0,
-                                submission_wait_ns: 0,
-                                gpu_exec_ns: None,
-                                readback_ns: 0,
-                                readback_bytes: u64::from(width) * u64::from(height) * 4,
-                                video_encode_ns: enc_ns,
-                                total_frame_ns: frame_started.elapsed().as_nanos() as u64,
-                                cpu_fallback: report.cpu_island_passes > 0
-                                    && report.gpu_passes == 0,
-                            });
+                        if is_profiling {
+                            let total_frame_ns = frame_started.elapsed().as_nanos() as u64;
+                            // The executor records its own sample for most plan
+                            // shapes; complete it with what only the stream knows
+                            // instead of counting the same frame twice.
+                            let completed = self
+                                .profile_samples
+                                .lock()
+                                .ok()
+                                .and_then(|mut samples| {
+                                    if samples.len() <= samples_before {
+                                        return None;
+                                    }
+                                    let last = samples.last_mut()?;
+                                    last.frame_idx = frame;
+                                    last.scene_eval_ns = scene_eval_ns;
+                                    last.scene_compile_ns += plan_compile_ns;
+                                    last.compile_encode_ns += plan_compile_ns;
+                                    last.video_encode_ns += enc_ns;
+                                    last.total_frame_ns = total_frame_ns;
+                                    Some(())
+                                })
+                                .is_some();
+                            if !completed {
+                                self.record_profile_sample(FrameProfileSample {
+                                    frame_idx: frame,
+                                    scene_eval_ns,
+                                    decode_ns: 0,
+                                    upload_ns: 0,
+                                    upload_bytes: report.cpu_island_upload_bytes,
+                                    compile_encode_ns: plan_compile_ns + execute_ns,
+                                    scene_compile_ns: plan_compile_ns,
+                                    encode_submit_ns: execute_ns,
+                                    cpu_render_ns: 0,
+                                    submission_wait_ns: 0,
+                                    gpu_exec_ns: None,
+                                    readback_ns: 0,
+                                    readback_bytes: u64::from(width) * u64::from(height) * 4,
+                                    video_encode_ns: enc_ns,
+                                    total_frame_ns,
+                                    cpu_fallback: report.cpu_island_passes > 0
+                                        && report.gpu_passes == 0,
+                                });
+                            }
                         }
                         res = resource.lock().map_err(|_| {
                             RasterError::Init("GPU frame resource mutex poisoned".into())
@@ -683,7 +721,10 @@ impl RasterizerBackend for WgpuBackend {
                     self.drain_pending(prev, &res, width, height, &mut scratch, sink)?;
                 }
 
-                // Submit this frame to GPU
+                // Submit this frame to GPU. Only this call counts as encode and
+                // submit time: the ring drain above waits on an older frame,
+                // which is already reported as that frame's fence wait.
+                let submit_start = is_profiling.then(Instant::now);
                 let submitted = self.submit_frame_to_slot(FrameSubmission {
                     commands: &commands,
                     path_mask: path_mask.as_ref(),
@@ -697,9 +738,14 @@ impl RasterizerBackend for WgpuBackend {
                 let submission_index = submitted.submission_index;
                 let rx = submitted.readback_rx;
                 let query_rx = submitted.query_rx;
-                let encode_total_ns = encode_start
+                let submit_total_ns = submit_start
                     .map(|t| t.elapsed().as_nanos() as u64)
                     .unwrap_or(0);
+                let compile_total_ns = match (encode_start, compile_done) {
+                    (Some(start), Some(done)) => done.duration_since(start).as_nanos() as u64,
+                    _ => 0,
+                };
+                let encode_total_ns = compile_total_ns + submit_total_ns;
 
                 let (decode_ns, upload_ns, upload_bytes, compile_encode_ns) = if is_profiling {
                     let decode_after = self.video_decode_ns.load(Ordering::Relaxed);
@@ -734,6 +780,9 @@ impl RasterizerBackend for WgpuBackend {
                     upload_ns,
                     upload_bytes,
                     compile_encode_ns,
+                    scene_compile_ns: compile_total_ns.saturating_sub(asset_decode_ns),
+                    encode_submit_ns: compile_encode_ns
+                        .saturating_sub(compile_total_ns.saturating_sub(asset_decode_ns)),
                 }));
             }
 

@@ -4922,3 +4922,129 @@ fn strict_gpu_mode_refuses_cpu_fallback_and_cpu_islands() {
     assert_eq!(gpu.cpu_island_frames(), 0);
     assert_eq!(gpu.fallback_breakdown().total(), 0);
 }
+
+#[test]
+fn dense_text_frame_grows_the_atlas_instead_of_falling_back() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping dense text atlas test");
+        return;
+    };
+    // 80 distinct 56 px strings, as in a 4K text-heavy frame, need more room
+    // than the initial 2048² atlas packs.
+    let scene = Scene {
+        nodes: (0..80u32)
+            .map(|index| SceneNode::Text {
+                x: (index % 8) as f32 * 80.0,
+                y: 60.0 + (index / 8) as f32 * 30.0,
+                content: format!("Atlas text {index:02} frame 0"),
+                font_size: 56.0,
+                color: Color::WHITE,
+                font_weight: 400,
+                font_sources: Vec::new(),
+            })
+            .collect(),
+    };
+    if gpu.ctx.max_texture_dimension_2d <= 2048 {
+        println!("adapter textures cannot exceed 2048; skipping dense text atlas test");
+        return;
+    }
+    let cfg = FrameConfig::new(640, 360, 0, 30.0);
+    let image = gpu.render_frame(&scene, &cfg).unwrap();
+
+    assert_eq!(
+        gpu.fallback_breakdown().total(),
+        0,
+        "{:?}",
+        gpu.last_cpu_fallback_reason()
+    );
+    assert_eq!(gpu.render_stats().gpu_frames, 1);
+    let atlas = gpu.fallback.take_text_atlas_snapshot();
+    assert!(
+        atlas.width > 2048,
+        "the atlas should have grown: {}",
+        atlas.width
+    );
+    assert!(atlas.width <= gpu.ctx.max_texture_dimension_2d);
+
+    let cpu = TinySkiaBackend::new().render_frame(&scene, &cfg).unwrap();
+    let alpha_error: u64 = image
+        .pixels()
+        .zip(cpu.pixels())
+        .map(|(gpu, cpu)| (i16::from(gpu[3]) - i16::from(cpu[3])).unsigned_abs() as u64)
+        .sum();
+    let mean_alpha_error = alpha_error as f64 / f64::from(640 * 360);
+    assert!(
+        mean_alpha_error < 12.0,
+        "GPU/CPU text alpha mean error was {mean_alpha_error}"
+    );
+}
+
+/// Direct (2r + 1)-tap box blur along one axis, edge taps counted as zero.
+fn reference_box_blur(src: &[u8], width: u32, height: u32, radius: u32, vertical: bool) -> Vec<u8> {
+    let (w, h, r) = (width as i64, height as i64, radius as i64);
+    let kernel = 2 * radius + 1;
+    let mut out = vec![0u8; src.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = [0u32; 4];
+            for d in -r..=r {
+                let (sx, sy) = if vertical { (x, y + d) } else { (x + d, y) };
+                if sx < 0 || sx >= w || sy < 0 || sy >= h {
+                    continue;
+                }
+                let i = ((sy * w + sx) * 4) as usize;
+                for c in 0..4 {
+                    acc[c] += u32::from(src[i + c]);
+                }
+            }
+            let o = ((y * w + x) * 4) as usize;
+            for c in 0..4 {
+                out[o + c] = (acc[c] / kernel) as u8;
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn box_blur_kernel_matches_the_direct_sum_for_any_radius() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping box blur kernel test");
+        return;
+    };
+    // Odd sizes so segments of 64 end mid-line and lines are shorter than
+    // the largest window.
+    let (width, height) = (150u32, 71u32);
+    let src: Vec<u8> = (0..width * height * 4)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    let (_src_tex, src_view) = gpu.upload_rgba_texture(width, height, &src, "blur_src");
+    for radius in [0u32, 1, 37, 128] {
+        for vertical in [false, true] {
+            let (dst_tex, dst_view) = gpu.create_compute_texture(width, height, "blur_dst");
+            let mut encoder = gpu
+                .ctx
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            gpu.encode_box_blur_compute(
+                &mut encoder,
+                &src_view,
+                &dst_view,
+                width,
+                height,
+                radius,
+                vertical,
+            );
+            gpu.ctx.queue.submit(Some(encoder.finish()));
+            let (image, _) = gpu.readback_texture(&dst_tex, width, height).unwrap();
+            let expected = reference_box_blur(&src, width, height, radius, vertical);
+            let mismatches = image
+                .as_raw()
+                .iter()
+                .zip(&expected)
+                .filter(|(a, b)| a != b)
+                .count();
+            assert_eq!(mismatches, 0, "radius {radius}, vertical {vertical}");
+        }
+    }
+}

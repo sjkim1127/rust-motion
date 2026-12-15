@@ -351,6 +351,25 @@ impl FontCache {
             .reset_if_exhausted()
     }
 
+    /// Grow the text atlas if it ran out of packing space. Returns whether it
+    /// grew; only call between frames.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn grow_exhausted_text_atlas(&self) -> bool {
+        self.atlas
+            .lock()
+            .expect("text atlas lock poisoned")
+            .grow_if_exhausted()
+    }
+
+    /// Let the text atlas grow up to `max_dimension` pixels on a side.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn set_text_atlas_max_dimension(&self, max_dimension: u32) {
+        self.atlas
+            .lock()
+            .expect("text atlas lock poisoned")
+            .set_max_dimension(max_dimension);
+    }
+
     #[allow(dead_code)]
     pub(crate) fn text_atlas_entry(&self, key: &str) -> Option<AtlasEntry> {
         self.atlas

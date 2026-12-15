@@ -49,7 +49,7 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
 - **Availability**: the `gpu` Cargo feature is off for library builds. The release CLI binaries and the Python wheels are built with it. Without a usable adapter (headless CI, containers, no driver) the backend fails to initialize; it does not render in software by accident.
 - **Architecture**:
   - Double-buffered command submission and readback pipeline for `render_stream`.
-  - GPU texture cache for images and video frames, and a glyph atlas for text. The atlas is reset between frames when it fills up, so text that changes every frame stays on the GPU.
+  - GPU texture cache for images and video frames, and a text atlas that holds each rendered string. The atlas is reset between frames when it fills up, so text that changes every frame stays on the GPU. When one frame holds more text than the atlas (dense text at 4K, for example), the atlas doubles, from 2048² up to 8192² or the adapter's texture limit, instead of sending the frame to the CPU.
   - Layer effects are encoded back to back and the host waits only for the final readback.
 - **Selection policy**:
   - `--backend native` (the default) always uses the CPU rasterizer, which is the deterministic reference.
@@ -80,6 +80,8 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
   - **Scenes**: vector shapes, text, images, a GPU blur layer, a GPU color effect, a bounded CPU island and a whole-frame CPU fallback. `--scenes` picks a subset.
   - **Runs**: each scene and resolution gets a cold run on fresh backends (GPU device creation is reported apart as `init_ms`), then `--runs` warm runs paired with the same inputs. Pairs alternate which backend goes first. The GPU side goes through `render_stream`, like `--backend gpu`. The CPU side renders frames in parallel on every core, like `--backend native`.
   - **Per run**: wall-clock FPS, frame-time p50/p95, upload and readback bytes, GPU frame coverage, fallback categories, CPU island area, GPU execution time from timestamp queries when the adapter has them, and the full stage profile.
+  - **Stages**: `stages_p50_ms` gives the per-frame p50 of each host-side stage. `scene_compile` is turning the scene into draw lists or a pass plan, `encode_submit` is recording and submitting GPU commands, `cpu_render` is CPU fallback and island rendering, and `submission_wait` is waiting for the GPU. Stages of frames in flight overlap, so they need not add up to the frame interval.
+  - `--resolutions 8k` adds 7680×4320. It is not in the default set because the CPU reference is slow at that size.
   - **Metadata**: commit, build profile, features, OS, architecture and adapter. Video encoding and hardware utilization are not measured, and the artifact says so.
   - **Summary**: a case is called `gpu_faster` or `cpu_faster` only with at least three warm pairs whose FPS ranges are more than 5% apart. Otherwise it is `inconclusive`.
 

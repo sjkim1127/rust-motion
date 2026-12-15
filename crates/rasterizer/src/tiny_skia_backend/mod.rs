@@ -162,6 +162,16 @@ impl TinySkiaBackend {
     }
 
     #[cfg(feature = "gpu")]
+    pub(crate) fn grow_exhausted_text_atlas(&self) -> bool {
+        self.font.grow_exhausted_text_atlas()
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn set_text_atlas_max_dimension(&self, max_dimension: u32) {
+        self.font.set_text_atlas_max_dimension(max_dimension);
+    }
+
+    #[cfg(feature = "gpu")]
     pub(crate) fn take_text_atlas_snapshot(&self) -> crate::text_atlas::TextAtlasSnapshot {
         self.font.take_text_atlas_snapshot()
     }
