@@ -80,14 +80,17 @@ jobs:
 
       # Alternate which commit goes first, so drift during the job does not favour one side.
       # Each binary runs its own scene list; scenes only one side has are reported, not compared.
+      # gpu_profile records GITHUB_SHA as the commit when it is set, so each side gets its own.
       - name: Run the benchmark
         run: |
           set -euo pipefail
+          head_sha=$GITHUB_SHA
           for round in $(seq 1 "$ROUNDS"); do
             order="base head"
             if (( round % 2 == 0 )); then order="head base"; fi
             for side in $order; do
-              (cd "$([[ $side == base ]] && echo ../base || echo .)" && \
+              if [[ $side == base ]]; then dir=../base sha=$BASE_SHA; else dir=. sha=$head_sha; fi
+              (cd "$dir" && GITHUB_SHA=$sha \
                 "$GITHUB_WORKSPACE/bench/gpu_profile-$side" --resolutions "$RESOLUTIONS" \
                   --frames 20 --runs 3 --out "$GITHUB_WORKSPACE/bench/$side-$round.json")
             done
