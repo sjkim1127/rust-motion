@@ -63,4 +63,4 @@ The list changes as advisories are published; run `cargo audit` for the current 
 
 ## 3. Reporting a Vulnerability
 
-See [SECURITY.md](../SECURITY.md).
+See [SECURITY.md](../../SECURITY.md).

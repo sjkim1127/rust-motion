@@ -91,7 +91,7 @@ Library users enable the same feature on the crates they depend on: `rust-motion
 With a media sandbox (`--sandbox-root`), the built-in MP4 reader and the audio decoders open only the file
 they are given; they have no playlist, concat-script or image-sequence input. In `ffmpeg-cli` builds FFmpeg
 and FFprobe are restricted to the `file` protocol and an allowlist of demuxers that read nothing but the
-named file (see [security](security.md)).
+named file (see [security](../architecture/security.md)).
 
 ## How this is tested
 

@@ -14,7 +14,7 @@
   <a href="https://github.com/sjkim1127/rust-motion/actions/workflows/ci.yml"><img src="https://github.com/sjkim1127/rust-motion/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-4ec9b0?style=flat-square" alt="License" /></a>
   <img src="https://img.shields.io/badge/version-1.3.0-6c63ff?style=flat-square" alt="Version 1.3.0" />
-  <a href="docs/stability.md"><img src="https://img.shields.io/badge/API-SemVer%201.x-22c55e?style=flat-square" alt="SemVer 1.x" /></a>
+  <a href="docs/specifications/stability.md"><img src="https://img.shields.io/badge/API-SemVer%201.x-22c55e?style=flat-square" alt="SemVer 1.x" /></a>
 </p>
 
 <p align="center">
@@ -33,11 +33,11 @@
 Rust Motion turns a function of a frame number into video. It does not drive a web browser: each frame is built as a typed scene graph and rasterized natively, then encoded by a built-in encoder. H.264 MP4 output needs no external program.
 
 - **No browser.** No Chromium, Puppeteer, or Electron. Start-up is a process launch, and a render is a single native process.
-- **Deterministic.** The CPU rasterizer (`tiny-skia`) is the reference implementation: the same frame index always produces the same pixels, whether rendered sequentially, in reverse, or at random. See [Backend Capabilities](docs/backends.md).
+- **Deterministic.** The CPU rasterizer (`tiny-skia`) is the reference implementation: the same frame index always produces the same pixels, whether rendered sequentially, in reverse, or at random. See [Backend Capabilities](docs/architecture/backends.md).
 - **Parallel.** Frames are rasterized concurrently across threads and encoded in order. An optional `wgpu` GPU backend and hardware encoders (VideoToolbox, NVENC) are available.
 - **Many front ends, one engine.** Rust, Rhai scripts, Python, a Remotion-style TypeScript API, and WebAssembly all produce the same `Scene` IR.
 - **Batteries included.** Animation (interpolation, springs, easing), transitions, noise, shapes and SVG paths, text fitting and layout, captions (SRT/VTT/Whisper/ASS), audio DSP, charts, and color tools are separate crates in this workspace.
-- **Agent-friendly CLI.** JSON output modes, stable exit codes, a sandbox for media assets, and `validate` / `inspect` / `doctor` commands. See [CLI & Agent Reference](docs/cli.md).
+- **Agent-friendly CLI.** JSON output modes, stable exit codes, a sandbox for media assets, and `validate` / `inspect` / `doctor` commands. See [CLI & Agent Reference](docs/user-guide/cli.md).
 
 ### How it compares to Remotion
 
@@ -57,7 +57,7 @@ Choose Remotion when you need arbitrary web content or the React ecosystem. Choo
 
 ## Status
 
-Rust Motion follows [SemVer 1.x](docs/stability.md).
+Rust Motion follows [SemVer 1.x](docs/specifications/stability.md).
 
 **Stable:** `Scene` / `SceneNode` types, `SceneEmitter` and the temporal containers (`SceneSequence`, `SceneSeries`, `SceneLoop`, `SceneTransitionSeries`), the project schema, the renderer API, the CLI commands `render`, `render-project`, `validate`, `inspect`, `doctor`, `probe`, `serve`, and the TypeScript and Python bindings.
 
@@ -70,7 +70,7 @@ Rust Motion follows [SemVer 1.x](docs/stability.md).
 
 ## Installation
 
-No FFmpeg or FFprobe is needed. H.264 video (with AAC audio) is encoded by built-in code, and H.264 and HEVC MP4 files are decoded by built-in code (progressive 8-bit 4:2:0 H.264; see the limits in [Codec and container support](docs/media-support.md)). VP9, AV1, ProRes, GIF, WebM/MKV and H.265 output outside macOS need a build with the optional `ffmpeg-cli` feature and FFmpeg on `PATH`; without it they fail with an error that says so. See [Codec and container support](docs/media-support.md). Run `rust-motion doctor` to check your setup.
+No FFmpeg or FFprobe is needed. H.264 video (with AAC audio) is encoded by built-in code, and H.264 and HEVC MP4 files are decoded by built-in code (progressive 8-bit 4:2:0 H.264; see the limits in [Codec and container support](docs/user-guide/media-support.md)). VP9, AV1, ProRes, GIF, WebM/MKV and H.265 output outside macOS need a build with the optional `ffmpeg-cli` feature and FFmpeg on `PATH`; without it they fail with an error that says so. See [Codec and container support](docs/user-guide/media-support.md). Run `rust-motion doctor` to check your setup.
 
 ### CLI
 
@@ -115,7 +115,7 @@ rust-motion list-compositions
 rust-motion render --composition HelloWorld --output video.mp4 --duration 150
 ```
 
-Useful flags: `--codec` (`h264`, `h265`, `vp9`, `av1`, `prores`, `gif`, `png`, `jpeg`, `webp`), `--crf`, `--preset`, `--hw-accel` (`auto` by default), `--concurrency`, `--frame-start` / `--frame-end`, `--audio <PATH>` (repeatable), and `--sandbox-root <DIR>` to restrict which directories media assets can be read from. Full reference: [docs/cli.md](docs/cli.md). For a guided walkthrough see the [Quickstart](docs/quickstart.md) and [Hello World tutorial](docs/hello-world.md).
+Useful flags: `--codec` (`h264`, `h265`, `vp9`, `av1`, `prores`, `gif`, `png`, `jpeg`, `webp`), `--crf`, `--preset`, `--hw-accel` (`auto` by default), `--concurrency`, `--frame-start` / `--frame-end`, `--audio <PATH>` (repeatable), and `--sandbox-root <DIR>` to restrict which directories media assets can be read from. Full reference: [docs/user-guide/cli.md](docs/user-guide/cli.md). For a guided walkthrough see the [Quickstart](docs/user-guide/quickstart.md) and [Hello World tutorial](docs/user-guide/hello-world.md).
 
 ---
 
@@ -125,7 +125,7 @@ All of these target the same engine. Pick the one that fits your workflow.
 
 ### Rhai scripts — templates without compiling
 
-See the [Rhai script reference](docs/rhai.md) for time units, text styling and fonts.
+See the [Rhai script reference](docs/user-guide/rhai.md) for time units, text styling and fonts.
 
 Sandboxed scripts for fast iteration and templating. This is `examples/hello.rhai`:
 
@@ -216,7 +216,7 @@ Compose emitters in time with `SceneSequence`, `SceneSeries`, `SceneLoop`, and `
 **Limitations to know up front:**
 - The bridge renders compositions that exist in the **native (Rust) registry** (see `rust-motion list-compositions`). TypeScript component functions registered with `Composition({ component })` are *not* evaluated by the native renderer, and rendering one fails with an explicit error.
 - There is no React or JSX runtime, so existing Remotion components with arbitrary DOM/CSS will not run unchanged.
-- Many Remotion APIs are not implemented yet (for example `staticFile`, `delayRender`, `registerRoot`, `Still`); see the [compatibility matrix](docs/compatibility_matrix.md).
+- Many Remotion APIs are not implemented yet (for example `staticFile`, `delayRender`, `registerRoot`, `Still`); see the [compatibility matrix](docs/specifications/compatibility-matrix.md).
 - `renderMedia` / `renderStill` reject if the binary is missing (install it or set `RUST_MOTION_BIN`), the composition is unknown, or the CLI fails.
 
 ```typescript
@@ -251,7 +251,7 @@ More in [`crates/ts/README.md`](crates/ts/README.md). To scaffold a native port 
 rust-motion migrate Intro.tsx --target rust --output src/intro.rs   # or: rhai, python
 ```
 
-See the [Remotion Migration Guide](docs/migration-1.0.md) and the [compatibility matrix](docs/compatibility_matrix.md).
+See the [Remotion Migration Guide](docs/user-guide/migration-1.0.md) and the [compatibility matrix](docs/specifications/compatibility-matrix.md).
 
 ### Python
 
@@ -273,7 +273,7 @@ rust_motion.render_script("examples/hello.rhai", "output.mp4",
 rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 ```
 
-The module also exposes helpers such as `interpolate`, `spring`, `parse_srt` / `parse_vtt` / `parse_whisper`, `get_video_metadata`, and `get_audio_spectrum`. See the [Python Guide](docs/python.md).
+The module also exposes helpers such as `interpolate`, `spring`, `parse_srt` / `parse_vtt` / `parse_whisper`, `get_video_metadata`, and `get_audio_spectrum`. See the [Python Guide](docs/user-guide/python.md).
 
 ### WebAssembly — in-browser player
 
@@ -357,7 +357,7 @@ The workspace has many crates; the ones most users touch are:
 | [`rust-motion-renderer`](crates/renderer) | Frame-to-video encoding (pure-Rust H.264; optional FFmpeg), static server |
 | [`rust-motion-h264enc`](crates/h264enc) / [`h264dec`](crates/h264dec) / [`hevc`](crates/hevc) | Pure-Rust H.264 encoder; H.264 and HEVC decoders |
 | [`rust-motion-aacenc`](crates/aacenc) | Pure-Rust AAC-LC encoder for MP4 audio |
-| [`rust-motion-project`](crates/project) | `.rust_motion.json` project schema ([format](docs/project-format.md)) |
+| [`rust-motion-project`](crates/project) | `.rust_motion.json` project schema ([format](docs/specifications/project-format.md)) |
 | [`rust-motion-ts`](crates/ts) | TypeScript SDK (`@rust-motion/remotion`) and its native bridge |
 | [`rust-motion-python`](crates/python) | Python SDK (PyO3) |
 | [`rust-motion-wasm`](crates/wasm) | WebAssembly build and in-browser player |
@@ -402,13 +402,13 @@ node --test crates/ts/tests/*.test.mjs
 
 ## Documentation
 
-- [Quickstart](docs/quickstart.md) and [Hello World tutorial](docs/hello-world.md)
-- [CLI & Agent Reference](docs/cli.md) and [AI-first rendering](docs/ai-first-rendering.md)
-- [Python Guide](docs/python.md)
-- [Remotion Migration Guide](docs/migration-1.0.md) and [compatibility matrix](docs/compatibility_matrix.md)
-- [Backend Capabilities](docs/backends.md) and [hybrid rendering](docs/hybrid-rendering.md)
-- [Project Format](docs/project-format.md) and [time events](docs/time-events.md)
-- [API Stability](docs/stability.md), [Security](docs/security.md), and [Release Runbook](docs/release-runbook.md)
+- [Quickstart](docs/user-guide/quickstart.md) and [Hello World tutorial](docs/user-guide/hello-world.md)
+- [CLI & Agent Reference](docs/user-guide/cli.md) and [AI-first rendering](docs/specifications/ai-first-rendering.md)
+- [Python Guide](docs/user-guide/python.md)
+- [Remotion Migration Guide](docs/user-guide/migration-1.0.md) and [compatibility matrix](docs/specifications/compatibility-matrix.md)
+- [Backend Capabilities](docs/architecture/backends.md) and [hybrid rendering](docs/architecture/hybrid-rendering.md)
+- [Project Format](docs/specifications/project-format.md) and [time events](docs/user-guide/time-events.md)
+- [API Stability](docs/specifications/stability.md), [Security](docs/architecture/security.md), and [Release Runbook](docs/development/release-runbook.md)
 - [Changelog](CHANGELOG.md)
 
 ---

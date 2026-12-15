@@ -36,7 +36,7 @@ roadmap is issue #193 (an agent-first graphics and geometry engine).
 | `benchmarks/` | Older benchmark harnesses and results, including the Remotion comparisons; not run in CI |
 | `scripts/ci/`, `scripts/release/` | CI helpers and the release preparation script |
 | `packaging/` | Homebrew formula and other packaging |
-| `docs/` | User and developer documentation; [docs/ci.md](docs/ci.md) describes CI |
+| `docs/` | `user-guide/`, `specifications/`, `architecture/`, `adr/` (decision records), `performance/` and `development/`; [docs/README.md](docs/README.md) is the index |
 
 The crates fall into these groups:
 
@@ -54,7 +54,7 @@ The crates fall into these groups:
 
 The CPU reference renderer (`TinySkiaBackend`) defines correct output. GPU backends are
 compared with it, and codecs and file formats are checked against their own reference files.
-Remotion is not an oracle. See [docs/ci.md](docs/ci.md#test-oracle).
+Remotion is not an oracle. See [docs/development/ci.md](docs/development/ci.md#test-oracle).
 
 ## Verification levels
 
@@ -65,6 +65,7 @@ passing.
 | Level | Command or workflow | When |
 |---|---|---|
 | L0 | `cargo fmt --all -- --check` and `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | every change |
+| L0 | `python3 scripts/ci/check_doc_links.py` | changes to Markdown files or moved files |
 | L1 | `cargo nextest run --locked --workspace --exclude rust-motion-python --profile ci` (or `cargo test`), plus `cargo test --locked --workspace --exclude rust-motion-python --doc` | every change |
 | L1 | `cargo test --locked -p rust-motion-rasterizer --features gpu --test conformance` and `--test gpu_cpu_parity` | rendering changes |
 | L2 | `cargo deny check licenses bans sources` and `cargo audit` (`security.yml`) | dependency changes |
@@ -74,7 +75,7 @@ passing.
 | L5 | `e2e.yml`, `visual.yml` and the release gates in `release.yml` | every PR in CI; releases |
 
 CI runs L0, L1, the dependency checks and a smoke run of every micro-benchmark on each pull
-request; see [docs/ci.md](docs/ci.md).
+request; see [docs/development/ci.md](docs/development/ci.md).
 
 `cargo xtask ci` runs L0, L1, `cargo deny` and the micro-benchmark smoke run locally, with the same
 flags as CI, and prints a passed/failed/skipped/not-run summary. `cargo xtask ci --quick` runs L0
@@ -98,6 +99,8 @@ only. `cargo bench-smoke` runs only the micro-benchmark smoke run. Tests run thr
   `RUST_MOTION_BLESS=1 cargo test -p rust-motion-animation --test spring_fixtures`. Explain every
   regenerated fixture in the pull request.
 - Update `CHANGELOG.md` under `## Unreleased` for every user-visible change.
+- Record a decision that constrains future work (a new oracle, dependency policy, public format)
+  as a new ADR in `docs/adr/`.
 - Commit messages use the form `type(scope): summary`, for example
   `fix(captions): ...`, `perf(gpu): ...`, `ci: ...` or `chore(release): ...`.
 - Pull requests follow [the template](.github/PULL_REQUEST_TEMPLATE.md): Summary, Changes, Test
@@ -112,4 +115,4 @@ only. `cargo bench-smoke` runs only the micro-benchmark smoke run. Tests run thr
 3. Add `benches/micro.rs` (criterion, `harness = false`) for its hot paths, and put shared test
    helpers in `tests/common/mod.rs`.
 4. If it is published, add it to `.github/release-crates.txt` after the crates it depends on
-   (crates are published in that order); see [docs/RELEASING.md](docs/RELEASING.md).
+   (crates are published in that order); see [docs/development/releasing.md](docs/development/releasing.md).

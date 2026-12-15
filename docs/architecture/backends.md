@@ -24,7 +24,7 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
 | **Linear & Radial Gradients** | Supported | Supported | Supported | Normalized UV space |
 | **Text Layout & Shaping** | Supported | Via Glyph Atlas | Supported | Native uses Cosmyic/Fontdue; GPU uses texture atlas |
 | **Image Decoding (PNG, JPG, WebP)**| Supported | Supported | Supported | Native image cache; GPU texture cache |
-| **Video Decoding** | H.264 and HEVC in MP4/MOV | Same | Same | Built-in decoders; other codecs and containers (WebM, MKV, VP9, AV1) need the optional `ffmpeg-cli` feature, see [media support](media-support.md) |
+| **Video Decoding** | H.264 and HEVC in MP4/MOV | Same | Same | Built-in decoders; other codecs and containers (WebM, MKV, VP9, AV1) need the optional `ffmpeg-cli` feature, see [media support](../user-guide/media-support.md) |
 | **Lottie Vector Animations** | Supported | CPU Pre-raster | Supported | Headless vector rasterizer |
 | **GIF Animations** | Supported | Supported | Supported | Frame-indexed playback |
 | **Audio Keyframes & Mixing** | Supported | Supported (mixed on the CPU) | Supported | Mixed in Rust, encoded as AAC-LC into MP4 |
@@ -72,22 +72,7 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
 - **Known differences**: none recorded. A bug the suite finds is listed in `tests/conformance/known.rs` until it is fixed.
   - The GPU scales images and video frames bilinearly, while the CPU resamples images with Lanczos3 and video with a triangle filter. Hard edges in a scaled image can differ by a few levels; the conformance tolerances allow for it.
   - `Darken` and `Lighten` read the destination, so each run of such draws ends the render pass and copies the frame once. Frames without them are unaffected.
-- **Measuring**: the `gpu_profile` example writes a JSON benchmark artifact:
-
-  ```sh
-  cargo run --release -p rust-motion-rasterizer --features gpu --example gpu_profile -- \
-      --resolutions 720p,1080p,4k --frames 30 --runs 3 --out gpu-bench.json
-  ```
-
-  - **Scenes**: vector shapes, text, images, a GPU blur layer, a GPU color effect, GPU fractal noise, a bounded CPU island (`Scene3D`) and a whole-frame CPU fallback. `--scenes` picks a subset.
-  - **Runs**: each scene and resolution gets a cold run on fresh backends (GPU device creation is reported apart as `init_ms`), then `--runs` warm runs paired with the same inputs. Pairs alternate which backend goes first. The GPU side goes through `render_stream`, like `--backend gpu`. The CPU side renders frames in parallel on every core, like `--backend native`.
-  - **Per run**: wall-clock FPS, frame-time p50/p95, upload and readback bytes, GPU frame coverage, fallback categories, CPU island area, GPU execution time from timestamp queries when the adapter has them, and the full stage profile.
-  - **Stages**: `stages_p50_ms` gives the per-frame p50 of each host-side stage. `scene_compile` is turning the scene into draw lists or a pass plan, `encode_submit` is recording and submitting GPU commands, `cpu_render` is CPU fallback and island rendering, and `submission_wait` is waiting for the GPU. Stages of frames in flight overlap, so they need not add up to the frame interval.
-  - `--resolutions 8k` adds 7680×4320. It is not in the default set because the CPU reference is slow at that size.
-  - **Metadata**: commit, build profile, features, OS, architecture and adapter. Video encoding and hardware utilization are not measured, and the artifact says so.
-  - **Summary**: a case is called `gpu_faster` or `cpu_faster` only with at least three warm pairs whose FPS ranges are more than 5% apart. Otherwise it is `inconclusive`.
-
-  CI runs a short 720p pass on lavapipe and WARP and uploads it with the conformance artifacts. Those numbers check that the benchmark works; they say nothing about speed.
+- **Measuring**: the `gpu_profile` example; see [Benchmarks](../performance/benchmarks.md#gpu-benchmark).
 
 ### 3.3 `browser` — Headless Browser & WebCodecs
 

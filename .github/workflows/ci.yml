@@ -51,9 +51,13 @@ jobs:
       - name: Release script matches the repository
         run: python3 scripts/release/prepare.py 99.0.0 --dry-run > /dev/null
 
-      # The guards of free-model-draft.yml: what a free model may edit and which models it tries.
-      - name: Free-model draft guard tests
-        run: python3 -m unittest discover -s scripts/ci -p 'test_free_model_draft.py'
+      # The guards of free-model-draft.yml (what a free model may edit and which models it tries)
+      # and the documentation link checker.
+      - name: CI script tests
+        run: python3 -m unittest discover -s scripts/ci -p 'test_*.py'
+
+      - name: Documentation links
+        run: python3 scripts/ci/check_doc_links.py
 
       - name: Run Clippy Lints
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings

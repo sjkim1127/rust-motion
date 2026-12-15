@@ -10,14 +10,14 @@
 
 - **Rendering uses the native composition registry.** `renderMedia` / `renderStill` call `rust-motion render --composition <id>`, so `<id>` must be a composition known to the Rust binary (`rust-motion list-compositions`). Components you register from TypeScript with `Composition({ component })` are **not evaluated** by the native renderer; trying to render one rejects with an explicit error.
 - **No React / JSX runtime.** Existing Remotion components with arbitrary DOM, CSS, or React libraries do not run here.
-- **Partial API surface.** Not implemented (non-exhaustive): `registerRoot`, `staticFile`, `delayRender` / `continueRender` / `cancelRender`, `prefetch`, `calculateMetadata`, `Still`, `Html5Video` / `Html5Audio`, `useCurrentScale`, and the `@remotion/*` packages (transitions, shapes, paths, noise, captions, gif, lottie, three). Some of these exist in the Rust crates but are not exposed to TypeScript. See the [compatibility matrix](../../docs/compatibility_matrix.md).
+- **Partial API surface.** Not implemented (non-exhaustive): `registerRoot`, `staticFile`, `delayRender` / `continueRender` / `cancelRender`, `prefetch`, `calculateMetadata`, `Still`, `Html5Video` / `Html5Audio`, `useCurrentScale`, and the `@remotion/*` packages (transitions, shapes, paths, noise, captions, gif, lottie, three). Some of these exist in the Rust crates but are not exposed to TypeScript. See the [compatibility matrix](../../docs/specifications/compatibility-matrix.md).
 - **Failures are errors.** `renderMedia` / `renderStill` reject if the binary cannot be run, the composition is unknown, the CLI exits non-zero, or no output file is produced.
 
 ---
 
 ## Requirements
 
-The `rust-motion` binary must be installed and on `PATH` (or point `RUST_MOTION_BIN` at it), FFmpeg is not required for H.264 MP4 output (see [codec support](../../docs/media-support.md)). Check your setup with `rust-motion doctor`.
+The `rust-motion` binary must be installed and on `PATH` (or point `RUST_MOTION_BIN` at it), FFmpeg is not required for H.264 MP4 output (see [codec support](../../docs/user-guide/media-support.md)). Check your setup with `rust-motion doctor`.
 
 ---
 

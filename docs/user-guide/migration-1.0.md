@@ -61,7 +61,7 @@ Rust Motion 1.0 marks the transition from rapid experimentation to a stable, lon
 - The **`native`** (CPU) renderer is the authoritative Tier 1 reference implementation for 1.0.
 - The **`gpu`** (WGPU) backend is designated Tier 2 (Experimental).
 - The **`browser`** backend is designated Tier 2 (Supported with fallback).
-- See [Backend Capabilities Matrix](backends.md) for full details.
+- See [Backend Capabilities Matrix](../architecture/backends.md) for full details.
 
 ---
 
