@@ -184,6 +184,12 @@ jobs:
           sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
           vulkaninfo --summary
 
+      # TEMPORARY: find which test crashes WARP.
+      - name: Noise tests one at a time (diagnostic)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: 'cargo test --locked -p rust-motion-rasterizer --features gpu --lib -- --test-threads=1 --nocapture noise'
+
       - name: GPU backend unit tests
         run: 'cargo test --locked -p rust-motion-rasterizer --features gpu --lib -- wgpu_backend:: render_ir::'
 
