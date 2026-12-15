@@ -196,3 +196,46 @@ async fn test_boundary_missing_audio_fails_before_rendering() {
         Some(&ValidationError::AudioFileNotFound(missing))
     );
 }
+
+#[tokio::test]
+async fn test_boundary_strict_gpu_refuses_a_cpu_backend_before_rendering() {
+    let output =
+        std::env::temp_dir().join(format!("rust_motion_strict_gpu_{}.mp4", std::process::id()));
+    let _ = fs::remove_file(&output);
+    let request = RenderRequest {
+        composition: Some("HelloWorld".into()),
+        script: None,
+        props: None,
+        output: output.clone(),
+        audio: Vec::new(),
+        width: 64,
+        height: 64,
+        scale: 1.0,
+        fps: 30.0,
+        duration: 1,
+        backend: RenderBackend::Native,
+        codec: rust_motion_cli::RenderCodec::H264,
+        frame_start: 0,
+        frame_end: None,
+        frame_step: 1,
+        concurrency: None,
+        timeout_seconds: None,
+        crf: 18,
+        preset: "fast".into(),
+        hw_accel: rust_motion_rasterizer::HwAccel::Disabled,
+        encoder: rust_motion_rasterizer::EncoderBackend::Auto,
+        sandbox_roots: Vec::new(),
+        permissive: false,
+    };
+    let control = rust_motion_rasterizer::RenderControl::new().with_strict_gpu(true);
+
+    let error = rust_motion_cli::execute_render_command_with_control(&request, control)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("--strict-gpu needs the GPU backend"),
+        "{error}"
+    );
+    assert!(!output.exists());
+}

@@ -63,6 +63,7 @@ async fn main() -> anyhow::Result<()> {
             sandbox_roots,
             permissive,
             profile,
+            strict_gpu,
         } => {
             if *profile {
                 std::env::set_var("RUST_MOTION_PROFILE", "1");
@@ -92,7 +93,7 @@ async fn main() -> anyhow::Result<()> {
                 sandbox_roots: sandbox_roots.clone(),
                 permissive: *permissive,
             };
-            let control = default_render_control(&request);
+            let control = default_render_control(&request).with_strict_gpu(*strict_gpu);
             let cancellation = control.cancellation_token();
             let signal_task = tokio::spawn(async move {
                 if tokio::signal::ctrl_c().await.is_ok() {

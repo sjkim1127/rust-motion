@@ -21,8 +21,8 @@ pub use adapter::{probe_gpu_adapter, GpuAdapterInfo};
 pub(crate) use compile::*;
 pub(crate) use context::*;
 pub use metrics::{
-    CacheTelemetry, FrameProfileSample, ProfilingSummary, StageSummary, WgpuRenderStats,
-    WgpuVideoTimingStats,
+    CacheTelemetry, FrameProfileSample, GpuFallbackBreakdown, GpuFallbackCategory,
+    ProfilingSummary, StageSummary, WgpuRenderStats, WgpuVideoTimingStats,
 };
 pub(crate) use pipeline::*;
 pub(crate) use resources::*;
@@ -96,6 +96,10 @@ pub struct WgpuBackend {
     cpu_island_upload_bytes: AtomicU64,
     compute_pass_count: AtomicU64,
     last_cpu_fallback_reason: Mutex<Option<String>>,
+    fallback_texture_limit: AtomicU64,
+    fallback_offscreen_composite: AtomicU64,
+    fallback_unsupported_content: AtomicU64,
+    strict_gpu: AtomicBool,
     profiling_enabled: AtomicBool,
     profile_samples: Mutex<Vec<FrameProfileSample>>,
 }
@@ -138,6 +142,10 @@ impl WgpuBackend {
             cpu_island_upload_bytes: AtomicU64::new(0),
             compute_pass_count: AtomicU64::new(0),
             last_cpu_fallback_reason: Mutex::new(None),
+            fallback_texture_limit: AtomicU64::new(0),
+            fallback_offscreen_composite: AtomicU64::new(0),
+            fallback_unsupported_content: AtomicU64::new(0),
+            strict_gpu: AtomicBool::new(false),
             profiling_enabled: AtomicBool::new(false),
             profile_samples: Mutex::new(Vec::new()),
         })
@@ -189,12 +197,77 @@ impl WgpuBackend {
             .and_then(|reason| reason.clone())
     }
 
-    fn record_cpu_fallback(&self, reason: impl Into<String>) {
-        self.cpu_fallback_frame_count
-            .fetch_add(1, Ordering::Relaxed);
-        if let Ok(mut last) = self.last_cpu_fallback_reason.lock() {
-            *last = Some(reason.into());
+    /// Whole-frame CPU fallbacks so far, by category.
+    pub fn fallback_breakdown(&self) -> GpuFallbackBreakdown {
+        GpuFallbackBreakdown {
+            texture_limit: self.fallback_texture_limit.load(Ordering::Relaxed),
+            offscreen_composite: self.fallback_offscreen_composite.load(Ordering::Relaxed),
+            unsupported_content: self.fallback_unsupported_content.load(Ordering::Relaxed),
         }
+    }
+
+    /// Fail instead of rendering any part of a frame on the CPU.
+    ///
+    /// With strict mode on, a frame that would use the CPU fallback or a
+    /// bounded CPU island returns [`RasterError::Frame`] that names the
+    /// category and reason. Experimental, like the GPU backend itself.
+    pub fn with_strict_gpu(self, strict: bool) -> Self {
+        self.strict_gpu.store(strict, Ordering::Relaxed);
+        self
+    }
+
+    /// Whether strict GPU mode is on.
+    pub fn is_strict_gpu(&self) -> bool {
+        self.strict_gpu.load(Ordering::Relaxed)
+    }
+
+    /// Account for `frames` whole frames rendered by the CPU fallback, or
+    /// refuse them in strict mode.
+    fn record_cpu_fallback_frames(
+        &self,
+        frame: u32,
+        frames: u64,
+        reason: &str,
+    ) -> Result<(), RasterError> {
+        let category = GpuFallbackCategory::from_reason(reason);
+        if self.is_strict_gpu() {
+            return Err(RasterError::Frame {
+                frame,
+                reason: format!(
+                    "strict GPU mode: the frame would render on the CPU ({category}): {reason}"
+                ),
+            });
+        }
+        self.cpu_fallback_frame_count
+            .fetch_add(frames, Ordering::Relaxed);
+        let counter = match category {
+            GpuFallbackCategory::TextureLimit => &self.fallback_texture_limit,
+            GpuFallbackCategory::OffscreenComposite => &self.fallback_offscreen_composite,
+            GpuFallbackCategory::UnsupportedContent => &self.fallback_unsupported_content,
+        };
+        counter.fetch_add(frames, Ordering::Relaxed);
+        if let Ok(mut last) = self.last_cpu_fallback_reason.lock() {
+            *last = Some(reason.to_string());
+        }
+        Ok(())
+    }
+
+    fn record_cpu_fallback(&self, frame: u32, reason: &str) -> Result<(), RasterError> {
+        self.record_cpu_fallback_frames(frame, 1, reason)
+    }
+
+    /// Refuse a bounded CPU island in strict mode.
+    fn check_cpu_island(&self, frame: u32, reason: &str) -> Result<(), RasterError> {
+        if self.is_strict_gpu() {
+            return Err(RasterError::Frame {
+                frame,
+                reason: format!(
+                    "strict GPU mode: part of the frame would render on the CPU \
+                     (cpu_island): {reason}"
+                ),
+            });
+        }
+        Ok(())
     }
 
     /// Number of decoded image/video textures uploaded to the GPU.
@@ -415,6 +488,11 @@ impl RasterizerBackend for WgpuBackend {
         let height = first_cfg.height;
 
         if width > self.ctx.max_texture_dimension_2d || height > self.ctx.max_texture_dimension_2d {
+            self.record_cpu_fallback_frames(
+                first_cfg.frame,
+                u64::from(total),
+                "frame dimensions exceed the GPU texture limit",
+            )?;
             let res = self
                 .fallback
                 .render_stream(total, scene_fn, config_fn, sink);
@@ -566,7 +644,7 @@ impl RasterizerBackend for WgpuBackend {
                         })?;
                         continue;
                     }
-                    self.record_cpu_fallback(gpu_fallback_reason(&scene));
+                    self.record_cpu_fallback(cfg.frame, gpu_fallback_reason(&scene))?;
                     while pending.len() >= max_pending {
                         let prev = pending.pop_front().expect("pending length was checked");
                         self.drain_pending(prev, &res, width, height, &mut scratch, sink)?;

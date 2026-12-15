@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **GPU strict mode** (experimental): `rust-motion render --backend gpu --strict-gpu`, `RenderControl::with_strict_gpu` and `WgpuBackend::with_strict_gpu`. A frame that would render on the CPU fails, with the reason, instead of rendering. The CLI also refuses strict mode when the GPU backend is not in use or the adapter is a software one (#160).
+- **GPU fallback categories**: `WgpuBackend::fallback_breakdown()` counts whole-frame CPU fallbacks as texture limit, offscreen compositing or unsupported content. The `--json` render result of a GPU render now includes a `gpu` object with the adapter, frame counts, fallback categories and CPU island counts (#160).
+- **GPU benchmark artifact**: the `gpu_profile` example covers 720p, 1080p and 4K, cold and warm runs, paired CPU/GPU runs, and vector, text, image, effect and fallback scenes. It writes a JSON artifact with the commit, adapter and per-run measurements. CI uploads a short run (#160).
+
+### Fixed
+
+- **GPU**: a stream larger than the adapter's texture limit now counts its frames as CPU fallbacks. They were not counted before.
+
 ## 1.2.1 - 2026-12-14
 
 ### Changed

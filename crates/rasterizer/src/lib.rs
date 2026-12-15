@@ -171,6 +171,6 @@ pub use tiny_skia_backend::TinySkiaBackend;
 pub use video_cache::{probe_video_metadata, VideoMetadata};
 #[cfg(feature = "gpu")]
 pub use wgpu_backend::{
-    probe_gpu_adapter, CacheTelemetry, FrameProfileSample, GpuAdapterInfo, ProfilingSummary,
-    StageSummary, WgpuBackend,
+    probe_gpu_adapter, CacheTelemetry, FrameProfileSample, GpuAdapterInfo, GpuFallbackBreakdown,
+    GpuFallbackCategory, ProfilingSummary, StageSummary, WgpuBackend,
 };

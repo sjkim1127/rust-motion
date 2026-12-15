@@ -159,6 +159,7 @@ pub struct RenderControl {
     pub(super) progress: Option<Arc<dyn Fn(RenderProgress) + Send + Sync>>,
     encoding_progress: Option<Arc<dyn Fn(EncodingProgress) + Send + Sync>>,
     diagnostics: Option<Arc<dyn Fn(RenderDiagnostics) + Send + Sync>>,
+    strict_gpu: bool,
 }
 
 impl fmt::Debug for RenderControl {
@@ -173,6 +174,7 @@ impl fmt::Debug for RenderControl {
                 &self.encoding_progress.is_some(),
             )
             .field("has_diagnostics_callback", &self.diagnostics.is_some())
+            .field("strict_gpu", &self.strict_gpu)
             .finish()
     }
 }
@@ -194,6 +196,21 @@ impl RenderControl {
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self
+    }
+
+    /// Ask GPU renders to fail instead of rendering any part of a frame on the CPU.
+    ///
+    /// The render engine does not read this flag; callers that build a GPU
+    /// backend (such as the CLI) pass it on to `WgpuBackend::with_strict_gpu`.
+    /// Experimental, like the GPU backend itself.
+    pub fn with_strict_gpu(mut self, strict: bool) -> Self {
+        self.strict_gpu = strict;
+        self
+    }
+
+    /// Whether [`RenderControl::with_strict_gpu`] was requested.
+    pub fn strict_gpu(&self) -> bool {
+        self.strict_gpu
     }
 
     pub fn with_progress(

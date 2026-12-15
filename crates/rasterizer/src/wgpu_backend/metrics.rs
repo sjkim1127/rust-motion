@@ -13,6 +13,88 @@ pub struct WgpuRenderStats {
     pub texture_cache_misses: u64,
 }
 
+/// Why the WGPU backend rendered a whole frame on the CPU.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuFallbackCategory {
+    /// The frame is larger than the device's maximum texture dimension.
+    TextureLimit,
+    /// An overlapping texture layer needs offscreen compositing.
+    OffscreenComposite,
+    /// The scene uses nodes or effects without a GPU implementation.
+    UnsupportedContent,
+}
+
+impl GpuFallbackCategory {
+    /// Stable snake_case name, as used in JSON output.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TextureLimit => "texture_limit",
+            Self::OffscreenComposite => "offscreen_composite",
+            Self::UnsupportedContent => "unsupported_content",
+        }
+    }
+
+    /// Classify one of the backend's fallback reason strings.
+    pub(crate) fn from_reason(reason: &str) -> Self {
+        if reason.contains("texture limit") {
+            Self::TextureLimit
+        } else if reason.contains("offscreen compositing") {
+            Self::OffscreenComposite
+        } else {
+            Self::UnsupportedContent
+        }
+    }
+}
+
+impl std::fmt::Display for GpuFallbackCategory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Cumulative whole-frame CPU fallbacks by [`GpuFallbackCategory`].
+///
+/// Frames that rendered on the GPU with bounded CPU islands are not counted
+/// here; see `WgpuBackend::cpu_island_frames`.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct GpuFallbackBreakdown {
+    pub texture_limit: u64,
+    pub offscreen_composite: u64,
+    pub unsupported_content: u64,
+}
+
+impl GpuFallbackBreakdown {
+    /// Fallback frames in `category`.
+    pub fn get(&self, category: GpuFallbackCategory) -> u64 {
+        match category {
+            GpuFallbackCategory::TextureLimit => self.texture_limit,
+            GpuFallbackCategory::OffscreenComposite => self.offscreen_composite,
+            GpuFallbackCategory::UnsupportedContent => self.unsupported_content,
+        }
+    }
+
+    /// Total fallback frames across all categories.
+    pub fn total(&self) -> u64 {
+        self.texture_limit + self.offscreen_composite + self.unsupported_content
+    }
+
+    /// Fallbacks recorded since `earlier`, for measuring one render.
+    pub fn since(&self, earlier: &Self) -> Self {
+        Self {
+            texture_limit: self.texture_limit.saturating_sub(earlier.texture_limit),
+            offscreen_composite: self
+                .offscreen_composite
+                .saturating_sub(earlier.offscreen_composite),
+            unsupported_content: self
+                .unsupported_content
+                .saturating_sub(earlier.unsupported_content),
+        }
+    }
+}
+
 /// Monotonic timing accumulators for the native video texture path.
 ///
 /// * `video_decode_ns` covers decoded-frame cache lookup and FFmpeg decode.
@@ -402,6 +484,51 @@ fn compute_percentile(sorted: &[f64], pct: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fallback_reasons_map_to_categories() {
+        for (reason, category) in [
+            (
+                "frame dimensions exceed the GPU texture limit",
+                GpuFallbackCategory::TextureLimit,
+            ),
+            (
+                "overlapping texture layer requires offscreen compositing",
+                GpuFallbackCategory::OffscreenComposite,
+            ),
+            (
+                "scene contains GPU-unsupported nodes or effects",
+                GpuFallbackCategory::UnsupportedContent,
+            ),
+            (
+                "bounded CPU island for GPU-unsupported node",
+                GpuFallbackCategory::UnsupportedContent,
+            ),
+        ] {
+            assert_eq!(
+                GpuFallbackCategory::from_reason(reason),
+                category,
+                "{reason}"
+            );
+        }
+        assert_eq!(
+            serde_json::to_string(&GpuFallbackCategory::OffscreenComposite).unwrap(),
+            "\"offscreen_composite\""
+        );
+        let breakdown = GpuFallbackBreakdown {
+            texture_limit: 1,
+            offscreen_composite: 2,
+            unsupported_content: 3,
+        };
+        assert_eq!(breakdown.total(), 6);
+        assert_eq!(breakdown.get(GpuFallbackCategory::OffscreenComposite), 2);
+        let later = GpuFallbackBreakdown {
+            unsupported_content: 5,
+            ..breakdown
+        };
+        assert_eq!(later.since(&breakdown).unsupported_content, 2);
+        assert_eq!(later.since(&breakdown).total(), 2);
+    }
 
     #[test]
     fn test_percentile_computation() {
