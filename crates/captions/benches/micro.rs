@@ -139,12 +139,11 @@ fn benches(c: &mut Criterion) {
         })
     });
 
-    // Formant TTS of a 4-word sentence at 24 kHz. Kept at 4 words: from the 5th word on,
-    // `synthesize_speech` overflows `w_idx as u32 * 1103515245` and panics in debug builds.
+    // Formant TTS of an 8-word sentence at 24 kHz.
     let voice = VoiceOptions::default();
-    let sentence = "rust motion renders frames";
-    group.throughput(Throughput::Elements(4));
-    group.bench_function("tts_synthesize_4_words_24khz", |b| {
+    let sentence = "rust motion renders every frame of the video";
+    group.throughput(Throughput::Elements(8));
+    group.bench_function("tts_synthesize_8_words_24khz", |b| {
         b.iter(|| synthesize_speech(black_box(sentence), &voice).unwrap())
     });
 
