@@ -10,25 +10,13 @@ cargo-fuzz = true
 
 [workspace]
 
-[features]
-io = ["dep:photocraft-io"]
-
 [dependencies]
 libfuzzer-sys = "0.4"
 rust-motion-affinity = { path = "..", features = ["synth"] }
-photocraft-io = { path = "../../io", optional = true }
 
 [[bin]]
 name = "preview"
 path = "fuzz_targets/preview.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "import_preview"
-path = "fuzz_targets/import_preview.rs"
-required-features = ["io"]
 test = false
 doc = false
 bench = false

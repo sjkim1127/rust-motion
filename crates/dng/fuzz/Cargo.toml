@@ -1,0 +1,29 @@
+[package]
+name = "rust-motion-dng-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rust-motion-dng = { path = "..", default-features = false }
+
+[[bin]]
+name = "develop"
+path = "fuzz_targets/develop.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ljpeg"
+path = "fuzz_targets/ljpeg.rs"
+test = false
+doc = false
+bench = false

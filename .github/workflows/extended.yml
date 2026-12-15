@@ -1,0 +1,178 @@
+name: Extended checks
+
+# Slower checks that do not need to run on every pull request (verification levels L2 and L4 in
+# AGENTS.md): test coverage, Miri on the crates' unsafe code, and fuzzing of the file and
+# bitstream parsers. They run weekly, on demand, and on pull requests that change this workflow
+# or a fuzz target.
+
+on:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      fuzz_seconds:
+        description: Seconds to fuzz each target
+        required: false
+        default: "120"
+        type: string
+  pull_request:
+    paths:
+      - ".github/workflows/extended.yml"
+      - "crates/*/fuzz/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extended-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  FUZZ_SECONDS: ${{ inputs.fuzz_seconds || (github.event_name == 'pull_request' && '30') || '120' }}
+
+jobs:
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust toolchain
+        uses: ./.github/actions/setup-rust
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev
+
+      - name: Install llvm-tools
+        run: rustup component add llvm-tools-preview
+
+      - name: Install cargo-llvm-cov and cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov,cargo-nextest
+
+      # The same test set as the Linux leg of ci.yml, instrumented. Doctests are not included.
+      - name: Run the tests with coverage
+        run: cargo llvm-cov nextest --locked --workspace --exclude rust-motion-python --profile ci --no-report
+
+      - name: Write the reports
+        run: |
+          cargo llvm-cov report --lcov --output-path lcov.info
+          cargo llvm-cov report --json --summary-only --output-path coverage-summary.json
+          {
+            echo "### Line coverage by crate"
+            echo
+            echo "| Crate | Lines | Covered |"
+            echo "|---|---:|---:|"
+            jq -r '
+              [.data[0].files[]
+               | {crate: (.filename | capture("/crates/(?<c>[^/]+)/").c // "other"),
+                  count: .summary.lines.count, covered: .summary.lines.covered}]
+              | group_by(.crate)[]
+              | {crate: .[0].crate, count: (map(.count) | add), covered: (map(.covered) | add)}
+              | "| \(.crate) | \(.count) | \(if .count > 0 then (.covered * 1000 / .count | floor) / 10 else 0 end)% |"
+            ' coverage-summary.json
+            jq -r '.data[0].totals.lines | "| **total** | \(.count) | **\(.percent * 10 | floor / 10)%** |"' coverage-summary.json
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the coverage report
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: |
+            lcov.info
+            coverage-summary.json
+
+  miri:
+    name: Miri
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install nightly with Miri
+        run: |
+          rustup toolchain install nightly --profile minimal --component miri,rust-src
+          cargo +nightly miri setup
+
+      # Miri runs the tests that exercise the workspace's own `unsafe` code that runs on the CPU.
+      # The rest (VideoToolbox, AudioToolbox, Metal and the tablet monitor) calls platform APIs
+      # that Miri cannot execute. The GPU buffer casts use `bytemuck::Pod`, which is checked at
+      # compile time.
+      - name: C ABI of the TypeScript bindings
+        run: cargo +nightly miri test --locked -p rust-motion-ts --test ffi
+
+  fuzz_targets:
+    name: List fuzz targets
+    runs-on: ubuntu-24.04
+    outputs:
+      crates: ${{ steps.list.outputs.crates }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Find the crates with a fuzz package
+        id: list
+        run: |
+          crates=$(find crates -mindepth 2 -maxdepth 2 -type d -name fuzz | cut -d/ -f2 | sort | jq -R . | jq -cs .)
+          echo "crates=$crates" >> "$GITHUB_OUTPUT"
+          echo "Fuzzing: $crates"
+
+  fuzz:
+    name: Fuzz ${{ matrix.crate }}
+    needs: fuzz_targets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: ${{ fromJSON(needs.fuzz_targets.outputs.crates) }}
+    defaults:
+      run:
+        working-directory: crates/${{ matrix.crate }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install nightly
+        run: rustup toolchain install nightly --profile minimal
+
+      - name: Install cargo-fuzz
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+
+      - name: Build the fuzz targets
+        run: cargo +nightly fuzz build
+
+      # Each target starts from the crate's fixtures when it has any, then runs for
+      # FUZZ_SECONDS. A crash, a timeout or running out of memory fails the job.
+      - name: Fuzz every target
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in $(cargo +nightly fuzz list); do
+            corpus="fuzz/corpus/$target"
+            mkdir -p "$corpus"
+            if [[ -d tests/fixtures ]]; then
+              find tests/fixtures -type f -size -1M -exec cp {} "$corpus/" \;
+            fi
+            echo "::group::$target"
+            cargo +nightly fuzz run "$target" "$corpus" -- \
+              -max_total_time="$FUZZ_SECONDS" -rss_limit_mb=2048 -timeout=20
+            echo "::endgroup::"
+          done
+
+      - name: Upload crashing inputs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-artifacts-${{ matrix.crate }}
+          path: crates/${{ matrix.crate }}/fuzz/artifacts
+          if-no-files-found: ignore

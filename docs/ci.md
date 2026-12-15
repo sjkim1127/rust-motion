@@ -31,11 +31,12 @@ the GPU, visual, E2E, TypeScript or WebAssembly jobs.
 | Workflow | When | What |
 |---|---|---|
 | `ci.yml` | PRs, `main` | fmt and clippy, workspace tests on Linux, macOS and Windows, the optional FFmpeg backend, GPU backends against the CPU reference (`GPU backend (...)`, with conformance reports and a benchmark smoke run as artifacts), the TypeScript SDK and WebAssembly |
-| `visual.yml` | PRs, `main` | renders the bundled compositions and compares them with the committed golden frames |
+| `visual.yml` | PRs, `main` | renders 9 frames of the bundled compositions with the release CLI and compares them with the committed golden frames (`tests/compare_visual_golden.py`); the frames are uploaded only when the check fails |
 | `e2e.yml` | PRs, `main`, tags | the CLI as a subprocess, including a rendered MP4 |
 | `benchmark.yml` | manual, `bench/**` branches | `gpu_profile` A/B of the branch against a base commit; see below |
-| `release.yml`, `pypi.yml` | `v*` tags, manual dry runs | gated on the CI checks of the tagged commit; see [Releasing](RELEASING.md) |
+| `release.yml`, `pypi.yml` | `v*` tags, manual dry runs | gated on the CI checks of the tagged commit and, before publishing crates, on `cargo semver-checks` against crates.io; see [Releasing](RELEASING.md) |
 | `security.yml` | dependency changes, daily | `cargo audit` for advisories, and `cargo deny` for licences, banned crates and sources (`deny.toml`) |
+| `extended.yml` | weekly, manual, PRs that change it or a fuzz target | test coverage (`cargo llvm-cov`, a per-crate table in the run summary and an lcov artifact), Miri on the C ABI of the TypeScript bindings, and every `crates/*/fuzz` target from the crate's fixtures |
 | `toolchain-canary.yml` | weekly | clippy on the newest stable Rust |
 
 ## Benchmarks

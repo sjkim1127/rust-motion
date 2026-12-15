@@ -1,0 +1,29 @@
+[package]
+name = "rust-motion-h264dec-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rust-motion-h264dec = { path = ".." }
+
+[[bin]]
+name = "annexb"
+path = "fuzz_targets/annexb.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "avcc"
+path = "fuzz_targets/avcc.rs"
+test = false
+doc = false
+bench = false

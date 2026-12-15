@@ -21,10 +21,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
-    # Needs write permission to post PR comments
     permissions:
       contents: read
-      pull-requests: write
 
     steps:
       - name: Checkout repository
@@ -117,92 +115,8 @@ jobs:
           python3 -m pip install --upgrade pillow numpy
           python3 tests/compare_visual_golden.py --actual-dir snapshots --golden-dir tests/visual_golden
 
-      - name: Upload snapshots artifact
-        id: artifact_upload
-        uses: actions/upload-artifact@v7
-        with:
-          name: visual-snapshots-${{ github.sha }}
-          path: snapshots/
-          retention-days: 30
-          if-no-files-found: error
-
-      # Post or update a single comment on the PR with artifact links
-      - name: Post PR comment with snapshot links
-        if: github.event_name == 'pull_request'
-        uses: actions/github-script@v9
-        with:
-          script: |
-            const sha       = context.sha.substring(0, 7);
-            const runId     = context.runId;
-            const { owner, repo } = context.repo;
-            const runUrl    = `https://github.com/${owner}/${repo}/actions/runs/${runId}`;
-            const artifactUrl = `${runUrl}#artifacts`;
-
-            // Get the workspace version from Cargo.toml for the badge
-            const { execSync } = require('child_process');
-            let version = '0.2.0';
-            try {
-              version = execSync(
-                "cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == \"rust-motion-cli\") | .version'",
-                { encoding: 'utf8' }
-              ).trim();
-            } catch (_) {}
-
-            const body = [
-              '## 🎬 Visual Regression Snapshots — Multi-Scene Gallery',
-              '',
-              `Rendered **9 frames across 4 compositions** at 960 × 540 from commit \`${sha}\`.`,
-              '',
-              '| Scene | Frame | Timestamp (30 fps) | Features Tested |',
-              '|:------|:-----:|:-------------------|:----------------|',
-              '| **HelloWorld** | 0 | 0.0 s | Bundled typography, linear gradient, circles |',
-              '| **HelloWorld** | 30 | 1.0 s | Dynamic text, expanding progress bar |',
-              '| **HelloWorld** | 90 | 3.0 s | Fully expanded progress bar |',
-              '| **ShapesAndFilters** | 0 | 0.0 s | Rounded rects, SVG star, drop shadow, vignette |',
-              '| **ShapesAndFilters** | 30 | 1.0 s | Animated transform, blur filter, vignette |',
-              '| **CyberpunkGrid** | 0 | 0.0 s | Perspective grid lines, neon glow shadow |',
-              '| **CyberpunkGrid** | 30 | 1.0 s | Horizon offset, pulsing neon, chromatic aberration |',
-              '| **ComplexGradients** | 0 | 0.0 s | 4-stop linear gradient, dual radial gradients |',
-              '| **ComplexGradients** | 30 | 1.0 s | Rotated linear gradient, pulsating radial gradients |',
-              '',
-              `📦 **[Download all 9 PNGs](${artifactUrl})**`,
-              `> Artifact: \`visual-snapshots-${context.sha}\` · login required to download`,
-              '',
-              `🔗 [View full CI run](${runUrl})`,
-              `_Rendered on Ubuntu 22.04 · rust-motion-cli v${version}_`,
-            ].join('\n');
-
-            // Upsert — find an existing bot comment and update it, or create a new one
-            const { data: comments } = await github.rest.issues.listComments({
-              owner,
-              repo,
-              issue_number: context.issue.number,
-            });
-
-            const MARKER = '🎬 Visual Regression Snapshots';
-            const existing = comments.find(
-              c => c.user.type === 'Bot' && c.body.includes(MARKER)
-            );
-
-            if (existing) {
-              await github.rest.issues.updateComment({
-                owner,
-                repo,
-                comment_id: existing.id,
-                body,
-              });
-              core.info(`Updated existing PR comment #${existing.id}`);
-            } else {
-              const { data: created } = await github.rest.issues.createComment({
-                owner,
-                repo,
-                issue_number: context.issue.number,
-                body,
-              });
-              core.info(`Created new PR comment #${created.id}`);
-            }
-
-      # Upload log on failure for debugging render issues
+      # The rendered frames and render logs, only when a frame differs from its golden or a
+      # render fails, to see what changed.
       - name: Upload failure diagnostics
         if: failure()
         uses: actions/upload-artifact@v7

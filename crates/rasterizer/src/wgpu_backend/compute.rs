@@ -110,7 +110,7 @@ fn cs_color_matrix(@builtin(global_invocation_id) gid: vec3<u32>) {
 "#;
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct BlurUniforms {
     width: u32,
     height: u32,
@@ -119,7 +119,7 @@ struct BlurUniforms {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct ColorMatrixUniforms {
     width: u32,
     height: u32,

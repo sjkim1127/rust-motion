@@ -51,6 +51,7 @@ rust-motion-aacenc   = { workspace = true }
 wgpu       = { version = "22", optional = true }
 pollster   = { version = "0.4", optional = true }
 lyon_tessellation = { workspace = true, optional = true }
+bytemuck   = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 metal      = { version = "0.33", optional = true }
@@ -58,7 +59,7 @@ metal      = { version = "0.33", optional = true }
 [features]
 default = []
 # Enable wgpu GPU-accelerated offscreen rendering
-gpu = ["wgpu", "pollster", "lyon_tessellation"]
+gpu = ["wgpu", "pollster", "lyon_tessellation", "dep:bytemuck"]
 # Enable direct Apple Silicon Metal compute RenderExecutor & zero-copy IOSurface VideoToolbox encode
 metal = ["dep:metal"]
 # Optional FFmpeg/FFprobe subprocess backend: extra codecs (VP9, AV1, ProRes, GIF, H.265 outside
