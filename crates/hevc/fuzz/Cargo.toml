@@ -1,0 +1,36 @@
+[package]
+name = "rust-motion-hevc-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rust-motion-hevc = { path = "..", default-features = false }
+
+[[bin]]
+name = "annexb"
+path = "fuzz_targets/annexb.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hvcc"
+path = "fuzz_targets/hvcc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "params"
+path = "fuzz_targets/params.rs"
+test = false
+doc = false
+bench = false

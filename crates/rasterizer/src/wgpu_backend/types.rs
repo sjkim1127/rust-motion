@@ -101,7 +101,7 @@ pub(crate) fn image_placement(
 
 /// Raw instance data layout matching the WGSL `InstanceData` struct.
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct GpuInstance {
     pub(crate) kind_data: [u32; 4],
     pub(crate) bounds: [f32; 4],
@@ -180,7 +180,7 @@ impl GpuInstance {
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct GpuVertex {
     pub(crate) position: [f32; 2],
 }
@@ -314,8 +314,8 @@ pub(crate) fn align_to_256(n: u32) -> u32 {
     (n + 255) & !255
 }
 
-/// Zero-copy reinterpret of a `&[T]` as `&[u8]`.
-pub(crate) fn bytemuck_cast<T: Copy>(data: &[T]) -> &[u8] {
-    let len = std::mem::size_of_val(data);
-    unsafe { std::slice::from_raw_parts(data.as_ptr() as *const u8, len) }
+/// Zero-copy reinterpret of a `&[T]` as `&[u8]`. `Pod` guarantees at compile time that `T` has
+/// no padding or invalid bit patterns, so every byte read is initialized.
+pub(crate) fn bytemuck_cast<T: bytemuck::Pod>(data: &[T]) -> &[u8] {
+    bytemuck::cast_slice(data)
 }

@@ -15,6 +15,7 @@ use wgpu::util::DeviceExt;
 /// Uniform parameters supplied to fragment shaders (WGSL).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(feature = "gpu", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct ShaderUniforms {
     /// Render target resolution `[width, height]`.
     pub resolution: [f32; 2],
@@ -307,12 +308,7 @@ impl WgpuShaderRunner {
             params,
         };
 
-        let uniform_bytes = unsafe {
-            std::slice::from_raw_parts(
-                &uniforms as *const ShaderUniforms as *const u8,
-                std::mem::size_of::<ShaderUniforms>(),
-            )
-        };
+        let uniform_bytes = bytemuck::bytes_of(&uniforms);
 
         let uniform_buf = self
             .device
@@ -515,12 +511,7 @@ impl WgpuShaderRunner {
             _pad: 0.0,
             params: params.params,
         };
-        let uniform_bytes = unsafe {
-            std::slice::from_raw_parts(
-                &uniforms as *const ShaderUniforms as *const u8,
-                std::mem::size_of::<ShaderUniforms>(),
-            )
-        };
+        let uniform_bytes = bytemuck::bytes_of(&uniforms);
         let uniform_buffer = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {

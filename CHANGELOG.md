@@ -8,14 +8,21 @@
 - **Contributor and security docs**: `AGENTS.md` (layout, verification levels and project rules for contributors and coding agents), `CONTRIBUTING.md` and a root `SECURITY.md`.
 - **`cargo xtask ci`** runs the pull-request checks locally with CI's flags and reports each as passed, failed, skipped or not run; `--quick` runs only rustfmt and clippy. `cargo bench-smoke` runs every micro-benchmark once. `.config/nextest.toml` holds the nextest settings shared by local runs and CI.
 - **Licence and source checks**: `deny.toml` lists the allowed licences and package sources, and `security.yml` runs `cargo deny check licenses bans sources` next to `cargo audit`.
+- **Extended checks** (`extended.yml`, weekly and on demand): test coverage with a per-crate table and an lcov artifact, Miri on the C ABI of the TypeScript bindings, and fuzzing of every `crates/*/fuzz` target.
+- **Fuzz targets for the file and bitstream parsers**: `cargo-fuzz` packages in `crates/<crate>/fuzz` for PSD, CFB, DNG (including lossless JPEG), MXF, H.264 (Annex B and avcC), HEVC (Annex B, hvcC and parameter sets), ISO BMFF demuxing and APV, next to the existing Affinity targets. `extended.yml` runs them weekly.
+- **Semver checks before publishing**: `release.yml` runs `cargo semver-checks` for every published crate against its latest crates.io release, and crates.io publishing waits for it.
 
 ### Changed
 
 - Removed dependencies that no crate used: `anyhow`, `serde`, `serde_json`, `thiserror`, `tokio`, `tracing`, `taffy` and `num-traits` from 12 crates, plus five unused internal crate dependencies (`rust-motion-ts` on composition, paths and shapes, `rust-motion-mcp` on color, `rust-motion-shapes` on animation). `num-traits` is no longer a workspace dependency. `rust-motion-bitstream` now inherits its version, edition and licence from the workspace like every other crate.
+- The GPU backend's buffer uploads use `bytemuck::Pod` instead of raw pointer casts, so a padded struct can no longer reach the GPU as uninitialized bytes; this is now checked at compile time. Rendering is unchanged.
+- `visual.yml` no longer posts a PR comment or uploads the snapshots on every run. The comment had the same fixed text every time and did not report the comparison. The golden-frame comparison is unchanged, and the frames are still uploaded when it fails.
 - Removed the stale planning files `PROJECT.md`, `TEST_INFRA.md` and `TEST_READY.md`, and the unused root `data.json`.
 
 ### Fixed
 
+- **H.264 decoder**: a slice whose PPS pointed at an SPS with a different picture size than the rest of its picture wrote macroblocks past the end of the picture's buffers and panicked. Such slices are now rejected with `Error::Invalid`. A `frame_num` gap right after switching to an SPS with a smaller `MaxFrameNum` also panicked (an integer underflow) and is now handled, and picture order counts that overflow `i32` are rejected instead of panicking in debug builds and wrapping in release builds. All three were found by fuzzing.
+- **HEVC decoder**: 26 syntax elements coded with an offset (`*_minus1`, `log2_diff_*`, `init_qp_minus26`, entry point offsets, ...) were added to without an overflow check. A corrupt stream panicked in debug builds, and in release builds the value wrapped to one that passed the range checks. Out-of-range values are now rejected with `Error::Invalid`. Found by fuzzing.
 - **Captions**: `synthesize_speech` panicked in debug builds on text with five or more words, because the noise seed for each word overflowed. Release builds wrapped silently and are unchanged.
 
 ## 1.3.0 - 2026-12-15
