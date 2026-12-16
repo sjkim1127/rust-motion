@@ -36,7 +36,7 @@ impl Project {
                 reason: format!("{} ({})", error, canonical.display()),
             })?;
             if let Some(expected) = &asset.sha256 {
-                let actual = format!("{:x}", Sha256::digest(bytes));
+                let actual = sha256_hex(&bytes);
                 if !expected.eq_ignore_ascii_case(&actual) {
                     return Err(ProjectError::AssetHashMismatch {
                         asset: asset.id.clone(),

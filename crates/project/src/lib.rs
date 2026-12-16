@@ -45,3 +45,14 @@ use std::io::Read;
 #[cfg(not(target_arch = "wasm32"))]
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use thiserror::Error;
+
+/// Lowercase hexadecimal SHA-256 of `bytes`, the format of [`AssetRef::sha256`].
+fn sha256_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::with_capacity(64), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        })
+}

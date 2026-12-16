@@ -191,7 +191,7 @@ impl Project {
                     ),
                 });
             }
-            let actual = format!("{:x}", Sha256::digest(&bytes));
+            let actual = sha256_hex(&bytes);
             if let Some(expected) = &asset.sha256 {
                 if !expected.eq_ignore_ascii_case(&actual) {
                     return Err(ProjectError::AssetHashMismatch {
