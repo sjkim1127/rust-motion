@@ -14,7 +14,7 @@ python3 scripts/release/prepare.py 1.2.0
 ```
 
 The script bumps `[workspace.package]` and the internal `rust-motion-*` dependency versions, any
-crate that pins its own version, `pyproject.toml`, `crates/ts/package.json`, the docs and the
+crate that pins its own version, `pyproject.toml`, the docs and the
 Homebrew formula's version, refreshes `Cargo.lock`, and drafts a `CHANGELOG.md` entry from the
 conventional commits since the last tag. It warns about any other file that still mentions the
 old version. It never commits, tags or pushes.
@@ -60,7 +60,7 @@ clippy. To upgrade: fix the new lints, then bump `channel` in `rust-toolchain.to
 ## Required checks and secrets
 
 - Branch protection on `main` requires: `Code Quality (Fmt & Clippy)`, `Test (ubuntu-latest)`,
-  `Test (macos-latest)`, `Test (windows-latest)`, `TypeScript SDK`, and
+  `Test (macos-latest)`, `Test (windows-latest)`, `Remotion Bridge`, and
   `WebAssembly (WASM Engine & Browser Canvas)`. The test job names come from the matrix `label`
   in `ci.yml`; renaming a check there means updating both the rule and the `require-ci` action.
 - Releases additionally require the checks against the CPU reference renderer, the project's

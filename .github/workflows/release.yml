@@ -47,9 +47,6 @@ jobs:
         with:
           cache: "false"
 
-      - name: Prepare TypeScript build directory
-        run: mkdir -p crates/ts/dist
-
       - name: Verify tag matches workspace version
         shell: bash
         env:
@@ -70,16 +67,11 @@ jobs:
             exit 1
           fi
 
-          ts_version=$(jq -r '.version' crates/ts/package.json)
           python_version=$(awk -F '"' '/^version = / {print $2; exit}' crates/python/pyproject.toml)
-          for artifact in "TypeScript:$ts_version" "Python:$python_version"; do
-            artifact_name="${artifact%%:*}"
-            artifact_version="${artifact#*:}"
-            if [[ "$artifact_version" != "$tag_version" ]]; then
-              echo "::error::$artifact_name version $artifact_version does not match tag $tag_version"
-              exit 1
-            fi
-          done
+          if [[ "$python_version" != "$tag_version" ]]; then
+            echo "::error::Python version $python_version does not match tag $tag_version"
+            exit 1
+          fi
 
       - name: Verify publish file lists
         shell: bash

@@ -1,6 +1,6 @@
 //! CLI argument definitions, exit codes, codecs, and render request configuration.
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 use thiserror::Error;
 
@@ -352,6 +352,21 @@ pub enum Commands {
         strict_gpu: bool,
     },
 
+    /// Compatibility commands for existing Remotion projects.
+    ///
+    /// These delegate bundling and rendering to the official Remotion
+    /// (`@remotion/bundler` and `@remotion/renderer`) packages installed in
+    /// your project, using Node.js. They are optional and never used by the
+    /// native Rust renderer.
+    Remotion {
+        /// Node.js executable used to load the project's Remotion packages.
+        #[arg(long, default_value = "node", global = true)]
+        node: String,
+
+        #[command(subcommand)]
+        command: RemotionCommands,
+    },
+
     /// List compositions available to the native registry.
     ListCompositions,
 
@@ -537,6 +552,120 @@ pub enum Commands {
     },
 }
 
+/// Subcommands of `rust-motion remotion`.
+#[derive(Subcommand, Debug, Clone, PartialEq)]
+pub enum RemotionCommands {
+    /// List the compositions defined by a Remotion project entry point.
+    Compositions(RemotionCompositionsArgs),
+
+    /// Render a video by delegating to the official Remotion renderer.
+    Render(RemotionRenderArgs),
+
+    /// Render a single still frame by delegating to the official Remotion renderer.
+    Still(RemotionStillArgs),
+}
+
+/// Shared arguments for listing Remotion compositions.
+#[derive(Args, Debug, Clone, PartialEq)]
+pub struct RemotionCompositionsArgs {
+    /// Path to the Remotion entry point (for example src/index.ts or src/index.tsx).
+    pub entry: PathBuf,
+
+    /// Path to a JSON file with input props passed to the Remotion composition.
+    #[arg(long, short)]
+    pub props: Option<PathBuf>,
+
+    /// Absolute path to the Chromium/Chrome executable Remotion should use.
+    #[arg(long)]
+    pub browser_executable: Option<PathBuf>,
+
+    /// Remotion renderer log level (for example error, warn, info, verbose).
+    #[arg(long)]
+    pub log_level: Option<String>,
+}
+
+/// Arguments for `rust-motion remotion render`.
+#[derive(Args, Debug, Clone, PartialEq)]
+pub struct RemotionRenderArgs {
+    /// Path to the Remotion entry point (for example src/index.ts or src/index.tsx).
+    pub entry: PathBuf,
+
+    /// ID of the Remotion composition to render.
+    #[arg(long, short = 'c')]
+    pub composition: String,
+
+    /// Output media file path.
+    #[arg(long, short = 'o', default_value = "out.mp4")]
+    pub output: PathBuf,
+
+    /// Path to a JSON file with input props passed to the Remotion composition.
+    #[arg(long, short)]
+    pub props: Option<PathBuf>,
+
+    /// Remotion codec name, passed to @remotion/renderer (default: h264).
+    #[arg(long, default_value = "h264")]
+    pub codec: String,
+
+    /// Codec quality value passed to Remotion as `crf`.
+    #[arg(long)]
+    pub crf: Option<u32>,
+
+    /// Number of concurrent Remotion render processes.
+    #[arg(long)]
+    pub concurrency: Option<usize>,
+
+    /// First composition frame to render, passed to Remotion as `frameRange`.
+    #[arg(long)]
+    pub frame_start: Option<u32>,
+
+    /// Last composition frame to render, inclusive.
+    #[arg(long)]
+    pub frame_end: Option<u32>,
+
+    /// Absolute path to the Chromium/Chrome executable Remotion should use.
+    #[arg(long)]
+    pub browser_executable: Option<PathBuf>,
+
+    /// Remotion renderer log level (for example error, warn, info, verbose).
+    #[arg(long)]
+    pub log_level: Option<String>,
+}
+
+/// Arguments for `rust-motion remotion still`.
+#[derive(Args, Debug, Clone, PartialEq)]
+pub struct RemotionStillArgs {
+    /// Path to the Remotion entry point (for example src/index.ts or src/index.tsx).
+    pub entry: PathBuf,
+
+    /// ID of the Remotion composition to render.
+    #[arg(long, short = 'c')]
+    pub composition: String,
+
+    /// Output image path.
+    #[arg(long, short = 'o', default_value = "out.png")]
+    pub output: PathBuf,
+
+    /// Path to a JSON file with input props passed to the Remotion composition.
+    #[arg(long, short)]
+    pub props: Option<PathBuf>,
+
+    /// Frame to render.
+    #[arg(long, default_value_t = 0)]
+    pub frame: u32,
+
+    /// Still image format: png, jpeg or webp. Defaults to the output extension.
+    #[arg(long)]
+    pub image_format: Option<String>,
+
+    /// Absolute path to the Chromium/Chrome executable Remotion should use.
+    #[arg(long)]
+    pub browser_executable: Option<PathBuf>,
+
+    /// Remotion renderer log level (for example error, warn, info, verbose).
+    #[arg(long)]
+    pub log_level: Option<String>,
+}
+
 /// Hardware acceleration selection for the CLI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
 pub enum HwAccelArg {
@@ -692,5 +821,130 @@ mod tests {
         assert_eq!(request(None).effective_concurrency(4), 4);
         assert_eq!(request(Some(3)).effective_concurrency(8), 3);
         assert_eq!(request(Some(0)).effective_concurrency(8), 1);
+    }
+
+    #[test]
+    fn remotion_render_cli_parses_options() {
+        let cli = Cli::try_parse_from([
+            "rust-motion",
+            "remotion",
+            "render",
+            "src/index.ts",
+            "--composition",
+            "Demo",
+            "--output",
+            "out/video.mp4",
+            "--props",
+            "props.json",
+            "--codec",
+            "h265",
+            "--crf",
+            "20",
+            "--concurrency",
+            "2",
+            "--frame-start",
+            "10",
+            "--frame-end",
+            "20",
+            "--browser-executable",
+            "/tmp/chrome",
+            "--log-level",
+            "verbose",
+            "--node",
+            "/usr/local/bin/node",
+        ])
+        .unwrap();
+        let Commands::Remotion { node, command } = cli.command else {
+            panic!("expected remotion command");
+        };
+        assert_eq!(node, "/usr/local/bin/node");
+        let RemotionCommands::Render(args) = command else {
+            panic!("expected remotion render");
+        };
+        assert_eq!(args.entry, PathBuf::from("src/index.ts"));
+        assert_eq!(args.composition, "Demo");
+        assert_eq!(args.output, PathBuf::from("out/video.mp4"));
+        assert_eq!(args.props, Some(PathBuf::from("props.json")));
+        assert_eq!(args.codec, "h265");
+        assert_eq!(args.crf, Some(20));
+        assert_eq!(args.concurrency, Some(2));
+        assert_eq!(args.frame_start, Some(10));
+        assert_eq!(args.frame_end, Some(20));
+        assert_eq!(args.browser_executable, Some(PathBuf::from("/tmp/chrome")));
+        assert_eq!(args.log_level.as_deref(), Some("verbose"));
+    }
+
+    #[test]
+    fn remotion_defaults_and_other_subcommands_parse() {
+        let cli = Cli::try_parse_from([
+            "rust-motion",
+            "remotion",
+            "render",
+            "src/index.tsx",
+            "-c",
+            "Demo",
+        ])
+        .unwrap();
+        let Commands::Remotion { node, command } = cli.command else {
+            panic!("expected remotion command");
+        };
+        assert_eq!(node, "node");
+        let RemotionCommands::Render(args) = command else {
+            panic!("expected remotion render");
+        };
+        assert_eq!(args.output, PathBuf::from("out.mp4"));
+        assert_eq!(args.codec, "h264");
+
+        let cli = Cli::try_parse_from([
+            "rust-motion",
+            "remotion",
+            "still",
+            "src/index.tsx",
+            "-c",
+            "Demo",
+            "-o",
+            "thumb.webp",
+            "--frame",
+            "7",
+        ])
+        .unwrap();
+        let Commands::Remotion {
+            command: RemotionCommands::Still(args),
+            ..
+        } = cli.command
+        else {
+            panic!("expected remotion still");
+        };
+        assert_eq!(args.output, PathBuf::from("thumb.webp"));
+        assert_eq!(args.frame, 7);
+        assert!(args.image_format.is_none());
+
+        let cli = Cli::try_parse_from(["rust-motion", "remotion", "compositions", "src/index.ts"])
+            .unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Remotion {
+                command: RemotionCommands::Compositions(_),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn remotion_requires_subcommand_and_composition() {
+        assert!(Cli::try_parse_from(["rust-motion", "remotion"]).is_err());
+        assert!(
+            Cli::try_parse_from(["rust-motion", "remotion", "render", "src/index.ts"]).is_err()
+        );
+        assert!(Cli::try_parse_from([
+            "rust-motion",
+            "remotion",
+            "render",
+            "src/index.ts",
+            "--composition",
+            "Demo",
+            "--unknown-flag"
+        ])
+        .is_err());
     }
 }

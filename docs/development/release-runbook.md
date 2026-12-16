@@ -64,16 +64,12 @@ To bump to version `X.Y.Z`:
    ```toml
    version = "X.Y.Z"
    ```
-4. Update TypeScript package version in `crates/ts/package.json`:
-   ```json
-   "version": "X.Y.Z"
-   ```
-5. Update `CHANGELOG.md` with release notes, highlights, and migration guide links under `## [X.Y.Z] - YYYY-MM-DD`.
-6. Regenerate lockfile:
+4. Update `CHANGELOG.md` with release notes, highlights, and migration guide links under `## [X.Y.Z] - YYYY-MM-DD`.
+5. Regenerate lockfile:
    ```bash
    cargo check --workspace
    ```
-7. Verify consistency:
+6. Verify consistency:
    ```bash
    bash scripts/verify-release.sh
    ```
@@ -104,7 +100,6 @@ cargo publish -p rust-motion-project
 
 # Engine & integrations
 cargo publish -p rust-motion-renderer
-cargo publish -p rust-motion-ts
 cargo publish -p rust-motion-cli
 ```
 

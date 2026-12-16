@@ -3735,20 +3735,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rust-motion-ts"
-version = "1.3.0"
-dependencies = [
- "criterion",
- "rust-motion-animation",
- "rust-motion-cli",
- "rust-motion-rasterizer",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
 name = "rust-motion-vector"
 version = "1.3.0"
 dependencies = [

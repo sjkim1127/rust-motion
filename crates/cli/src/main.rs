@@ -130,6 +130,31 @@ async fn main() -> anyhow::Result<()> {
                 return Err(error);
             }
         }
+        Commands::Remotion { node, command } => {
+            let json_mode = cli.json || std::env::var_os("RUST_MOTION_JSON").is_some();
+            match rust_motion_cli::remotion::execute_remotion(node, command) {
+                Ok(output) => {
+                    if json_mode {
+                        println!("{}", serde_json::to_string_pretty(&output.json)?);
+                    } else {
+                        println!("{}", output.human);
+                    }
+                }
+                Err(error) => {
+                    if json_mode {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&serde_json::json!({
+                                "ok": false,
+                                "error": error.to_string(),
+                            }))?
+                        );
+                    }
+                    eprintln!("Error: {error}");
+                    std::process::exit(error.exit_code());
+                }
+            }
+        }
         Commands::Migrate {
             input,
             target,

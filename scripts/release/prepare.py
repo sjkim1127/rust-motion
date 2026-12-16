@@ -26,7 +26,6 @@ SEMVER = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
 # more digits (for example the "1.1.0.0" CinemaDNG spec version) are never touched.
 PLAIN_FILES = [
     "crates/python/pyproject.toml",
-    "crates/ts/package.json",
     "docs/user-guide/python.md",
     "README.md",
     "README.ja.md",

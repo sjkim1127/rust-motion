@@ -2,7 +2,13 @@
 
 ## Unreleased
 
+### Breaking changes
+
+- **Removed the TypeScript SDK**: the `rust-motion-ts` crate and the `@rust-motion/remotion` npm package are removed. It reimplemented a small subset of Remotion helpers and only rendered compositions in the native Rust registry; TypeScript components were never evaluated. Existing Remotion projects should use the optional compatibility bridge below, or port to native Rust/Rhai/Python (see `rust-motion migrate` and the [compatibility matrix](docs/specifications/compatibility-matrix.md)). See ADR 0003.
+
 ### Added
+
+- **Optional Remotion compatibility bridge**: `rust-motion remotion compositions|render|still` delegates bundling and rendering to the official `@remotion/bundler` and `@remotion/renderer` packages installed in a user's Remotion project through an embedded Node.js bridge. It supports `--props`, `--codec`, `--crf`, `--concurrency`, frame ranges, stills, `--json` envelopes and stable exit codes, with `--node` and `--browser-executable` overrides. The native Rust renderer stays the default and never starts Node.js or Chromium; Node.js 18+, Remotion 4.x packages and Remotion's browser prerequisites are optional and not bundled. The bridge is tested with fake `@remotion/*` packages in CI (`crates/cli/tests/remotion_bridge.test.mjs`). See [Remotion compatibility bridge](docs/user-guide/remotion-compat.md) and ADR 0003.
 
 - **Micro-benchmarks for every crate**: each crate except `rust-motion-python` has a criterion suite in `benches/micro.rs`, run with `cargo bench -p <crate> --bench micro`. The suites cover 43 crates and time codecs, file formats, image and colour processing, vector and paint operations, animation, composition, captions and the front ends. Their inputs are fixed and built in memory. CI runs each benchmark once as a smoke test; see [docs/performance/benchmarks.md](docs/performance/benchmarks.md#micro-benchmarks).
 - **Contributor and security docs**: `AGENTS.md` (layout, verification levels and project rules for contributors and coding agents), `CONTRIBUTING.md` and a root `SECURITY.md`.

@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <b>브라우저 없이 결정적으로 동작하는 프로그래밍 방식 영상 엔진. Rust, Rhai, Python 또는 Remotion 스타일 TypeScript API로 프레임을 기술하면 네이티브 멀티스레드 래스터라이저가 렌더링합니다.</b>
+  <b>브라우저 없이 결정적으로 동작하는 프로그래밍 방식 영상 엔진. Rust, Rhai, Python 또는 WebAssembly로 프레임을 기술하면 네이티브 멀티스레드 래스터라이저가 렌더링합니다. 기존 Remotion 프로젝트는 선택적 위임 브리지로 실행할 수 있습니다.</b>
 </p>
 
 <p align="center">
@@ -39,7 +39,7 @@ Rust Motion은 프레임 번호의 함수를 영상으로 바꿉니다. 웹 브�
 - **브라우저가 필요 없습니다.** Chromium, Puppeteer, Electron이 필요 없습니다. 시작은 프로세스 실행 한 번이고, 렌더링은 네이티브 프로세스 하나로 이루어집니다.
 - **결정적입니다.** CPU 래스터라이저(`tiny-skia`)가 기준 구현입니다. 순차적으로, 역순으로, 또는 임의의 순서로 렌더링하더라도 같은 프레임 인덱스는 항상 같은 픽셀을 만듭니다. [Backend Capabilities](docs/architecture/backends.md)를 참고하세요.
 - **병렬입니다.** 프레임을 여러 스레드에서 동시에 래스터화하고 순서대로 인코딩합니다. 선택 사항으로 `wgpu` GPU 백엔드와 하드웨어 인코더(VideoToolbox, NVENC)를 사용할 수 있습니다.
-- **여러 프런트엔드, 하나의 엔진.** Rust, Rhai 스크립트, Python, Remotion 스타일 TypeScript API, WebAssembly가 모두 같은 `Scene` IR을 만들어 냅니다.
+- **여러 프런트엔드, 하나의 엔진.** Rust, Rhai 스크립트, Python, WebAssembly가 모두 같은 `Scene` IR을 만들어 냅니다. 기존 Remotion 프로젝트는 선택적 위임 브리지를 사용합니다.
 - **기능이 풍부합니다.** 애니메이션(보간, 스프링, 이징), 전환 효과, 노이즈, 도형과 SVG 경로, 텍스트 맞춤과 레이아웃, 자막(SRT/VTT/Whisper/ASS), 오디오 DSP, 차트, 색상 도구가 이 워크스페이스의 별도 crate로 제공됩니다.
 - **에이전트 친화적인 CLI.** JSON 출력 모드, 안정적인 종료 코드, 미디어 에셋용 샌드박스, `validate` / `inspect` / `doctor` 명령을 제공합니다. [CLI & Agent Reference](docs/user-guide/cli.md)를 참고하세요.
 
@@ -51,11 +51,11 @@ Rust Motion은 Remotion을 그대로 대체하는 제품이 아닙니다. 두 �
 |---|---|---|
 | 렌더링 | React가 DOM을 렌더링하고 헤드리스 Chromium이 프레임을 캡처 | 씬 그래프를 네이티브로 래스터화(CPU, 선택적으로 GPU) |
 | 그릴 수 있는 것 | 브라우저가 그릴 수 있는 모든 것: 전체 CSS, SVG, Canvas, 웹 폰트, React 라이브러리 | Scene IR이 지원하는 것: 도형, 경로, 텍스트, 이미지, 비디오, 레이어, 필터, 블렌드 모드, Flexbox/Grid 레이아웃 |
-| 작성 방식 | TSX / React 컴포넌트 | Rust, Rhai, Python 또는 TypeScript SDK(일반 객체이며 JSX/React가 **아님**) |
+| 작성 방식 | TSX / React 컴포넌트 | Rust, Rhai, Python 또는 WebAssembly. 기존 Remotion 프로젝트는 선택적 위임 브리지로 실행 |
 | 런타임 규모 | Node + Chromium | 네이티브 바이너리 하나(FFmpeg는 선택적 추가 포맷용) |
 | 생태계 | 큼(Studio, Lambda, 템플릿, 커뮤니티) | 아직 젊고 작음 |
 
-임의의 웹 콘텐츠나 React 생태계가 필요하다면 Remotion을 선택하세요. 장면을 Rust Motion의 씬 그래프로 표현할 수 있고, 메모리, 시작 시간, 결정성, 한 머신에서 여러 렌더링을 돌리는 것이 중요하다면 Rust Motion을 선택하세요. 무엇을 측정했고 무엇을 측정하지 않았는지는 [벤치마크](#벤치마크)를 참고하세요.
+임의의 웹 콘텐츠나 React 생태계가 필요하다면 Remotion을 선택하세요. 장면을 Rust Motion의 씬 그래프로 표현할 수 있고, 메모리, 시작 시간, 결정성, 한 머신에서 여러 렌더링을 돌리는 것이 중요하다면 Rust Motion을 선택하세요. 기존 Remotion 프로젝트는 선택적 [Remotion 호환 브리지](docs/user-guide/remotion-compat.md)로 거의 그대로 실행할 수 있으며, 이 모드에서만 Node.js와 Chromium을 사용합니다. 무엇을 측정했고 무엇을 측정하지 않았는지는 [벤치마크](#벤치마크)를 참고하세요.
 
 ---
 
@@ -63,11 +63,12 @@ Rust Motion은 Remotion을 그대로 대체하는 제품이 아닙니다. 두 �
 
 Rust Motion은 [SemVer 1.x](docs/specifications/stability.md)를 따릅니다.
 
-**안정(Stable):** `Scene` / `SceneNode` 타입, `SceneEmitter`와 시간 컨테이너(`SceneSequence`, `SceneSeries`, `SceneLoop`, `SceneTransitionSeries`), 프로젝트 스키마, 렌더러 API, CLI 명령 `render`, `render-project`, `validate`, `inspect`, `doctor`, `probe`, `serve`, 그리고 TypeScript 및 Python 바인딩.
+**안정(Stable):** `Scene` / `SceneNode` 타입, `SceneEmitter`와 시간 컨테이너(`SceneSequence`, `SceneSeries`, `SceneLoop`, `SceneTransitionSeries`), 프로젝트 스키마, 렌더러 API, CLI 명령 `render`, `render-project`, `validate`, `inspect`, `doctor`, `probe`, `serve`, 그리고 Python 바인딩.
 
 **실험적(Experimental)**(마이너 릴리스에서 바뀔 수 있음):
 - `wgpu` GPU 백엔드(CPU 래스터라이저가 계속 기준입니다),
 - 브라우저 워커 백엔드(`--backend browser`),
+- 선택적 Remotion 호환 브리지(`rust-motion remotion ...`): 사용자 프로젝트에 설치된 Remotion 패키지와 Node.js에 위임합니다,
 - `rust-motion migrate`: Remotion `.tsx` 파일을 위한 휴리스틱 스캐폴딩 도구입니다. 출력은 충실한 포팅이 아니라 시작점으로 취급하세요.
 
 ---
@@ -92,7 +93,6 @@ brew tap sjkim1127/tap && brew install rust-motion
 ### 라이브러리
 
 ```bash
-npm install @rust-motion/remotion   # TypeScript SDK
 pip install rust-motion             # Python 3.10-3.13
 ```
 
@@ -211,43 +211,19 @@ impl SceneEmitter for IntroCard {
 
 `SceneSequence`, `SceneSeries`, `SceneLoop`, `SceneTransitionSeries`로 emitter를 시간축 위에 구성하고, Taffy 기반 `LayoutBox`(Flexbox와 Grid)로 자식 요소를 배치합니다.
 
-### TypeScript — Remotion 스타일 헬퍼와 렌더 브리지
+### Remotion 프로젝트 — 선택적 위임 브리지
 
-`@rust-motion/remotion`은 Remotion 스타일 헬퍼(`interpolate`, `interpolateColors`, `spring`, `Easing`, `Sequence`, `Series`, `Loop`, `Freeze`, `useCurrentFrame`, `useVideoConfig`)와, 네이티브 `rust-motion` CLI를 구동하는 Node 브리지(`renderMedia`, `renderStill`)를 제공합니다.
+기존 Remotion 프로젝트는 선택적 `rust-motion remotion` 명령으로 거의 수정 없이 렌더링할 수 있습니다. 프로젝트에 설치된 공식 Remotion 패키지(`@remotion/bundler`, `@remotion/renderer`)가 Node.js와 Chromium으로 번들링과 렌더링을 수행하므로 React DOM, CSS, `staticFile`, `delayRender`, 전환, canvas/WebGL이 Remotion의 동작을 그대로 따릅니다.
 
-**미리 알아 둘 제약:**
-- 브리지는 **네이티브(Rust) 레지스트리**에 있는 컴포지션을 렌더링합니다(`rust-motion list-compositions` 참고). `Composition({ component })`로 등록한 TypeScript 컴포넌트 함수는 네이티브 렌더러가 평가하지 *않으며*, 렌더링하면 명시적인 오류와 함께 실패합니다.
-- React나 JSX 런타임이 없으므로, 임의의 DOM/CSS를 쓰는 기존 Remotion 컴포넌트는 수정 없이 실행되지 않습니다.
-- 많은 Remotion API가 아직 구현되지 않았습니다(예: `staticFile`, `delayRender`, `registerRoot`, `Still`). [compatibility matrix](docs/specifications/compatibility-matrix.md)를 참고하세요.
-- `renderMedia` / `renderStill`은 바이너리가 없거나(설치하거나 `RUST_MOTION_BIN`을 설정하세요), 컴포지션을 알 수 없거나, CLI가 실패하면 reject됩니다.
-
-```typescript
-import { renderMedia, renderStill, getCompositions } from '@rust-motion/remotion/renderer';
-
-console.log(await getCompositions()); // native compositions, e.g. HelloWorld, CyberpunkGrid
-
-await renderMedia({
-  composition: 'HelloWorld',          // a native composition
-  outputLocation: 'out/video.mp4',
-  codec: 'h264',
-  hwAccel: 'auto',
-  inputProps: { title: 'Hello from Node' },
-  onProgress: ({ renderedFrames, totalFrames }) => console.log(`${renderedFrames}/${totalFrames}`),
-});
-
-await renderStill({ composition: 'HelloWorld', output: 'out/thumb.png', frame: 30 });
+```bash
+rust-motion remotion compositions src/index.ts
+rust-motion remotion render src/index.ts --composition HelloWorld --output out/video.mp4
+rust-motion remotion still src/index.ts --composition HelloWorld --output out/thumb.png --frame 30
 ```
 
-애니메이션 헬퍼는 단독으로도 사용할 수 있습니다. 예를 들어 Node 스크립트에서 값을 계산할 수 있습니다.
+이 경로는 선택 사항이며 Node.js 18+, Remotion 4.x 패키지, Remotion의 브라우저 사전 요구 사항이 필요합니다. Remotion 라이선스는 사용자 프로젝트의 책임입니다. 네이티브 Rust/Rhai/Python 렌더러가 기본이며 Node.js나 Chromium을 실행하지 않습니다. 옵션, JSON 출력, 종료 코드, 제한 사항은 [Remotion 호환 브리지](docs/user-guide/remotion-compat.md)를 참고하세요.
 
-```typescript
-import { interpolate, spring } from '@rust-motion/remotion';
-
-const opacity = interpolate(12, [0, 30], [0, 1], { extrapolateRight: 'clamp' });
-const scale = spring({ frame: 12, fps: 30, config: { damping: 12, mass: 0.5, stiffness: 120 } });
-```
-
-더 자세한 내용은 [`crates/ts/README.md`](crates/ts/README.md)에 있습니다. 기존 Remotion 컴포넌트에서 네이티브 포트의 뼈대를 만들려면(실험적):
+기존 Remotion 컴포넌트에서 네이티브 포트의 뼈대를 만들려면(실험적):
 
 ```bash
 rust-motion migrate Intro.tsx --target rust --output src/intro.rs   # or: rhai, python
@@ -313,7 +289,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 ```text
  ┌────────────────────────────────────────────────────────────────────────┐
  │                      Compositions & entry points                       │
- │   Rust │ Rhai │ Python │ TypeScript SDK │ WebAssembly │ Project (JSON)  │
+ │   Rust │ Rhai │ Python │ WebAssembly │ Project (JSON)                   │
  └───────────────────────────────────┬────────────────────────────────────┘
                                      │ evaluate frame N
                                      ▼
@@ -360,7 +336,6 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 | [`rust-motion-h264enc`](crates/h264enc) / [`h264dec`](crates/h264dec) / [`hevc`](crates/hevc) | 순수 Rust H.264 인코더. H.264 및 HEVC 디코더 |
 | [`rust-motion-aacenc`](crates/aacenc) | MP4 오디오용 순수 Rust AAC-LC 인코더 |
 | [`rust-motion-project`](crates/project) | `.rust_motion.json` 프로젝트 스키마([형식](docs/specifications/project-format.md)) |
-| [`rust-motion-ts`](crates/ts) | TypeScript SDK(`@rust-motion/remotion`)와 네이티브 브리지 |
 | [`rust-motion-python`](crates/python) | Python SDK(PyO3) |
 | [`rust-motion-wasm`](crates/wasm) | WebAssembly 빌드와 브라우저 내 플레이어 |
 
@@ -393,8 +368,8 @@ cargo test --workspace --exclude rust-motion-python
 # Lint
 cargo clippy --workspace --all-targets
 
-# TypeScript SDK tests
-node --test crates/ts/tests/*.test.mjs
+# Optional Remotion bridge tests (Node.js)
+node --test crates/cli/tests/remotion_bridge.test.mjs
 
 # Verify version consistency before a release
 ./scripts/verify-release.sh

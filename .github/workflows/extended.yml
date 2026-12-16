@@ -1,9 +1,8 @@
 name: Extended checks
 
 # Slower checks that do not need to run on every pull request (verification levels L2 and L4 in
-# AGENTS.md): test coverage, Miri on the crates' unsafe code, and fuzzing of the file and
-# bitstream parsers. They run weekly, on demand, and on pull requests that change this workflow
-# or a fuzz target.
+# AGENTS.md): test coverage and fuzzing of the file and bitstream parsers. They run weekly, on
+# demand, and on pull requests that change this workflow or a fuzz target.
 
 on:
   schedule:
@@ -87,26 +86,6 @@ jobs:
           path: |
             lcov.info
             coverage-summary.json
-
-  miri:
-    name: Miri
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Install nightly with Miri
-        run: |
-          rustup toolchain install nightly --profile minimal --component miri,rust-src
-          cargo +nightly miri setup
-
-      # Miri runs the tests that exercise the workspace's own `unsafe` code that runs on the CPU.
-      # The rest (VideoToolbox, AudioToolbox, Metal and the tablet monitor) calls platform APIs
-      # that Miri cannot execute. The GPU buffer casts use `bytemuck::Pod`, which is checked at
-      # compile time.
-      - name: C ABI of the TypeScript bindings
-        run: cargo +nightly miri test --locked -p rust-motion-ts --test ffi
 
   fuzz_targets:
     name: List fuzz targets

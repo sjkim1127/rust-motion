@@ -169,3 +169,20 @@ Scaffolds Remotion TypeScript components into Rust/Rhai templates.
 ```bash
 rust-motion migrate -i RemotionComp.tsx -t rhai -o comp.rhai
 ```
+
+---
+
+### 3.8 `remotion` (optional compatibility bridge)
+Renders existing Remotion projects by delegating to the official `@remotion/bundler` and
+`@remotion/renderer` packages installed in the user's project through Node.js. The native Rust
+renderer is not used in this mode.
+
+```bash
+rust-motion remotion compositions src/index.ts [--props props.json]
+rust-motion remotion render src/index.ts --composition HelloWorld --output out.mp4
+rust-motion remotion still src/index.ts --composition HelloWorld --output out.png --frame 30
+```
+
+Requires Node.js 18+, a Remotion 4.x project and Remotion's browser prerequisites; see
+[Remotion compatibility bridge](remotion-compat.md) for the full option list, JSON output,
+exit codes and limitations.
