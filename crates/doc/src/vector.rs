@@ -1,5 +1,5 @@
 //! Vector data: paths (Pen tool), shape layers, saved/work paths and vector masks. Pure data;
-//! rasterization lives in `rust-motion-vector`, PSD mapping in `photocraft-io`.
+//! rasterization lives in `rust-motion-vector`.
 //!
 //! Coordinates are **document pixels** (f64, y down), cubic Bézier. A subpath is a list of knots;
 //! segment `i` runs from `knots[i].anchor` via `knots[i].out_ctrl` and `knots[i+1].in_ctrl` to

@@ -1,6 +1,6 @@
 //! Patterns: tiles used by Pattern Overlay, pattern fill layers, pattern strokes, Edit › Fill
-//! and brush textures. Pure data; rendering lives in `photocraft-compose`, the PSD mapping
-//! (`Patt`/`Pat2`/`Pat3` global blocks) in `photocraft-io`.
+//! and brush textures. Pure data; this crate does no rendering. PSD stores them in the
+//! `Patt`/`Pat2`/`Pat3` global blocks.
 
 use rust_motion_geom::Rect;
 use rust_motion_raster::Surface;

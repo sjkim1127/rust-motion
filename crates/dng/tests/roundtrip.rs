@@ -62,7 +62,7 @@ fn sniff_and_container() {
             );
             assert!(info.cfa);
             assert_eq!(info.dng_version, [1, 4, 0, 0]);
-            assert_eq!(info.camera.as_deref(), Some("FilmCraft Synthetic"));
+            assert_eq!(info.camera.as_deref(), Some("Rust Motion Synthetic"));
             assert_eq!(d.raw().unwrap().data, px, "be {be} preview {preview}");
         }
     }

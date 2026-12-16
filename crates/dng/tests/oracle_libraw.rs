@@ -1,7 +1,7 @@
 //! External oracle: LibRaw's `unprocessed_raw` sample program (an independent DNG reader) must
 //! read the raw samples of our synthetic DNGs exactly as written and as we decode them: packed
 //! uncompressed data at every depth in both byte orders, and lossless JPEG with every predictor.
-//! Skipped when `unprocessed_raw` is not installed (or `FILMCRAFT_UNPROCESSED_RAW` names it).
+//! Skipped when `unprocessed_raw` is not installed (or `RUST_MOTION_UNPROCESSED_RAW` names it).
 //! LibRaw is only run, never linked or read.
 
 use std::path::PathBuf;
@@ -11,7 +11,8 @@ use rust_motion_dng::writer::{write, Compression, Layout, Options};
 use rust_motion_dng::Dng;
 
 fn tool() -> Option<String> {
-    let t = std::env::var("FILMCRAFT_UNPROCESSED_RAW").unwrap_or_else(|_| "unprocessed_raw".into());
+    let t =
+        std::env::var("RUST_MOTION_UNPROCESSED_RAW").unwrap_or_else(|_| "unprocessed_raw".into());
     Command::new(&t).arg("-q").output().ok().map(|_| t)
 }
 
@@ -63,7 +64,7 @@ fn libraw_reads_our_raw_samples() {
         return;
     };
     let dir: PathBuf =
-        std::env::temp_dir().join(format!("filmcraft-dng-oracle-{}", std::process::id()));
+        std::env::temp_dir().join(format!("rust-motion-dng-oracle-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (w, h) = (40, 26);
     let mut cases: Vec<(String, Options, u32)> = Vec::new();

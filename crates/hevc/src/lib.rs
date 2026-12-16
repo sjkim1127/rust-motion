@@ -31,8 +31,6 @@
     )
 )]
 
-extern crate rust_motion_bitstream as filmcraft_bitstream;
-
 mod cabac;
 mod decoder;
 pub mod dpb;

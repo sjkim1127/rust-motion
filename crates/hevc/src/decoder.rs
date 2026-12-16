@@ -12,7 +12,7 @@ use crate::picture::{stores_u8, Frame, FrameRef, Sample};
 use crate::slice::{nal_type, NalHeader, SliceHeader};
 use crate::slicedec::{Blk, PicState, SliceDecoder, SliceJob, F_INTRA, F_SKIP};
 use crate::{ColorInfo, Picture};
-use filmcraft_bitstream::{annexb_nals, length_prefixed_nals, unescape_rbsp};
+use rust_motion_bitstream::{annexb_nals, length_prefixed_nals, unescape_rbsp};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 

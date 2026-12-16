@@ -1,7 +1,7 @@
-# filmcraft-dng
+# rust-motion-dng
 
-Clean-room DNG and CinemaDNG camera RAW decoder in pure Rust. Layer L0: depends only on
-`thiserror` and (optional, feature `threads`, default on) `rayon`. Builds for
+Clean-room DNG and CinemaDNG camera RAW decoder in pure Rust. It depends only on `thiserror` and
+(optional, feature `threads`, default on) `rayon`. Builds for
 `wasm32-unknown-unknown`; no `unsafe`. Implemented from the public specifications below only; the
 source of no other raw decoder (dcraw, LibRaw, rawspeed, darktable, RawTherapee, FFmpeg, the Adobe
 DNG SDK…) was read. LibRaw's `unprocessed_raw` sample program is run as an external test oracle
@@ -26,18 +26,18 @@ when it is installed, never linked.
 ## API
 
 ```rust
-if filmcraft_dng::sniff(&bytes) {
-    let dng = filmcraft_dng::Dng::parse(&bytes)?;
+if rust_motion_dng::sniff(&bytes) {
+    let dng = rust_motion_dng::Dng::parse(&bytes)?;
     let info = dng.info()?;     // size after crop, bits, CFA or LinearRaw, frame rate, time code, camera, reel
     let raw = dng.raw()?;       // the stored samples (u16), bit-exact
     let img = dng.develop()?;   // linear Rec. 709 RGBA f32 (alpha 1), info.width × info.height
 }
-let img = filmcraft_dng::decode(&bytes)?; // parse + develop
+let img = rust_motion_dng::decode(&bytes)?; // parse + develop
 ```
 
-`writer` (feature `writer`, tests only) writes synthetic DNGs: uncompressed at any depth or
-lossless JPEG with any predictor, strips or tiles, either byte order, an optional preview IFD with
-the raw image in a SubIFD, and arbitrary extra tags.
+`writer` (feature `writer`, on by default; used by the tests and benchmarks) writes synthetic DNGs:
+uncompressed at any depth or lossless JPEG with any predictor, strips or tiles, either byte order,
+an optional preview IFD with the raw image in a SubIFD, and arbitrary extra tags.
 
 ## What it decodes
 
@@ -54,14 +54,12 @@ the raw image in a SubIFD, and arbitrary extra tags.
   8 × 8), DefaultCrop, the DNG colour model to XYZ D50 and Bradford to linear Rec. 709, and
   BaselineExposure. LinearRaw (3 samples) skips the demosaic; monochrome LinearRaw is grey.
 - **Output:** scene-linear Rec. 709 floats: a white the sensor clipped is 1.0 × 2^BaselineExposure;
-  brighter values are kept (FilmCraft's compositor works in linear float). Negative results of the
-  colour matrix are clipped to 0. Black levels scale per pixel by (white − black).
+  brighter values are kept. Negative results of the colour matrix are clipped to 0. Black levels
+  scale per pixel by (white − black).
 - **White balance without a ForwardMatrix** follows the specification: the camera matrix takes the
   values to XYZ and a Bradford adaptation moves the as-shot white to D50. Decoders in the dcraw
   tradition (LibRaw included) scale the camera channels instead, so under a white far from D65
   their saturated colours differ from ours (greys agree).
-- **Speed:** a 4096 × 2160 12-bit frame develops in about 80–100 ms on 16 threads (raw decode
-  ~15 ms, the rest demosaic and colour).
 
 ## Not supported (errors name them)
 
@@ -82,7 +80,13 @@ restart intervals that split a line, and MXF-wrapped CinemaDNG.
   `catch_unwind`, cyclic IFDs, huge sizes, bad offsets, zero denominators).
 - `tests/oracle_libraw.rs`: LibRaw's `unprocessed_raw` reads the same samples from our synthetic
   files (uncompressed 8–16-bit in both byte orders, lossless JPEG predictors 1–7 with one and two
-  components). Skipped when it is not installed.
+  components). Skipped when it is not installed; `RUST_MOTION_UNPROCESSED_RAW` overrides the
+  program path.
 - Unit tests: matrix maths, the published sRGB matrix, McCamy temperatures, calibration
   interpolation, sRGB / ForwardMatrix cameras mapping to themselves, demosaic on flat fields
   (every Bayer phase), ramps and edges, black / white / linearisation maths.
+- `benches/micro.rs`: lossless JPEG decoding, raw unpacking, demosaicing and the full develop
+  pipeline on 1024 × 768 12-bit synthetic mosaics
+  (`cargo bench -p rust-motion-dng --bench micro`).
+- `fuzz/`: `cargo-fuzz` targets `develop` (parse, metadata, raw unpacking and develop) and `ljpeg`
+  (the lossless JPEG decoder alone); run `cargo +nightly fuzz run <target>` from `crates/dng`.

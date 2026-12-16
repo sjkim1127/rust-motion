@@ -1,6 +1,5 @@
-//! Public Affinity documents: the pinned set `cargo xtask corpus --affinity` fetches into
-//! `corpus/affinity`, or any folder of `.af`/`.afdesign`/`.afphoto`/`.afpub` files named by
-//! `AFFINITY_SAMPLES` (searched recursively). Without either, these tests do nothing.
+//! Real Affinity documents: any folder of `.af`/`.afdesign`/`.afphoto`/`.afpub` files named by
+//! `AFFINITY_SAMPLES` (searched recursively). Without it, these tests do nothing.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
@@ -24,10 +23,7 @@ fn files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn samples() -> Option<PathBuf> {
-    let pinned = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/affinity");
-    std::env::var_os("AFFINITY_SAMPLES")
-        .map(PathBuf::from)
-        .or_else(|| pinned.join("SOURCES.md").exists().then_some(pinned))
+    std::env::var_os("AFFINITY_SAMPLES").map(PathBuf::from)
 }
 
 #[test]

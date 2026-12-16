@@ -4,7 +4,7 @@
 use crate::error::{ensure, plus, plus_as_i32, plus_i32, unsupported, Result};
 use crate::spec_tables::{DEFAULT_SCALING_INTER, DEFAULT_SCALING_INTRA};
 use crate::tables::scan_diag;
-use filmcraft_bitstream::BitReader;
+use rust_motion_bitstream::BitReader;
 
 /// General profile / tier / level information.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -241,7 +241,7 @@ fn parse_vui(r: &mut BitReader, max_sub_layers_minus1: u32) -> Result<Vui> {
 /// Scaling list data (7.3.4) with prediction resolved: lists in up-right diagonal coefficient order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScalingList {
-    /// [sizeId][matrixId][i]; sizeId 0 uses 16 entries.
+    /// `[sizeId][matrixId][i]`; sizeId 0 uses 16 entries.
     pub lists: [[[u8; 64]; 6]; 4],
     /// scaling_list_dc_coef for sizeId 2, 3.
     pub dc: [[u8; 6]; 2],
