@@ -164,7 +164,7 @@ fn materializes_remote_assets_and_rewrites_clip_props() {
     let cache =
         std::env::temp_dir().join(format!("rust-motion-remote-assets-{}", std::process::id()));
     let url = format!("http://asset.test:{}/poster.png", address.port());
-    let digest = format!("{:x}", Sha256::digest(&payload));
+    let digest = sha256_hex(&payload);
     let mut p = project();
     p.assets = vec![AssetRef {
         id: "poster".into(),

@@ -40,13 +40,26 @@ fn save_rewrites_local_asset_paths_in_timeline_clip_props() {
 }
 
 #[test]
+fn sha256_hex_is_lowercase_hex_of_the_digest() {
+    // FIPS 180-2 test vectors.
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(
+        sha256_hex(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+}
+
+#[test]
 fn project_asset_files_verify_sha256_relative_to_base_dir() {
     let base =
         std::env::temp_dir().join(format!("rust-motion-project-assets-{}", std::process::id()));
     std::fs::create_dir_all(&base).unwrap();
     let asset_path = base.join("logo.bin");
     std::fs::write(&asset_path, b"rust-motion asset").unwrap();
-    let digest = format!("{:x}", Sha256::digest(b"rust-motion asset"));
+    let digest = sha256_hex(b"rust-motion asset");
     let mut p = project();
     p.assets = vec![AssetRef {
         id: "logo".into(),
