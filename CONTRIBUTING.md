@@ -12,14 +12,14 @@ rules, and applies to people as well as coding agents.
   - `cargo-nextest`, a faster test runner;
   - `cargo-deny` and `cargo-audit`, for dependency checks;
   - FFmpeg, only for the optional `ffmpeg-cli` backend;
-  - Node.js, for the TypeScript SDK in `crates/ts`.
+  - Node.js 22+, for the optional Remotion compatibility bridge tests (`crates/cli/tests/remotion_bridge.test.mjs`).
 
 ```bash
 cargo build -p rust-motion-cli
 cargo run -p rust-motion-cli -- --help
 ```
 
-[docs/quickstart.md](docs/quickstart.md) walks through a first render.
+[docs/user-guide/quickstart.md](docs/user-guide/quickstart.md) walks through a first render.
 
 ## Before opening a pull request
 
@@ -43,7 +43,7 @@ Depending on the change, also run:
   `cargo bench -p <crate> --bench micro -- --save-baseline base` on the base commit, then
   `-- --baseline base` on yours. Include the numbers and the machine in the pull request.
 
-[docs/ci.md](docs/ci.md) lists everything CI runs.
+[docs/development/ci.md](docs/development/ci.md) lists everything CI runs.
 
 ## Pull requests
 

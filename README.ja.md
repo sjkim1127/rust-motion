@@ -11,14 +11,14 @@
 </p>
 
 <p align="center">
-  <b>ブラウザ不要で決定論的に動作する、プログラマブルな動画エンジン。フレームを Rust、Rhai、Python、または Remotion スタイルの TypeScript API で記述し、ネイティブのマルチスレッド・ラスタライザでレンダリングします。</b>
+  <b>ブラウザ不要で決定論的に動作する、プログラマブルな動画エンジン。フレームを Rust、Rhai、Python、または WebAssembly で記述し、ネイティブのマルチスレッド・ラスタライザでレンダリングします。既存の Remotion プロジェクトは任意の委譲ブリッジで実行できます。</b>
 </p>
 
 <p align="center">
   <a href="https://github.com/sjkim1127/rust-motion/actions/workflows/ci.yml"><img src="https://github.com/sjkim1127/rust-motion/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="#ライセンス"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-4ec9b0?style=flat-square" alt="License" /></a>
   <img src="https://img.shields.io/badge/version-1.3.0-6c63ff?style=flat-square" alt="Version 1.3.0" />
-  <a href="docs/stability.md"><img src="https://img.shields.io/badge/API-SemVer%201.x-22c55e?style=flat-square" alt="SemVer 1.x" /></a>
+  <a href="docs/specifications/stability.md"><img src="https://img.shields.io/badge/API-SemVer%201.x-22c55e?style=flat-square" alt="SemVer 1.x" /></a>
 </p>
 
 <p align="center">
@@ -37,11 +37,11 @@
 Rust Motion は、フレーム番号の関数を動画に変換します。Web ブラウザは動かしません。各フレームは型付きのシーングラフとして構築され、ネイティブにラスタライズされたあと、組み込みエンコーダでエンコードされます。H.264 MP4 の出力に外部プログラムは不要です。
 
 - **ブラウザ不要。** Chromium、Puppeteer、Electron は不要です。起動はプロセスの立ち上げだけで、レンダリングは単一のネイティブプロセスで完結します。
-- **決定論的。** CPU ラスタライザ(`tiny-skia`)がリファレンス実装です。順方向でも、逆順でも、ランダムな順序でレンダリングしても、同じフレームインデックスは常に同じピクセルを生成します。[Backend Capabilities](docs/backends.md) を参照してください。
+- **決定論的。** CPU ラスタライザ(`tiny-skia`)がリファレンス実装です。順方向でも、逆順でも、ランダムな順序でレンダリングしても、同じフレームインデックスは常に同じピクセルを生成します。[Backend Capabilities](docs/architecture/backends.md) を参照してください。
 - **並列。** フレームを複数のスレッドで同時にラスタライズし、順序どおりにエンコードします。オプションで `wgpu` GPU バックエンドとハードウェアエンコーダ(VideoToolbox、NVENC)も利用できます。
-- **多様なフロントエンド、単一のエンジン。** Rust、Rhai スクリプト、Python、Remotion スタイルの TypeScript API、WebAssembly のいずれも、同じ `Scene` IR を生成します。
+- **多様なフロントエンド、単一のエンジン。** Rust、Rhai スクリプト、Python、WebAssembly のいずれも、同じ `Scene` IR を生成します。既存の Remotion プロジェクトは任意の委譲ブリッジを使用します。
 - **充実した機能。** アニメーション(補間、スプリング、イージング)、トランジション、ノイズ、シェイプと SVG パス、テキストのフィットとレイアウト、キャプション(SRT/VTT/Whisper/ASS)、オーディオ DSP、チャート、カラーツールが、このワークスペース内の個別の crate として提供されます。
-- **エージェントに優しい CLI。** JSON 出力モード、安定した終了コード、メディアアセット用のサンドボックス、`validate` / `inspect` / `doctor` コマンドを備えています。[CLI & Agent Reference](docs/cli.md) を参照してください。
+- **エージェントに優しい CLI。** JSON 出力モード、安定した終了コード、メディアアセット用のサンドボックス、`validate` / `inspect` / `doctor` コマンドを備えています。[CLI & Agent Reference](docs/user-guide/cli.md) を参照してください。
 
 ### Remotion との比較
 
@@ -51,30 +51,31 @@ Rust Motion は Remotion の完全な代替ではありません。両者は異�
 |---|---|---|
 | レンダリング | React が DOM をレンダリングし、ヘッドレス Chromium がフレームをキャプチャ | シーングラフをネイティブにラスタライズ(CPU、オプションで GPU) |
 | 描画できるもの | ブラウザが描けるものすべて: CSS 全般、SVG、Canvas、Web フォント、React ライブラリ | Scene IR がサポートするもの: シェイプ、パス、テキスト、画像、動画、レイヤー、フィルター、ブレンドモード、Flexbox/Grid レイアウト |
-| 制作方法 | TSX / React コンポーネント | Rust、Rhai、Python、または TypeScript SDK(プレーンなオブジェクトで、JSX/React では**ありません**) |
+| 制作方法 | TSX / React コンポーネント | Rust、Rhai、Python、または WebAssembly。既存の Remotion プロジェクトは任意の委譲ブリッジで実行 |
 | ランタイム規模 | Node + Chromium | ネイティブバイナリ 1 つ(FFmpeg はオプションの追加形式用) |
 | エコシステム | 大規模(Studio、Lambda、テンプレート、コミュニティ) | 若く小規模 |
 
-任意の Web コンテンツや React エコシステムが必要なら Remotion を選んでください。シーンを Rust Motion のシーングラフで表現でき、メモリ、起動時間、決定性、1 台のマシンで多数のレンダリングを実行することを重視するなら Rust Motion を選んでください。何を測定し、何を測定していないかは[ベンチマーク](#ベンチマーク)を参照してください。
+任意の Web コンテンツや React エコシステムが必要なら Remotion を選んでください。シーンを Rust Motion のシーングラフで表現でき、メモリ、起動時間、決定性、1 台のマシンで多数のレンダリングを実行することを重視するなら Rust Motion を選んでください。既存の Remotion プロジェクトは任意の [Remotion 互換ブリッジ](docs/user-guide/remotion-compat.md)でほぼそのまま実行でき、そのモードでのみ Node.js と Chromium を使用します。何を測定し、何を測定していないかは[ベンチマーク](#ベンチマーク)を参照してください。
 
 ---
 
 ## ステータス
 
-Rust Motion は [SemVer 1.x](docs/stability.md) に従います。
+Rust Motion は [SemVer 1.x](docs/specifications/stability.md) に従います。
 
-**安定(Stable):** `Scene` / `SceneNode` 型、`SceneEmitter` と時間コンテナ(`SceneSequence`、`SceneSeries`、`SceneLoop`、`SceneTransitionSeries`)、プロジェクトスキーマ、レンダラ API、CLI コマンド `render`、`render-project`、`validate`、`inspect`、`doctor`、`probe`、`serve`、そして TypeScript と Python のバインディング。
+**安定(Stable):** `Scene` / `SceneNode` 型、`SceneEmitter` と時間コンテナ(`SceneSequence`、`SceneSeries`、`SceneLoop`、`SceneTransitionSeries`)、プロジェクトスキーマ、レンダラ API、CLI コマンド `render`、`render-project`、`validate`、`inspect`、`doctor`、`probe`、`serve`、そして Python のバインディング。
 
 **実験的(Experimental)**(マイナーリリースで変更される可能性があります):
 - `wgpu` GPU バックエンド(CPU ラスタライザが引き続きリファレンスです)、
 - ブラウザワーカーバックエンド(`--backend browser`)、
+- 任意の Remotion 互換ブリッジ(`rust-motion remotion ...`): ユーザーのプロジェクトにインストールされた Remotion パッケージと Node.js に委譲します、
 - `rust-motion migrate`: Remotion の `.tsx` ファイル向けのヒューリスティックなスキャフォールダです。出力は忠実な移植ではなく、出発点として扱ってください。
 
 ---
 
 ## インストール
 
-FFmpeg や FFprobe は不要です。H.264 動画(AAC 音声を含む)は組み込みコードでエンコードされ、H.264 および HEVC の MP4 ファイルも組み込みコードでデコードされます(progressive 8-bit 4:2:0 H.264; 制限事項は[コーデックとコンテナのサポート](docs/media-support.md)を参照)。VP9、AV1、ProRes、GIF、WebM/MKV および macOS 以外での H.265 出力には、オプションの `ffmpeg-cli` 機能を有効にしたビルドと `PATH` 上の FFmpeg が必要で、無効な場合はその旨を示すエラーで失敗します。[コーデックとコンテナのサポート](docs/media-support.md)を参照し、`rust-motion doctor` で環境を確認してください。
+FFmpeg や FFprobe は不要です。H.264 動画(AAC 音声を含む)は組み込みコードでエンコードされ、H.264 および HEVC の MP4 ファイルも組み込みコードでデコードされます(progressive 8-bit 4:2:0 H.264; 制限事項は[コーデックとコンテナのサポート](docs/user-guide/media-support.md)を参照)。VP9、AV1、ProRes、GIF、WebM/MKV および macOS 以外での H.265 出力には、オプションの `ffmpeg-cli` 機能を有効にしたビルドと `PATH` 上の FFmpeg が必要で、無効な場合はその旨を示すエラーで失敗します。[コーデックとコンテナのサポート](docs/user-guide/media-support.md)を参照し、`rust-motion doctor` で環境を確認してください。
 
 ### CLI
 
@@ -92,7 +93,6 @@ brew tap sjkim1127/tap && brew install rust-motion
 ### ライブラリ
 
 ```bash
-npm install @rust-motion/remotion   # TypeScript SDK
 pip install rust-motion             # Python 3.10-3.13
 ```
 
@@ -119,7 +119,7 @@ rust-motion list-compositions
 rust-motion render --composition HelloWorld --output video.mp4 --duration 150
 ```
 
-主なフラグ: `--codec`(`h264`、`h265`、`vp9`、`av1`、`prores`、`gif`、`png`、`jpeg`、`webp`)、`--crf`、`--preset`、`--hw-accel`(デフォルトは `auto`)、`--concurrency`、`--frame-start` / `--frame-end`、`--audio <PATH>`(複数指定可)、そしてメディアアセットを読み込めるディレクトリを制限する `--sandbox-root <DIR>`。完全なリファレンスは [docs/cli.md](docs/cli.md) にあります。手順に沿った解説は [Quickstart](docs/quickstart.md) と [Hello World tutorial](docs/hello-world.md) を参照してください。
+主なフラグ: `--codec`(`h264`、`h265`、`vp9`、`av1`、`prores`、`gif`、`png`、`jpeg`、`webp`)、`--crf`、`--preset`、`--hw-accel`(デフォルトは `auto`)、`--concurrency`、`--frame-start` / `--frame-end`、`--audio <PATH>`(複数指定可)、そしてメディアアセットを読み込めるディレクトリを制限する `--sandbox-root <DIR>`。完全なリファレンスは [docs/user-guide/cli.md](docs/user-guide/cli.md) にあります。手順に沿った解説は [Quickstart](docs/user-guide/quickstart.md) と [Hello World tutorial](docs/user-guide/hello-world.md) を参照してください。
 
 ---
 
@@ -211,49 +211,25 @@ impl SceneEmitter for IntroCard {
 
 `SceneSequence`、`SceneSeries`、`SceneLoop`、`SceneTransitionSeries` で emitter を時間軸上に組み立て、Taffy ベースの `LayoutBox`(Flexbox と Grid)で子要素をレイアウトします。
 
-### TypeScript — Remotion スタイルのヘルパーとレンダーブリッジ
+### Remotion プロジェクト — 任意の委譲ブリッジ
 
-`@rust-motion/remotion` は、Remotion スタイルのヘルパー(`interpolate`、`interpolateColors`、`spring`、`Easing`、`Sequence`、`Series`、`Loop`、`Freeze`、`useCurrentFrame`、`useVideoConfig`)と、ネイティブの `rust-motion` CLI を駆動する Node ブリッジ(`renderMedia`、`renderStill`)を提供します。
+既存の Remotion プロジェクトは、任意の `rust-motion remotion` コマンドでほぼ変更せずにレンダリングできます。プロジェクトにインストールされた公式 Remotion パッケージ(`@remotion/bundler`、`@remotion/renderer`)が Node.js と Chromium を使ってバンドルとレンダリングを行うため、React DOM、CSS、`staticFile`、`delayRender`、トランジション、canvas/WebGL は Remotion 本来の動作に従います。
 
-**あらかじめ知っておくべき制限:**
-- ブリッジがレンダリングするのは、**ネイティブ(Rust)レジストリ**に存在するコンポジションです(`rust-motion list-compositions` を参照)。`Composition({ component })` で登録した TypeScript のコンポーネント関数はネイティブレンダラでは評価*されず*、レンダリングしようとすると明示的なエラーで失敗します。
-- React や JSX のランタイムはないため、任意の DOM/CSS を使う既存の Remotion コンポーネントはそのままでは動作しません。
-- 多くの Remotion API はまだ実装されていません(例: `staticFile`、`delayRender`、`registerRoot`、`Still`)。[compatibility matrix](docs/compatibility_matrix.md) を参照してください。
-- `renderMedia` / `renderStill` は、バイナリが見つからない場合(インストールするか `RUST_MOTION_BIN` を設定してください)、コンポジションが不明な場合、または CLI が失敗した場合に reject されます。
-
-```typescript
-import { renderMedia, renderStill, getCompositions } from '@rust-motion/remotion/renderer';
-
-console.log(await getCompositions()); // native compositions, e.g. HelloWorld, CyberpunkGrid
-
-await renderMedia({
-  composition: 'HelloWorld',          // a native composition
-  outputLocation: 'out/video.mp4',
-  codec: 'h264',
-  hwAccel: 'auto',
-  inputProps: { title: 'Hello from Node' },
-  onProgress: ({ renderedFrames, totalFrames }) => console.log(`${renderedFrames}/${totalFrames}`),
-});
-
-await renderStill({ composition: 'HelloWorld', output: 'out/thumb.png', frame: 30 });
+```bash
+rust-motion remotion compositions src/index.ts
+rust-motion remotion render src/index.ts --composition HelloWorld --output out/video.mp4
+rust-motion remotion still src/index.ts --composition HelloWorld --output out/thumb.png --frame 30
 ```
 
-アニメーションヘルパーは単独でも使えます。たとえば Node スクリプトで値を計算できます。
+この経路は任意であり、Node.js 18 以上、Remotion 4.x パッケージ、Remotion のブラウザ前提条件が必要です。Remotion のライセンスはユーザーのプロジェクトの責任です。ネイティブな Rust/Rhai/Python レンダラが既定で、Node.js や Chromium を起動しません。オプション、JSON 出力、終了コード、制限事項は [Remotion 互換ブリッジ](docs/user-guide/remotion-compat.md)を参照してください。
 
-```typescript
-import { interpolate, spring } from '@rust-motion/remotion';
-
-const opacity = interpolate(12, [0, 30], [0, 1], { extrapolateRight: 'clamp' });
-const scale = spring({ frame: 12, fps: 30, config: { damping: 12, mass: 0.5, stiffness: 120 } });
-```
-
-詳細は [`crates/ts/README.md`](crates/ts/README.md) を参照してください。既存の Remotion コンポーネントからネイティブ移植の雛形を作るには(実験的):
+既存の Remotion コンポーネントからネイティブ移植の雛形を作るには(実験的):
 
 ```bash
 rust-motion migrate Intro.tsx --target rust --output src/intro.rs   # or: rhai, python
 ```
 
-[Remotion Migration Guide](docs/migration-1.0.md) と [compatibility matrix](docs/compatibility_matrix.md) を参照してください。
+[Remotion Migration Guide](docs/user-guide/migration-1.0.md) と [compatibility matrix](docs/specifications/compatibility-matrix.md) を参照してください。
 
 ### Python
 
@@ -275,7 +251,7 @@ rust_motion.render_script("examples/hello.rhai", "output.mp4",
 rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 ```
 
-このモジュールは、`interpolate`、`spring`、`parse_srt` / `parse_vtt` / `parse_whisper`、`get_video_metadata`、`get_audio_spectrum` などのヘルパーも公開しています。[Python Guide](docs/python.md) を参照してください。
+このモジュールは、`interpolate`、`spring`、`parse_srt` / `parse_vtt` / `parse_whisper`、`get_video_metadata`、`get_audio_spectrum` などのヘルパーも公開しています。[Python Guide](docs/user-guide/python.md) を参照してください。
 
 ### WebAssembly — ブラウザ内プレーヤー
 
@@ -313,7 +289,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 ```text
  ┌────────────────────────────────────────────────────────────────────────┐
  │                      Compositions & entry points                       │
- │   Rust │ Rhai │ Python │ TypeScript SDK │ WebAssembly │ Project (JSON)  │
+ │   Rust │ Rhai │ Python │ WebAssembly │ Project (JSON)                   │
  └───────────────────────────────────┬────────────────────────────────────┘
                                      │ evaluate frame N
                                      ▼
@@ -359,8 +335,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 | [`rust-motion-renderer`](crates/renderer) | フレームから動画へのエンコード(ピュア Rust H.264、オプションで FFmpeg)、静的サーバー |
 | [`rust-motion-h264enc`](crates/h264enc) / [`h264dec`](crates/h264dec) / [`hevc`](crates/hevc) | ピュア Rust の H.264 エンコーダ。H.264・HEVC デコーダ |
 | [`rust-motion-aacenc`](crates/aacenc) | MP4 音声用のピュア Rust AAC-LC エンコーダ |
-| [`rust-motion-project`](crates/project) | `.rust_motion.json` プロジェクトスキーマ([フォーマット](docs/project-format.md)) |
-| [`rust-motion-ts`](crates/ts) | TypeScript SDK(`@rust-motion/remotion`)とそのネイティブブリッジ |
+| [`rust-motion-project`](crates/project) | `.rust_motion.json` プロジェクトスキーマ([フォーマット](docs/specifications/project-format.md)) |
 | [`rust-motion-python`](crates/python) | Python SDK(PyO3) |
 | [`rust-motion-wasm`](crates/wasm) | WebAssembly ビルドとブラウザ内プレーヤー |
 
@@ -393,8 +368,8 @@ cargo test --workspace --exclude rust-motion-python
 # Lint
 cargo clippy --workspace --all-targets
 
-# TypeScript SDK tests
-node --test crates/ts/tests/*.test.mjs
+# Optional Remotion bridge tests (Node.js)
+node --test crates/cli/tests/remotion_bridge.test.mjs
 
 # Verify version consistency before a release
 ./scripts/verify-release.sh
@@ -404,13 +379,13 @@ node --test crates/ts/tests/*.test.mjs
 
 ## ドキュメント
 
-- [Quickstart](docs/quickstart.md) と [Hello World tutorial](docs/hello-world.md)
-- [CLI & Agent Reference](docs/cli.md) と [AI-first rendering](docs/ai-first-rendering.md)
-- [Python Guide](docs/python.md)
-- [Remotion Migration Guide](docs/migration-1.0.md) と [compatibility matrix](docs/compatibility_matrix.md)
-- [Backend Capabilities](docs/backends.md) と [hybrid rendering](docs/hybrid-rendering.md)
-- [Project Format](docs/project-format.md) と [time events](docs/time-events.md)
-- [API Stability](docs/stability.md)、[Security](docs/security.md)、[Release Runbook](docs/release-runbook.md)
+- [Quickstart](docs/user-guide/quickstart.md) と [Hello World tutorial](docs/user-guide/hello-world.md)
+- [CLI & Agent Reference](docs/user-guide/cli.md) と [AI-first rendering](docs/specifications/ai-first-rendering.md)
+- [Python Guide](docs/user-guide/python.md)
+- [Remotion Migration Guide](docs/user-guide/migration-1.0.md) と [compatibility matrix](docs/specifications/compatibility-matrix.md)
+- [Backend Capabilities](docs/architecture/backends.md) と [hybrid rendering](docs/architecture/hybrid-rendering.md)
+- [Project Format](docs/specifications/project-format.md) と [time events](docs/user-guide/time-events.md)
+- [API Stability](docs/specifications/stability.md)、[Security](docs/architecture/security.md)、[Release Runbook](docs/development/release-runbook.md)
 - [Changelog](CHANGELOG.md)
 
 ---

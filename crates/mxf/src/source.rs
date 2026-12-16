@@ -3,8 +3,7 @@
 use std::io;
 use std::sync::Arc;
 
-/// Random-access, read-only byte source (file, in-memory buffer, web Blob…). Same shape as the
-/// other FilmCraft demuxers' `ByteSource`, so one adapter serves all of them.
+/// Random-access, read-only byte source (file, in-memory buffer, web Blob…).
 pub trait ByteSource {
     /// Total length in bytes.
     fn len(&self) -> u64;

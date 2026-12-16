@@ -3,4 +3,3 @@ target
 node_modules
 vendor
 benchmarks/remotion/node_modules
-crates/ts/dist

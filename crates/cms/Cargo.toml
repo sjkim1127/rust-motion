@@ -9,6 +9,7 @@ repository.workspace = true
 [features]
 default = ["threads"]
 threads = ["dep:rayon"]
+# Does nothing; kept so builds that enable it keep compiling.
 moxcms = []
 
 [dependencies]

@@ -8,6 +8,7 @@ pub mod doctor;
 pub mod gpu_report;
 pub mod inspect;
 pub mod migrate;
+pub mod remotion;
 pub mod render;
 #[cfg(feature = "rhai")]
 pub mod rhai_runtime;

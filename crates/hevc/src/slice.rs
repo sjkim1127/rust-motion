@@ -1,8 +1,8 @@
 //! NAL unit header (7.3.1.2) and slice segment header (7.3.6).
 
-use crate::error::{ensure, invalid, Result};
+use crate::error::{ensure, invalid, plus, plus_i32, Result};
 use crate::params::{Pps, Sps, StRps};
-use filmcraft_bitstream::BitReader;
+use rust_motion_bitstream::BitReader;
 
 pub mod nal_type {
     pub const TRAIL_N: u8 = 0;
@@ -347,9 +347,9 @@ impl SliceHeader {
                     },
                 ];
                 if r.read_flag()? {
-                    sh.num_ref_idx[0] = r.read_ue()? + 1;
+                    sh.num_ref_idx[0] = plus(r.read_ue()?, 1, "num_ref_idx_l0_active_minus1")?;
                     if sh.is_b() {
-                        sh.num_ref_idx[1] = r.read_ue()? + 1;
+                        sh.num_ref_idx[1] = plus(r.read_ue()?, 1, "num_ref_idx_l1_active_minus1")?;
                     }
                 }
                 ensure!(
@@ -449,10 +449,11 @@ impl SliceHeader {
                 "num_entry_point_offsets out of range"
             );
             if n > 0 {
-                let len = r.read_ue()? + 1;
+                let len = plus(r.read_ue()?, 1, "offset_len_minus1")?;
                 ensure!(len <= 32, "offset_len_minus1 out of range");
                 for _ in 0..n {
-                    sh.entry_points.push(r.read_bits(len)? + 1);
+                    sh.entry_points
+                        .push(plus(r.read_bits(len)?, 1, "entry_point_offset_minus1")?);
                 }
             }
         }
@@ -487,7 +488,11 @@ fn parse_pwt(r: &mut BitReader, sh: &SliceHeader, sps: &Sps) -> Result<PredWeigh
     );
     let chroma = sps.chroma_array_type() != 0;
     if chroma {
-        let d = t.luma_log2_denom as i32 + r.read_se()?;
+        let d = plus_i32(
+            r.read_se()?,
+            t.luma_log2_denom as i32,
+            "delta_chroma_log2_weight_denom",
+        )?;
         ensure!((0..=7).contains(&d), "ChromaLog2WeightDenom out of range");
         t.chroma_log2_denom = d as u32;
     }

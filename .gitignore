@@ -15,7 +15,14 @@ target
 
 # Rust
 target/
-# Vendor (참고용 소스 — 커밋하지 않음)
+
+# cargo-fuzz packages (crates/<crate>/fuzz/): corpora, crash artifacts, coverage and the
+# standalone packages' lockfiles stay local
+crates/*/fuzz/corpus/
+crates/*/fuzz/artifacts/
+crates/*/fuzz/coverage/
+crates/*/fuzz/Cargo.lock
+# Vendor (reference sources; not committed)
 vendor/
 
 # JavaScript dependencies and generated benchmark reports
@@ -33,9 +40,6 @@ __pycache__/
 *.egg-info/
 /dist/
 *.whl
-
-# TypeScript SDK dist must be tracked
-!crates/ts/dist/**
 
 # Video/Image render outputs in root/benchmarks
 *.mp4

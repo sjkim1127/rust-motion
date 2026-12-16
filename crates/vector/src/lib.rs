@@ -298,8 +298,7 @@ impl Paint {
     /// Paint for a model fill, with gradients laid out over `bounds` (`x0, y0, x1, y1`) — the
     /// layer's frame — or over `canvas` when the fill is not aligned with the layer. Every
     /// gradient field is honoured (midpoints, opacity stops, centre offset, dither, unsorted
-    /// stops), rendering the same pixels as the compositor's fill layers; the parity tests in
-    /// `photocraft-compose` (which this crate cannot depend on) keep the two in step. Pattern
+    /// stops), rendering the same pixels as the compositor's fill layers. Pattern
     /// fills are not rendered (transparent): they need the document's pattern table, which
     /// lives above this crate.
     pub fn from_fill(

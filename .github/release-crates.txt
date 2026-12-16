@@ -36,4 +36,3 @@ rust-motion-media
 rust-motion-shapes
 rust-motion-cli
 rust-motion-transitions
-rust-motion-ts

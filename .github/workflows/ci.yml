@@ -51,9 +51,13 @@ jobs:
       - name: Release script matches the repository
         run: python3 scripts/release/prepare.py 99.0.0 --dry-run > /dev/null
 
-      # The guards of free-model-draft.yml: what a free model may edit and which models it tries.
-      - name: Free-model draft guard tests
-        run: python3 -m unittest discover -s scripts/ci -p 'test_free_model_draft.py'
+      # The guards of free-model-draft.yml (what a free model may edit and which models it tries)
+      # and the documentation link checker.
+      - name: CI script tests
+        run: python3 -m unittest discover -s scripts/ci -p 'test_*.py'
+
+      - name: Documentation links
+        run: python3 scripts/ci/check_doc_links.py
 
       - name: Run Clippy Lints
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
@@ -232,9 +236,9 @@ jobs:
       - name: Report the adapter
         run: cargo run --locked -p rust-motion-cli --features gpu -- doctor
 
-  # ── 3. TypeScript SDK and render bridge tests ─────────────────────────────
-  typescript_sdk:
-    name: TypeScript SDK
+  # ── 3. Optional Remotion compatibility bridge tests ──────────────────────
+  remotion_bridge:
+    name: Remotion Bridge
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -245,14 +249,9 @@ jobs:
         with:
           node-version: 22
 
-      - name: Run TypeScript Tests
+      - name: Run Remotion bridge tests
         run: |
-          node --test crates/ts/tests/*.test.mjs
-
-      - name: Verify npm package distribution
-        run: |
-          cd crates/ts
-          npm pack --dry-run
+          node --test crates/cli/tests/remotion_bridge.test.mjs
 
   # ── 4. WebAssembly Engine & Browser Canvas ────────────────────────────────
   wasm:

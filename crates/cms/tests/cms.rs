@@ -1,6 +1,5 @@
 //! Integration tests: built-in profiles, known colorimetric values, round trips, CMYK
-//! behaviour, intents, BPC, interpolation accuracy, real-world profiles and an independent
-//! oracle (moxcms, dev-dependency only).
+//! behaviour, intents, BPC, interpolation accuracy, and real-world profiles.
 
 use rust_motion_cms::math::{self, delta_e76};
 use rust_motion_cms::{
@@ -836,16 +835,19 @@ fn system_profiles() {
     eprintln!("parsed {seen} system profiles");
 }
 
-#[cfg(feature = "moxcms")]
 #[test]
-fn oracle_moxcms_rgb() {
-    // optional oracle test
-}
-
-#[cfg(feature = "moxcms")]
-#[test]
-fn oracle_moxcms_system_cmyk() {
-    // optional oracle test
+fn builtin_names_rust_motion_and_accepts_the_old_names() {
+    for b in Builtin::ALL {
+        assert!(!b.description().contains("PhotoCraft"), "{b:?}");
+        let old = b.description().replace("Rust Motion", "PhotoCraft");
+        assert_eq!(Builtin::from_id(&old), Some(b), "{old}");
+    }
+    for id in ["rust-motion-coated-cmyk", "photocraft-coated-cmyk"] {
+        assert_eq!(Builtin::from_id(id), Some(Builtin::CoatedCmyk), "{id}");
+    }
+    // The shipped profile file carries the same description as the generator.
+    let shipped = Profile::parse(rust_motion_cms::builtin::COATED_CMYK_ICC).unwrap();
+    assert_eq!(shipped.description, rust_motion_cms::synth::DESCRIPTION);
 }
 
 #[test]

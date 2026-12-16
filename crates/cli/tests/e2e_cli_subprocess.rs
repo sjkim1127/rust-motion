@@ -15,18 +15,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-/// Returns the path to the compiled `rust-motion` CLI binary.
+/// Returns the path to the `rust-motion` CLI binary built for this test run.
 ///
-/// Cargo injects `CARGO_BIN_EXE_rust_motion` automatically when the `[[bin]]` target
-/// is declared in the same package's `Cargo.toml`. Falls back to `target/debug/rust-motion`
-/// for manual runs outside the test harness.
+/// Cargo builds the package's `[[bin]]` targets before its integration tests and passes
+/// their paths at compile time, so this works under any target directory (for example
+/// `cargo llvm-cov`'s) and never picks up a stale binary.
 fn cli_bin() -> PathBuf {
-    std::env::var("CARGO_BIN_EXE_rust_motion")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            manifest.join("../..").join("target/debug/rust-motion")
-        })
+    PathBuf::from(env!("CARGO_BIN_EXE_rust-motion"))
 }
 
 /// Returns a unique temporary directory for the test.

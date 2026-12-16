@@ -1,7 +1,7 @@
-//! Regenerates the shipped synthetic CMYK profile when `PHOTOCRAFT_REGEN_PROFILES=1`:
+//! Regenerates the shipped synthetic CMYK profile when `RUST_MOTION_REGEN_PROFILES=1`:
 //!
 //! ```sh
-//! PHOTOCRAFT_REGEN_PROFILES=1 cargo test -p rust-motion-cms --release --test regen
+//! RUST_MOTION_REGEN_PROFILES=1 cargo test -p rust-motion-cms --release --test regen
 //! ```
 //!
 //! Without the variable the test only checks that the generator's model still matches the
@@ -14,9 +14,9 @@ use rust_motion_cms::{Builtin, Intent, Profile, Transform};
 fn regen_or_check_coated_cmyk() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/profiles/photocraft-coated-cmyk.icc"
+        "/profiles/rust-motion-coated-cmyk.icc"
     );
-    if std::env::var_os("PHOTOCRAFT_REGEN_PROFILES").is_some() {
+    if std::env::var_os("RUST_MOTION_REGEN_PROFILES").is_some() {
         let t = std::time::Instant::now();
         let p = rust_motion_cms::synth::coated_cmyk();
         let bytes = p.to_bytes();

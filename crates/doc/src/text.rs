@@ -1,5 +1,5 @@
 //! Typed style model for type (text) layers: character runs, paragraph runs, point/box shape and
-//! warp. Pure data; layout and rendering live in `photocraft-text`.
+//! warp. Pure data; this crate does no layout or rendering.
 //!
 //! Units follow Photoshop's Character/Paragraph panels: sizes, leading, indents and spacing are in
 //! **points** (converted to pixels with the document resolution: `px = pt * dpi / 72`), tracking
@@ -258,8 +258,8 @@ pub enum AntiAlias {
     WindowsLcd,
 }
 
-/// Warp text settings (Photoshop `warp` descriptor), applied to the glyph outlines by
-/// `photocraft-text` (see its `warp` module) and round-tripped through PSD.
+/// Warp text settings (Photoshop `warp` descriptor), applied to the glyph outlines and
+/// round-tripped through PSD.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TextWarp {
     /// `warpNone`, `warpArc`, `warpFlag`, …

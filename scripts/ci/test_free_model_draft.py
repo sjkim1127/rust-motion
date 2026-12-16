@@ -100,7 +100,7 @@ class PathTests(unittest.TestCase):
         self.assert_allowed("docs/cli.md", "docs/proposals/a/b.md", "docs/example.rhai")
 
     def test_markdown_at_the_root_and_under_crates_is_allowed(self):
-        self.assert_allowed("README.md", "CONTRIBUTING.md", "CHANGELOG.md", "crates/ts/README.md",
+        self.assert_allowed("README.md", "CONTRIBUTING.md", "CHANGELOG.md", "crates/hevc/README.md",
                             "crates/psd/docs/notes.md")
 
     def test_markdown_elsewhere_is_refused(self):
@@ -114,7 +114,7 @@ class PathTests(unittest.TestCase):
         self.assert_refused("main.rs", "src/lib.rs", "tools/a.rs")
 
     def test_other_file_types_are_refused(self):
-        self.assert_refused("src/x.py", "crates/ts/src/index.mjs", "crates/ts/package.json",
+        self.assert_refused("src/x.py", "crates/cli/src/remotion_bridge.mjs", "benchmarks/remotion/package.json",
                             "examples/showcase.rhai", "tests/compare_visual_golden.py", "LICENSE",
                             "Dockerfile", "crates/cms/profiles/a.icc")
 

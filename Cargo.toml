@@ -43,7 +43,6 @@ members = [
     "crates/lensdb",
     "crates/inpaint",
     "crates/mcp",
-    "crates/ts",
     "crates/wasm",
     "xtask",
 ]
@@ -78,6 +77,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Benchmarks (dev-dependency of every crate's `benches/micro.rs`)
 criterion         = "0.8"
+
+# Plain-old-data casts for GPU buffers (padding is checked at compile time)
+bytemuck          = { version = "1", features = ["derive"] }
 
 # Math / utilities
 base64            = "0.23"

@@ -500,7 +500,7 @@ pub fn write(samples: &[u16], o: &Options) -> Vec<u8> {
         (tags::DNG_VERSION, Value::Byte(vec![1, 4, 0, 0])),
         (
             tags::UNIQUE_CAMERA_MODEL,
-            Value::Ascii("FilmCraft Synthetic".into()),
+            Value::Ascii("Rust Motion Synthetic".into()),
         ),
     ];
     let ifd0 = if o.preview {

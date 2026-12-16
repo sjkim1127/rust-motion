@@ -41,6 +41,11 @@ pub enum LayoutChild {
     Nested(LayoutBox),
 }
 
+// SAFETY: taffy's `Style` is not `Send`/`Sync` only because its `CompactLength` values can hold a
+// `calc()` handle, an opaque `*const ()` that taffy passes back to the layout tree and never
+// dereferences itself. The layouts here are computed with `TaffyTree`, whose
+// `resolve_calc_value` ignores the handle and returns 0, so no pointer stored in a `Style` is
+// ever followed. The scene nodes in these types are `Send + Sync` on their own.
 unsafe impl Send for LayoutChild {}
 unsafe impl Sync for LayoutChild {}
 
@@ -53,6 +58,7 @@ pub struct LayoutBox {
     pub border: Option<(Color, f32, f32)>, // color, width, radius
 }
 
+// SAFETY: as for `LayoutChild` above.
 unsafe impl Send for LayoutBox {}
 unsafe impl Sync for LayoutBox {}
 
@@ -580,4 +586,19 @@ fn offset_scene_node(node: &SceneNode, offset_x: f32, offset_y: f32) -> SceneNod
         }
     }
     cloned
+}
+
+#[cfg(test)]
+mod send_sync_tests {
+    use super::*;
+
+    /// The `unsafe impl Send/Sync` above covers only taffy's `Style`; everything else in these
+    /// types must be thread-safe on its own.
+    #[test]
+    fn layout_contents_other_than_style_are_send_and_sync() {
+        fn check<T: Send + Sync>() {}
+        check::<SceneNode>();
+        check::<Scene>();
+        check::<Color>();
+    }
 }

@@ -6,7 +6,7 @@
 
 It replaces the manual checklist of "grep for the old version" with one command, and checks that
 no old version is left behind. It never commits, tags or pushes: review the diff, edit the
-generated CHANGELOG draft, open the release PR, and tag after it merges (see docs/RELEASING.md).
+generated CHANGELOG draft, open the release PR, and tag after it merges (see docs/development/releasing.md).
 """
 
 from __future__ import annotations
@@ -26,8 +26,7 @@ SEMVER = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
 # more digits (for example the "1.1.0.0" CinemaDNG spec version) are never touched.
 PLAIN_FILES = [
     "crates/python/pyproject.toml",
-    "crates/ts/package.json",
-    "docs/python.md",
+    "docs/user-guide/python.md",
     "README.md",
     "README.ja.md",
     "README.ko.md",
@@ -200,7 +199,7 @@ def main() -> None:
         "  1. Edit the CHANGELOG draft and review `git diff`.\n"
         f"  2. Update the sha256 in {HOMEBREW} after the release assets exist.\n"
         f"  3. Open the release PR, merge it, then tag: git tag -a v{new} -m \"Rust Motion v{new}\" && git push origin v{new}\n"
-        "  See docs/RELEASING.md."
+        "  See docs/development/releasing.md."
     )
 
 

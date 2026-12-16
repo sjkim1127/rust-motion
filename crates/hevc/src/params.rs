@@ -1,10 +1,10 @@
 //! Parameter sets: VPS (7.3.2.1), SPS (7.3.2.2), PPS (7.3.2.3), profile/tier/level, scaling lists
 //! (7.3.4), short-term reference picture sets (7.3.7) and VUI (E.2.1).
 
-use crate::error::{ensure, unsupported, Result};
+use crate::error::{ensure, plus, plus_as_i32, plus_i32, unsupported, Result};
 use crate::spec_tables::{DEFAULT_SCALING_INTER, DEFAULT_SCALING_INTRA};
 use crate::tables::scan_diag;
-use filmcraft_bitstream::BitReader;
+use rust_motion_bitstream::BitReader;
 
 /// General profile / tier / level information.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -101,7 +101,7 @@ pub fn skip_hrd(r: &mut BitReader, common: bool, max_sub_layers_minus1: u32) -> 
         }
         let mut cpb_cnt = 1;
         if !low_delay {
-            cpb_cnt = r.read_ue()? + 1;
+            cpb_cnt = plus(r.read_ue()?, 1, "cpb_cnt_minus1")?;
             ensure!(cpb_cnt <= 32, "cpb_cnt_minus1 out of range");
         }
         if nal {
@@ -241,7 +241,7 @@ fn parse_vui(r: &mut BitReader, max_sub_layers_minus1: u32) -> Result<Vui> {
 /// Scaling list data (7.3.4) with prediction resolved: lists in up-right diagonal coefficient order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScalingList {
-    /// [sizeId][matrixId][i]; sizeId 0 uses 16 entries.
+    /// `[sizeId][matrixId][i]`; sizeId 0 uses 16 entries.
     pub lists: [[[u8; 64]; 6]; 4],
     /// scaling_list_dc_coef for sizeId 2, 3.
     pub dc: [[u8; 6]; 2],
@@ -371,14 +371,14 @@ impl StRps {
         let inter = if idx != 0 { r.read_flag()? } else { false };
         if inter {
             let delta_idx = if idx == num_sets {
-                r.read_ue()? as usize + 1
+                plus(r.read_ue()?, 1, "delta_idx_minus1")? as usize
             } else {
                 1
             };
             ensure!(delta_idx <= idx, "delta_idx_minus1 out of range");
             let rf = &sets[idx - delta_idx];
             let sign = r.read_flag()?;
-            let abs = r.read_ue()? as i32 + 1;
+            let abs = plus_as_i32(r.read_ue()?, 1, "abs_delta_rps_minus1")?;
             ensure!(abs <= 1 << 15, "abs_delta_rps_minus1 out of range");
             let delta_rps = if sign { -abs } else { abs };
             let n = rf.num_delta_pocs();
@@ -434,14 +434,14 @@ impl StRps {
             let mut out = StRps::default();
             let mut poc = 0i32;
             for _ in 0..nneg {
-                let d = r.read_ue()? as i32 + 1;
+                let d = plus_as_i32(r.read_ue()?, 1, "delta_poc_s0_minus1")?;
                 ensure!(d <= 1 << 15, "delta_poc_s0_minus1 out of range");
                 poc -= d;
                 out.s0.push((poc, r.read_flag()?));
             }
             poc = 0;
             for _ in 0..npos {
-                let d = r.read_ue()? as i32 + 1;
+                let d = plus_as_i32(r.read_ue()?, 1, "delta_poc_s1_minus1")?;
                 ensure!(d <= 1 << 15, "delta_poc_s1_minus1 out of range");
                 poc += d;
                 out.s1.push((poc, r.read_flag()?));
@@ -529,13 +529,13 @@ impl Sps {
         if r.read_flag()? {
             conf_win = (r.read_ue()?, r.read_ue()?, r.read_ue()?, r.read_ue()?);
         }
-        let bit_depth_luma = r.read_ue()? + 8;
-        let bit_depth_chroma = r.read_ue()? + 8;
+        let bit_depth_luma = plus(r.read_ue()?, 8, "bit_depth_luma_minus8")?;
+        let bit_depth_chroma = plus(r.read_ue()?, 8, "bit_depth_chroma_minus8")?;
         ensure!(
             bit_depth_luma <= 16 && bit_depth_chroma <= 16,
             "bit depth out of range"
         );
-        let log2_max_poc_lsb = r.read_ue()? + 4;
+        let log2_max_poc_lsb = plus(r.read_ue()?, 4, "log2_max_pic_order_cnt_lsb_minus4")?;
         ensure!(
             log2_max_poc_lsb <= 16,
             "log2_max_pic_order_cnt_lsb_minus4 out of range"
@@ -549,7 +549,7 @@ impl Sps {
         };
         for _ in start..=max_sub_layers_minus1 {
             // the values of the highest sub-layer are used
-            dpb = r.read_ue()? + 1;
+            dpb = plus(r.read_ue()?, 1, "sps_max_dec_pic_buffering_minus1")?;
             reorder = r.read_ue()?;
             latency = r.read_ue()?;
         }
@@ -557,10 +557,18 @@ impl Sps {
             dpb <= 16 && reorder <= 16,
             "sps_max_dec_pic_buffering out of range"
         );
-        let log2_min_cb = r.read_ue()? + 3;
-        let log2_ctb = log2_min_cb + r.read_ue()?;
-        let log2_min_tb = r.read_ue()? + 2;
-        let log2_max_tb = log2_min_tb + r.read_ue()?;
+        let log2_min_cb = plus(r.read_ue()?, 3, "log2_min_luma_coding_block_size_minus3")?;
+        let log2_ctb = plus(
+            r.read_ue()?,
+            log2_min_cb,
+            "log2_diff_max_min_luma_coding_block_size",
+        )?;
+        let log2_min_tb = plus(r.read_ue()?, 2, "log2_min_luma_transform_block_size_minus2")?;
+        let log2_max_tb = plus(
+            r.read_ue()?,
+            log2_min_tb,
+            "log2_diff_max_min_luma_transform_block_size",
+        )?;
         ensure!(
             (4..=6).contains(&log2_ctb) && log2_min_cb <= log2_ctb,
             "CTB size out of range"
@@ -602,8 +610,16 @@ impl Sps {
         if pcm {
             pcm_bit_depth_luma = r.read_bits(4)? + 1;
             pcm_bit_depth_chroma = r.read_bits(4)? + 1;
-            log2_min_pcm = r.read_ue()? + 3;
-            log2_max_pcm = log2_min_pcm + r.read_ue()?;
+            log2_min_pcm = plus(
+                r.read_ue()?,
+                3,
+                "log2_min_pcm_luma_coding_block_size_minus3",
+            )?;
+            log2_max_pcm = plus(
+                r.read_ue()?,
+                log2_min_pcm,
+                "log2_diff_max_min_pcm_luma_coding_block_size",
+            )?;
             pcm_loop_filter_disabled = r.read_flag()?;
             ensure!(
                 pcm_bit_depth_luma <= bit_depth_luma && pcm_bit_depth_chroma <= bit_depth_chroma,
@@ -815,13 +831,13 @@ impl Pps {
         let num_extra_slice_header_bits = r.read_bits(3)?;
         let sign_data_hiding = r.read_flag()?;
         let cabac_init_present = r.read_flag()?;
-        let num_ref_idx_l0_default = r.read_ue()? + 1;
-        let num_ref_idx_l1_default = r.read_ue()? + 1;
+        let num_ref_idx_l0_default = plus(r.read_ue()?, 1, "num_ref_idx_l0_default_active_minus1")?;
+        let num_ref_idx_l1_default = plus(r.read_ue()?, 1, "num_ref_idx_l1_default_active_minus1")?;
         ensure!(
             num_ref_idx_l0_default <= 15 && num_ref_idx_l1_default <= 15,
             "num_ref_idx_default_active out of range"
         );
-        let init_qp = 26 + r.read_se()?;
+        let init_qp = plus_i32(r.read_se()?, 26, "init_qp_minus26")?;
         let constrained_intra_pred = r.read_flag()?;
         let transform_skip = r.read_flag()?;
         let cu_qp_delta_enabled = r.read_flag()?;
@@ -846,8 +862,8 @@ impl Pps {
         let (mut column_widths, mut row_heights) = (Vec::new(), Vec::new());
         let mut loop_filter_across_tiles = true;
         if tiles_enabled {
-            num_tile_columns = r.read_ue()? + 1;
-            num_tile_rows = r.read_ue()? + 1;
+            num_tile_columns = plus(r.read_ue()?, 1, "num_tile_columns_minus1")?;
+            num_tile_rows = plus(r.read_ue()?, 1, "num_tile_rows_minus1")?;
             ensure!(
                 num_tile_columns <= 64 && num_tile_rows <= 64,
                 "too many tiles"
@@ -889,7 +905,7 @@ impl Pps {
             None
         };
         let lists_modification_present = r.read_flag()?;
-        let log2_parallel_merge_level = r.read_ue()? + 2;
+        let log2_parallel_merge_level = plus(r.read_ue()?, 2, "log2_parallel_merge_level_minus2")?;
         ensure!(
             log2_parallel_merge_level <= 6,
             "log2_parallel_merge_level out of range"

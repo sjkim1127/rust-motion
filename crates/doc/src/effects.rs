@@ -1,5 +1,4 @@
-//! Layer styles (effects): data only. Rendering lives in `photocraft-compose`,
-//! PSD mapping in `photocraft-io`.
+//! Layer styles (effects): data only; this crate does no rendering.
 //!
 //! Angles are in degrees, counter-clockwise from 3 o'clock, and give the
 //! direction the light comes *from* (Photoshop convention). Sizes and

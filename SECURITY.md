@@ -16,7 +16,7 @@ will agree on a disclosure date with you once a fix is ready.
 
 ## Scope and threat model
 
-[docs/security.md](docs/security.md) describes which inputs Rust Motion treats as untrusted
+[docs/architecture/security.md](docs/architecture/security.md) describes which inputs Rust Motion treats as untrusted
 (Rhai scripts, file paths, remote assets and project files), how they are guarded, and how
 dependency advisories are handled. `cargo audit` and `cargo deny` run in CI
 (`.github/workflows/security.yml`).

@@ -7,14 +7,14 @@
 </p>
 
 <p align="center">
-  <b>A deterministic, browser-free engine for programmatic video. Describe frames in Rust, Rhai, Python, or a Remotion-style TypeScript API, and render them with a native multi-threaded rasterizer.</b>
+  <b>A deterministic, browser-free engine for programmatic video. Describe frames in Rust, Rhai, Python, or WebAssembly and render them with a native multi-threaded rasterizer; existing Remotion projects can run through an optional delegated bridge.</b>
 </p>
 
 <p align="center">
   <a href="https://github.com/sjkim1127/rust-motion/actions/workflows/ci.yml"><img src="https://github.com/sjkim1127/rust-motion/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-4ec9b0?style=flat-square" alt="License" /></a>
   <img src="https://img.shields.io/badge/version-1.3.0-6c63ff?style=flat-square" alt="Version 1.3.0" />
-  <a href="docs/stability.md"><img src="https://img.shields.io/badge/API-SemVer%201.x-22c55e?style=flat-square" alt="SemVer 1.x" /></a>
+  <a href="docs/specifications/stability.md"><img src="https://img.shields.io/badge/API-SemVer%201.x-22c55e?style=flat-square" alt="SemVer 1.x" /></a>
 </p>
 
 <p align="center">
@@ -33,11 +33,11 @@
 Rust Motion turns a function of a frame number into video. It does not drive a web browser: each frame is built as a typed scene graph and rasterized natively, then encoded by a built-in encoder. H.264 MP4 output needs no external program.
 
 - **No browser.** No Chromium, Puppeteer, or Electron. Start-up is a process launch, and a render is a single native process.
-- **Deterministic.** The CPU rasterizer (`tiny-skia`) is the reference implementation: the same frame index always produces the same pixels, whether rendered sequentially, in reverse, or at random. See [Backend Capabilities](docs/backends.md).
+- **Deterministic.** The CPU rasterizer (`tiny-skia`) is the reference implementation: the same frame index always produces the same pixels, whether rendered sequentially, in reverse, or at random. See [Backend Capabilities](docs/architecture/backends.md).
 - **Parallel.** Frames are rasterized concurrently across threads and encoded in order. An optional `wgpu` GPU backend and hardware encoders (VideoToolbox, NVENC) are available.
-- **Many front ends, one engine.** Rust, Rhai scripts, Python, a Remotion-style TypeScript API, and WebAssembly all produce the same `Scene` IR.
+- **Many front ends, one engine.** Rust, Rhai scripts, Python and WebAssembly all produce the same `Scene` IR. Existing Remotion projects use an optional delegated bridge instead.
 - **Batteries included.** Animation (interpolation, springs, easing), transitions, noise, shapes and SVG paths, text fitting and layout, captions (SRT/VTT/Whisper/ASS), audio DSP, charts, and color tools are separate crates in this workspace.
-- **Agent-friendly CLI.** JSON output modes, stable exit codes, a sandbox for media assets, and `validate` / `inspect` / `doctor` commands. See [CLI & Agent Reference](docs/cli.md).
+- **Agent-friendly CLI.** JSON output modes, stable exit codes, a sandbox for media assets, and `validate` / `inspect` / `doctor` commands. See [CLI & Agent Reference](docs/user-guide/cli.md).
 
 ### How it compares to Remotion
 
@@ -47,30 +47,31 @@ Rust Motion is not a drop-in replacement for Remotion. The two make different tr
 |---|---|---|
 | Rendering | React renders DOM; headless Chromium captures frames | Scene graph rasterized natively (CPU, optional GPU) |
 | What you can draw | Anything a browser can: full CSS, SVG, Canvas, web fonts, React libraries | What the Scene IR supports: shapes, paths, text, images, video, layers, filters, blend modes, Flexbox/Grid layout |
-| Authoring | TSX / React components | Rust, Rhai, Python, or the TypeScript SDK (plain objects, **not** JSX/React) |
+| Authoring | TSX / React components | Rust, Rhai, Python, or WebAssembly; existing Remotion projects can run through the optional delegated bridge |
 | Runtime footprint | Node + Chromium | One native binary (FFmpeg only for optional extra formats) |
 | Ecosystem | Large (Studio, Lambda, templates, community) | Young and small |
 
-Choose Remotion when you need arbitrary web content or the React ecosystem. Choose Rust Motion when scenes can be expressed in its scene graph and you care about memory, start-up time, determinism, or running many renders per machine. See [Benchmarks](#benchmarks) for what has and has not been measured.
+Choose Remotion when you need arbitrary web content or the React ecosystem. Choose Rust Motion when scenes can be expressed in its scene graph and you care about memory, start-up time, determinism, or running many renders per machine. Existing Remotion projects can still run almost unchanged through the optional [Remotion compatibility bridge](docs/user-guide/remotion-compat.md), which delegates to the official Remotion renderer and requires Node.js and Chromium only in that mode. See [Benchmarks](#benchmarks) for what has and has not been measured.
 
 ---
 
 ## Status
 
-Rust Motion follows [SemVer 1.x](docs/stability.md).
+Rust Motion follows [SemVer 1.x](docs/specifications/stability.md).
 
-**Stable:** `Scene` / `SceneNode` types, `SceneEmitter` and the temporal containers (`SceneSequence`, `SceneSeries`, `SceneLoop`, `SceneTransitionSeries`), the project schema, the renderer API, the CLI commands `render`, `render-project`, `validate`, `inspect`, `doctor`, `probe`, `serve`, and the TypeScript and Python bindings.
+**Stable:** `Scene` / `SceneNode` types, `SceneEmitter` and the temporal containers (`SceneSequence`, `SceneSeries`, `SceneLoop`, `SceneTransitionSeries`), the project schema, the renderer API, the CLI commands `render`, `render-project`, `validate`, `inspect`, `doctor`, `probe`, `serve`, and the Python bindings.
 
 **Experimental** (may change in minor releases):
 - the `wgpu` GPU backend (the CPU rasterizer stays the reference),
 - the browser worker backend (`--backend browser`),
+- the optional Remotion compatibility bridge (`rust-motion remotion ...`), which delegates to Node.js and the Remotion packages installed in the user's project,
 - `rust-motion migrate`, a heuristic scaffolder for Remotion `.tsx` files — treat its output as a starting point, not a faithful port.
 
 ---
 
 ## Installation
 
-No FFmpeg or FFprobe is needed. H.264 video (with AAC audio) is encoded by built-in code, and H.264 and HEVC MP4 files are decoded by built-in code (progressive 8-bit 4:2:0 H.264; see the limits in [Codec and container support](docs/media-support.md)). VP9, AV1, ProRes, GIF, WebM/MKV and H.265 output outside macOS need a build with the optional `ffmpeg-cli` feature and FFmpeg on `PATH`; without it they fail with an error that says so. See [Codec and container support](docs/media-support.md). Run `rust-motion doctor` to check your setup.
+No FFmpeg or FFprobe is needed. H.264 video (with AAC audio) is encoded by built-in code, and H.264 and HEVC MP4 files are decoded by built-in code (progressive 8-bit 4:2:0 H.264; see the limits in [Codec and container support](docs/user-guide/media-support.md)). VP9, AV1, ProRes, GIF, WebM/MKV and H.265 output outside macOS need a build with the optional `ffmpeg-cli` feature and FFmpeg on `PATH`; without it they fail with an error that says so. See [Codec and container support](docs/user-guide/media-support.md). Run `rust-motion doctor` to check your setup.
 
 ### CLI
 
@@ -88,7 +89,6 @@ brew tap sjkim1127/tap && brew install rust-motion
 ### Libraries
 
 ```bash
-npm install @rust-motion/remotion   # TypeScript SDK
 pip install rust-motion             # Python 3.10-3.13
 ```
 
@@ -115,7 +115,7 @@ rust-motion list-compositions
 rust-motion render --composition HelloWorld --output video.mp4 --duration 150
 ```
 
-Useful flags: `--codec` (`h264`, `h265`, `vp9`, `av1`, `prores`, `gif`, `png`, `jpeg`, `webp`), `--crf`, `--preset`, `--hw-accel` (`auto` by default), `--concurrency`, `--frame-start` / `--frame-end`, `--audio <PATH>` (repeatable), and `--sandbox-root <DIR>` to restrict which directories media assets can be read from. Full reference: [docs/cli.md](docs/cli.md). For a guided walkthrough see the [Quickstart](docs/quickstart.md) and [Hello World tutorial](docs/hello-world.md).
+Useful flags: `--codec` (`h264`, `h265`, `vp9`, `av1`, `prores`, `gif`, `png`, `jpeg`, `webp`), `--crf`, `--preset`, `--hw-accel` (`auto` by default), `--concurrency`, `--frame-start` / `--frame-end`, `--audio <PATH>` (repeatable), and `--sandbox-root <DIR>` to restrict which directories media assets can be read from. Full reference: [docs/user-guide/cli.md](docs/user-guide/cli.md). For a guided walkthrough see the [Quickstart](docs/user-guide/quickstart.md) and [Hello World tutorial](docs/user-guide/hello-world.md).
 
 ---
 
@@ -125,7 +125,7 @@ All of these target the same engine. Pick the one that fits your workflow.
 
 ### Rhai scripts — templates without compiling
 
-See the [Rhai script reference](docs/rhai.md) for time units, text styling and fonts.
+See the [Rhai script reference](docs/user-guide/rhai.md) for time units, text styling and fonts.
 
 Sandboxed scripts for fast iteration and templating. This is `examples/hello.rhai`:
 
@@ -209,49 +209,25 @@ impl SceneEmitter for IntroCard {
 
 Compose emitters in time with `SceneSequence`, `SceneSeries`, `SceneLoop`, and `SceneTransitionSeries`, and lay out children with the Taffy-based `LayoutBox` (Flexbox and Grid).
 
-### TypeScript — Remotion-style helpers and a render bridge
+### Remotion projects — optional delegated bridge
 
-`@rust-motion/remotion` provides Remotion-style helpers (`interpolate`, `interpolateColors`, `spring`, `Easing`, `Sequence`, `Series`, `Loop`, `Freeze`, `useCurrentFrame`, `useVideoConfig`) plus a Node bridge (`renderMedia`, `renderStill`) that drives the native `rust-motion` CLI.
+Existing Remotion projects can be rendered almost unchanged through the optional `rust-motion remotion` commands. They bundle and render with the official Remotion packages (`@remotion/bundler` and `@remotion/renderer`) installed in your project, via Node.js and Chromium, so React DOM, CSS, `staticFile`, `delayRender`, transitions and canvas/WebGL follow Remotion's own behaviour.
 
-**Limitations to know up front:**
-- The bridge renders compositions that exist in the **native (Rust) registry** (see `rust-motion list-compositions`). TypeScript component functions registered with `Composition({ component })` are *not* evaluated by the native renderer, and rendering one fails with an explicit error.
-- There is no React or JSX runtime, so existing Remotion components with arbitrary DOM/CSS will not run unchanged.
-- Many Remotion APIs are not implemented yet (for example `staticFile`, `delayRender`, `registerRoot`, `Still`); see the [compatibility matrix](docs/compatibility_matrix.md).
-- `renderMedia` / `renderStill` reject if the binary is missing (install it or set `RUST_MOTION_BIN`), the composition is unknown, or the CLI fails.
-
-```typescript
-import { renderMedia, renderStill, getCompositions } from '@rust-motion/remotion/renderer';
-
-console.log(await getCompositions()); // native compositions, e.g. HelloWorld, CyberpunkGrid
-
-await renderMedia({
-  composition: 'HelloWorld',          // a native composition
-  outputLocation: 'out/video.mp4',
-  codec: 'h264',
-  hwAccel: 'auto',
-  inputProps: { title: 'Hello from Node' },
-  onProgress: ({ renderedFrames, totalFrames }) => console.log(`${renderedFrames}/${totalFrames}`),
-});
-
-await renderStill({ composition: 'HelloWorld', output: 'out/thumb.png', frame: 30 });
+```bash
+rust-motion remotion compositions src/index.ts
+rust-motion remotion render src/index.ts --composition HelloWorld --output out/video.mp4
+rust-motion remotion still src/index.ts --composition HelloWorld --output out/thumb.png --frame 30
 ```
 
-The animation helpers also work standalone, for example to compute values in a Node script:
+This path is optional and requires Node.js 18+, Remotion 4.x packages and Remotion's browser prerequisites; Remotion's licence is your project's responsibility. The native Rust/Rhai/Python renderer stays the default and never starts Node.js or Chromium. See the [Remotion compatibility bridge](docs/user-guide/remotion-compat.md) for options, JSON output, exit codes and limitations.
 
-```typescript
-import { interpolate, spring } from '@rust-motion/remotion';
-
-const opacity = interpolate(12, [0, 30], [0, 1], { extrapolateRight: 'clamp' });
-const scale = spring({ frame: 12, fps: 30, config: { damping: 12, mass: 0.5, stiffness: 120 } });
-```
-
-More in [`crates/ts/README.md`](crates/ts/README.md). To scaffold a native port from an existing Remotion component (experimental):
+To scaffold a native port from an existing Remotion component (experimental):
 
 ```bash
 rust-motion migrate Intro.tsx --target rust --output src/intro.rs   # or: rhai, python
 ```
 
-See the [Remotion Migration Guide](docs/migration-1.0.md) and the [compatibility matrix](docs/compatibility_matrix.md).
+See the [Remotion Migration Guide](docs/user-guide/migration-1.0.md) and the [compatibility matrix](docs/specifications/compatibility-matrix.md).
 
 ### Python
 
@@ -273,7 +249,7 @@ rust_motion.render_script("examples/hello.rhai", "output.mp4",
 rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 ```
 
-The module also exposes helpers such as `interpolate`, `spring`, `parse_srt` / `parse_vtt` / `parse_whisper`, `get_video_metadata`, and `get_audio_spectrum`. See the [Python Guide](docs/python.md).
+The module also exposes helpers such as `interpolate`, `spring`, `parse_srt` / `parse_vtt` / `parse_whisper`, `get_video_metadata`, and `get_audio_spectrum`. See the [Python Guide](docs/user-guide/python.md).
 
 ### WebAssembly — in-browser player
 
@@ -311,7 +287,7 @@ See [`crates/wasm/README.md`](crates/wasm/README.md) for the full `WasmPlayer` A
 ```text
  ┌────────────────────────────────────────────────────────────────────────┐
  │                      Compositions & entry points                       │
- │   Rust │ Rhai │ Python │ TypeScript SDK │ WebAssembly │ Project (JSON)  │
+ │   Rust │ Rhai │ Python │ WebAssembly │ Project (JSON)                   │
  └───────────────────────────────────┬────────────────────────────────────┘
                                      │ evaluate frame N
                                      ▼
@@ -357,8 +333,7 @@ The workspace has many crates; the ones most users touch are:
 | [`rust-motion-renderer`](crates/renderer) | Frame-to-video encoding (pure-Rust H.264; optional FFmpeg), static server |
 | [`rust-motion-h264enc`](crates/h264enc) / [`h264dec`](crates/h264dec) / [`hevc`](crates/hevc) | Pure-Rust H.264 encoder; H.264 and HEVC decoders |
 | [`rust-motion-aacenc`](crates/aacenc) | Pure-Rust AAC-LC encoder for MP4 audio |
-| [`rust-motion-project`](crates/project) | `.rust_motion.json` project schema ([format](docs/project-format.md)) |
-| [`rust-motion-ts`](crates/ts) | TypeScript SDK (`@rust-motion/remotion`) and its native bridge |
+| [`rust-motion-project`](crates/project) | `.rust_motion.json` project schema ([format](docs/specifications/project-format.md)) |
 | [`rust-motion-python`](crates/python) | Python SDK (PyO3) |
 | [`rust-motion-wasm`](crates/wasm) | WebAssembly build and in-browser player |
 
@@ -391,8 +366,8 @@ cargo test --workspace --exclude rust-motion-python
 # Lint
 cargo clippy --workspace --all-targets
 
-# TypeScript SDK tests
-node --test crates/ts/tests/*.test.mjs
+# Optional Remotion bridge tests (Node.js)
+node --test crates/cli/tests/remotion_bridge.test.mjs
 
 # Verify version consistency before a release
 ./scripts/verify-release.sh
@@ -402,13 +377,13 @@ node --test crates/ts/tests/*.test.mjs
 
 ## Documentation
 
-- [Quickstart](docs/quickstart.md) and [Hello World tutorial](docs/hello-world.md)
-- [CLI & Agent Reference](docs/cli.md) and [AI-first rendering](docs/ai-first-rendering.md)
-- [Python Guide](docs/python.md)
-- [Remotion Migration Guide](docs/migration-1.0.md) and [compatibility matrix](docs/compatibility_matrix.md)
-- [Backend Capabilities](docs/backends.md) and [hybrid rendering](docs/hybrid-rendering.md)
-- [Project Format](docs/project-format.md) and [time events](docs/time-events.md)
-- [API Stability](docs/stability.md), [Security](docs/security.md), and [Release Runbook](docs/release-runbook.md)
+- [Quickstart](docs/user-guide/quickstart.md) and [Hello World tutorial](docs/user-guide/hello-world.md)
+- [CLI & Agent Reference](docs/user-guide/cli.md) and [AI-first rendering](docs/specifications/ai-first-rendering.md)
+- [Python Guide](docs/user-guide/python.md)
+- [Remotion compatibility bridge](docs/user-guide/remotion-compat.md), [Remotion Migration Guide](docs/user-guide/migration-1.0.md) and [compatibility matrix](docs/specifications/compatibility-matrix.md)
+- [Backend Capabilities](docs/architecture/backends.md) and [hybrid rendering](docs/architecture/hybrid-rendering.md)
+- [Project Format](docs/specifications/project-format.md) and [time events](docs/user-guide/time-events.md)
+- [API Stability](docs/specifications/stability.md), [Security](docs/architecture/security.md), and [Release Runbook](docs/development/release-runbook.md)
 - [Changelog](CHANGELOG.md)
 
 ---

@@ -39,7 +39,7 @@ body:
         - CLI
         - Rust crates
         - Python SDK
-        - TypeScript SDK
+        - Remotion compatibility (optional bridge)
         - WebAssembly
         - Other
     validations:

@@ -1,8 +1,8 @@
 # rust-motion-cms
 
-Pure-Rust ICC colour management for PhotoCraft. No workspace dependencies (L0, publishable),
-no C, no `unsafe`. Implemented from the public ICC.1:2010 (v4.3) and ICC.1:2001-04 (v2)
-specifications, CIE 15, and Adobe's published black point compensation paper.
+Pure-Rust ICC colour management. No workspace dependencies, no C, no `unsafe`. Implemented from
+the public ICC.1:2010 (v4.3) and ICC.1:2001-04 (v2) specifications, CIE 15, and Adobe's published
+black point compensation paper.
 
 ## API
 
@@ -50,25 +50,28 @@ t.eval(&[1.0, 0.0, 0.0], &mut out);                        // exact single colou
 | `adobe-rgb-compat` | Adobe RGB (1998)-compatible (published primaries, gamma 563/256) |
 | `prophoto-compat` | ProPhoto-compatible (ROMM primaries, D50, gamma 1.8) |
 | `linear-srgb` | sRGB primaries, linear |
+| `aces-cg` | ACEScg (AP1 primaries, ACES white point, linear) |
 | `rec2020` | Rec. 2020 primaries, Rec. 709 OETF |
-| `gray-gamma-2.2`, `sgray` | gray gamma 2.2; gray with the sRGB curve (default gray working space) |
+| `gray-gamma-2.2`, `sgray` | gray gamma 2.2; gray with the sRGB curve |
+| `dot-gain-20-compat` | gray, pure gamma 1.732, fitted to Photoshop's Dot Gain 20 % — default gray |
 | `lab-d50` | Lab identity (v4 encoding) |
-| `coated-cmyk` | **PhotoCraft Coated CMYK (synthetic, 300% TAC, medium GCR)** — default CMYK |
+| `coated-cmyk` | **Rust Motion Coated CMYK (synthetic, 300% TAC, medium GCR)** — default CMYK |
 
 ### The CMYK profile
 
 Adobe's CMYK profiles (U.S. Web Coated SWOP, Coated FOGRA39) are proprietary, and the freely
 downloadable characterisation-based profiles (ECI/FOGRA, colord, Ghostscript) carry
-redistribution conditions or unclear licences, so PhotoCraft generates its own
+redistribution conditions or unclear licences, so this crate generates its own
 (`src/synth.rs`): a Yule–Nielsen modified Neugebauer model (n = 2) over the 16 overprints with
 ISO 12647-2 coated-paper Lab aims for paper/C/M/Y/RGB overprints, parabolic dot gain (14 % CMY,
 17 % K at 50 %), GCR black generation (starts at 20 % gray component, K max 95 %), total ink
 limit 300 %, perceptual tables with L* black-point scaling and soft chroma compression against a
-sampled gamut boundary. `profiles/photocraft-coated-cmyk.icc` (237 KB, AToB 11⁴ lut16, BToA
-21³ lut16) is that output, dedicated to the public domain (CC0-1.0). Regenerate with
+sampled gamut boundary. `profiles/rust-motion-coated-cmyk.icc` (237 KB, AToB 11⁴ lut16, BToA
+21³ lut16) is that output, dedicated to the public domain (CC0-1.0). `tests/regen.rs` checks that
+the shipped AToB table still matches the model; regenerate the file with
 
 ```sh
-PHOTOCRAFT_REGEN_PROFILES=1 cargo test -p rust-motion-cms --release --test regen
+RUST_MOTION_REGEN_PROFILES=1 cargo test -p rust-motion-cms --release --test regen
 ```
 
 It is a plausible coated-offset profile, not a measured characterisation: use your printer's
@@ -82,3 +85,13 @@ profile for production print.
   ill-behaved LUT profiles is not implemented); v2/v4 perceptual reference black mixing is not
   modelled beyond the PRMG black for v4 LUT profiles.
 * Profile ID (MD5) is not computed when writing (left zero, which the spec allows).
+
+## Tests and benchmarks
+
+* `tests/cms.rs`: built-in profiles, known colorimetric values, round trips, CMYK behaviour,
+  intents, BPC and interpolation accuracy.
+* `tests/regen.rs`: the shipped CMYK profile against its generator (see above).
+* `tests/bench.rs`: an ignored throughput check
+  (`cargo test -p rust-motion-cms --release --test bench -- --ignored --nocapture`).
+* `benches/micro.rs`: profile parsing, transform construction, 8-bit and float buffer conversion
+  and 3D LUT sampling (`cargo bench -p rust-motion-cms --bench micro`).

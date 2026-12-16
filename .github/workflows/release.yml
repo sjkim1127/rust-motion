@@ -47,9 +47,6 @@ jobs:
         with:
           cache: "false"
 
-      - name: Prepare TypeScript build directory
-        run: mkdir -p crates/ts/dist
-
       - name: Verify tag matches workspace version
         shell: bash
         env:
@@ -70,16 +67,11 @@ jobs:
             exit 1
           fi
 
-          ts_version=$(jq -r '.version' crates/ts/package.json)
           python_version=$(awk -F '"' '/^version = / {print $2; exit}' crates/python/pyproject.toml)
-          for artifact in "TypeScript:$ts_version" "Python:$python_version"; do
-            artifact_name="${artifact%%:*}"
-            artifact_version="${artifact#*:}"
-            if [[ "$artifact_version" != "$tag_version" ]]; then
-              echo "::error::$artifact_name version $artifact_version does not match tag $tag_version"
-              exit 1
-            fi
-          done
+          if [[ "$python_version" != "$tag_version" ]]; then
+            echo "::error::Python version $python_version does not match tag $tag_version"
+            exit 1
+          fi
 
       - name: Verify publish file lists
         shell: bash
@@ -116,9 +108,52 @@ jobs:
           sha: ${{ steps.commit.outputs.sha }}
           token: ${{ secrets.GITHUB_TOKEN }}
 
+  # Public API compatibility of every published crate with its latest crates.io release: a
+  # breaking change needs a major version, a new public item at least a minor one. Crates that
+  # are not on crates.io yet are skipped. Runs next to the builds; publishing waits for it.
+  semver:
+    name: Semver compatibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      - name: Setup Rust toolchain
+        uses: ./.github/actions/setup-rust
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev
+
+      - name: Install cargo-semver-checks
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks
+
+      - name: Check public APIs against crates.io
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          while IFS= read -r package; do
+            # crates.io sparse index path for names of four or more characters.
+            if curl -fsS -o /dev/null "https://index.crates.io/${package:0:2}/${package:2:2}/${package}"; then
+              args+=(--package "$package")
+            else
+              echo "::notice::$package is not on crates.io yet; skipping its semver check"
+            fi
+          done < .github/release-crates.txt
+          cargo semver-checks check-release "${args[@]}"
+
   publish_crates:
     name: Publish crates.io packages
-    needs: validate
+    needs: [validate, semver]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
     permissions:

@@ -11,14 +11,14 @@
 </p>
 
 <p align="center">
-  <b>一个无需浏览器、结果确定的程序化视频引擎。用 Rust、Rhai、Python 或 Remotion 风格的 TypeScript API 描述帧,再由原生多线程光栅化器渲染。</b>
+  <b>一个无需浏览器、结果确定的程序化视频引擎。用 Rust、Rhai、Python 或 WebAssembly 描述帧,再由原生多线程光栅化器渲染;现有 Remotion 项目可以通过可选委托桥运行。</b>
 </p>
 
 <p align="center">
   <a href="https://github.com/sjkim1127/rust-motion/actions/workflows/ci.yml"><img src="https://github.com/sjkim1127/rust-motion/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="#许可证"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-4ec9b0?style=flat-square" alt="License" /></a>
   <img src="https://img.shields.io/badge/version-1.3.0-6c63ff?style=flat-square" alt="Version 1.3.0" />
-  <a href="docs/stability.md"><img src="https://img.shields.io/badge/API-SemVer%201.x-22c55e?style=flat-square" alt="SemVer 1.x" /></a>
+  <a href="docs/specifications/stability.md"><img src="https://img.shields.io/badge/API-SemVer%201.x-22c55e?style=flat-square" alt="SemVer 1.x" /></a>
 </p>
 
 <p align="center">
@@ -37,11 +37,11 @@
 Rust Motion 把"帧号的函数"变成视频。它不驱动 Web 浏览器:每一帧都被构建为带类型的场景图,以原生方式光栅化,然后由内置编码器完成编码。输出 H.264 MP4 不需要任何外部程序。
 
 - **无需浏览器。** 不需要 Chromium、Puppeteer 或 Electron。启动只是一次进程启动,一次渲染只是一个原生进程。
-- **结果确定。** CPU 光栅化器(`tiny-skia`)是参考实现:无论按顺序、倒序还是随机顺序渲染,相同的帧索引总是产生相同的像素。参见 [Backend Capabilities](docs/backends.md)。
+- **结果确定。** CPU 光栅化器(`tiny-skia`)是参考实现:无论按顺序、倒序还是随机顺序渲染,相同的帧索引总是产生相同的像素。参见 [Backend Capabilities](docs/architecture/backends.md)。
 - **并行。** 帧在多个线程上并发光栅化,并按顺序编码。另有可选的 `wgpu` GPU 后端和硬件编码器(VideoToolbox、NVENC)。
-- **多种前端,同一个引擎。** Rust、Rhai 脚本、Python、Remotion 风格的 TypeScript API 以及 WebAssembly,都产生同一份 `Scene` IR。
+- **多种前端,同一个引擎。** Rust、Rhai 脚本、Python 以及 WebAssembly,都产生同一份 `Scene` IR。现有 Remotion 项目使用可选委托桥。
 - **功能齐全。** 动画(插值、弹簧、缓动)、转场、噪声、形状与 SVG 路径、文本适配与布局、字幕(SRT/VTT/Whisper/ASS)、音频 DSP、图表以及色彩工具,都是本工作区中独立的 crate。
-- **对智能体友好的 CLI。** 提供 JSON 输出模式、稳定的退出码、用于媒体资源的沙箱,以及 `validate` / `inspect` / `doctor` 命令。参见 [CLI & Agent Reference](docs/cli.md)。
+- **对智能体友好的 CLI。** 提供 JSON 输出模式、稳定的退出码、用于媒体资源的沙箱,以及 `validate` / `inspect` / `doctor` 命令。参见 [CLI & Agent Reference](docs/user-guide/cli.md)。
 
 ### 与 Remotion 的比较
 
@@ -51,30 +51,31 @@ Rust Motion 不是 Remotion 的即插即用替代品。两者做出了不同的�
 |---|---|---|
 | 渲染 | React 渲染 DOM;无头 Chromium 捕获帧 | 场景图以原生方式光栅化(CPU,可选 GPU) |
 | 能绘制的内容 | 浏览器能绘制的一切:完整的 CSS、SVG、Canvas、Web 字体、React 库 | Scene IR 所支持的内容:形状、路径、文本、图像、视频、图层、滤镜、混合模式、Flexbox/Grid 布局 |
-| 创作方式 | TSX / React 组件 | Rust、Rhai、Python 或 TypeScript SDK(普通对象,**不是** JSX/React) |
+| 创作方式 | TSX / React 组件 | Rust、Rhai、Python 或 WebAssembly;现有 Remotion 项目可通过可选委托桥运行 |
 | 运行时体量 | Node + Chromium | 一个原生二进制文件(FFmpeg 仅用于可选扩展格式) |
 | 生态 | 庞大(Studio、Lambda、模板、社区) | 年轻且规模小 |
 
-如果你需要任意的 Web 内容或 React 生态,请选择 Remotion。如果场景可以用它的场景图表达,并且你在意内存、启动时间、确定性,或者想在一台机器上运行大量渲染,请选择 Rust Motion。哪些已经测量、哪些尚未测量,参见[基准测试](#基准测试)。
+如果你需要任意的 Web 内容或 React 生态,请选择 Remotion。如果场景可以用它的场景图表达,并且你在意内存、启动时间、确定性,或者想在一台机器上运行大量渲染,请选择 Rust Motion。现有 Remotion 项目仍可通过可选的 [Remotion 兼容桥](docs/user-guide/remotion-compat.md)几乎原样运行,该模式才需要 Node.js 与 Chromium。哪些已经测量、哪些尚未测量,参见[基准测试](#基准测试)。
 
 ---
 
 ## 状态
 
-Rust Motion 遵循 [SemVer 1.x](docs/stability.md)。
+Rust Motion 遵循 [SemVer 1.x](docs/specifications/stability.md)。
 
-**稳定(Stable):** `Scene` / `SceneNode` 类型,`SceneEmitter` 及时间容器(`SceneSequence`、`SceneSeries`、`SceneLoop`、`SceneTransitionSeries`),项目 schema,渲染器 API,CLI 命令 `render`、`render-project`、`validate`、`inspect`、`doctor`、`probe`、`serve`,以及 TypeScript 和 Python 绑定。
+**稳定(Stable):** `Scene` / `SceneNode` 类型,`SceneEmitter` 及时间容器(`SceneSequence`、`SceneSeries`、`SceneLoop`、`SceneTransitionSeries`),项目 schema,渲染器 API,CLI 命令 `render`、`render-project`、`validate`、`inspect`、`doctor`、`probe`、`serve`,以及 Python 绑定。
 
 **实验性(Experimental)**(可能在次版本中变更):
 - `wgpu` GPU 后端(CPU 光栅化器仍是参考实现),
 - 浏览器 worker 后端(`--backend browser`),
+- 可选的 Remotion 兼容桥(`rust-motion remotion ...`):委托给用户项目安装的 Remotion 包和 Node.js,
 - `rust-motion migrate`:针对 Remotion `.tsx` 文件的启发式脚手架工具,请把它的输出当作起点,而不是忠实的移植。
 
 ---
 
 ## 安装
 
-不需要 FFmpeg 或 FFprobe。H.264 视频(含 AAC 音频)由内置代码编码,H.264 和 HEVC MP4 文件也由内置代码解码(progressive 8-bit 4:2:0 H.264;限制见[编解码器与容器支持](docs/media-support.md))。VP9、AV1、ProRes、GIF、WebM/MKV 以及非 macOS 平台的 H.265 输出需要启用可选 `ffmpeg-cli` 特性的构建并在 `PATH` 中提供 FFmpeg;未启用时会明确报错提示。参见[编解码器与容器支持](docs/media-support.md),并可运行 `rust-motion doctor` 检查环境。
+不需要 FFmpeg 或 FFprobe。H.264 视频(含 AAC 音频)由内置代码编码,H.264 和 HEVC MP4 文件也由内置代码解码(progressive 8-bit 4:2:0 H.264;限制见[编解码器与容器支持](docs/user-guide/media-support.md))。VP9、AV1、ProRes、GIF、WebM/MKV 以及非 macOS 平台的 H.265 输出需要启用可选 `ffmpeg-cli` 特性的构建并在 `PATH` 中提供 FFmpeg;未启用时会明确报错提示。参见[编解码器与容器支持](docs/user-guide/media-support.md),并可运行 `rust-motion doctor` 检查环境。
 
 ### CLI
 
@@ -92,7 +93,6 @@ brew tap sjkim1127/tap && brew install rust-motion
 ### 库
 
 ```bash
-npm install @rust-motion/remotion   # TypeScript SDK
 pip install rust-motion             # Python 3.10-3.13
 ```
 
@@ -119,7 +119,7 @@ rust-motion list-compositions
 rust-motion render --composition HelloWorld --output video.mp4 --duration 150
 ```
 
-常用参数:`--codec`(`h264`、`h265`、`vp9`、`av1`、`prores`、`gif`、`png`、`jpeg`、`webp`)、`--crf`、`--preset`、`--hw-accel`(默认 `auto`)、`--concurrency`、`--frame-start` / `--frame-end`、`--audio <PATH>`(可重复),以及用于限制可读取媒体资源目录的 `--sandbox-root <DIR>`。完整参考见 [docs/cli.md](docs/cli.md)。逐步指南请参见 [Quickstart](docs/quickstart.md) 和 [Hello World tutorial](docs/hello-world.md)。
+常用参数:`--codec`(`h264`、`h265`、`vp9`、`av1`、`prores`、`gif`、`png`、`jpeg`、`webp`)、`--crf`、`--preset`、`--hw-accel`(默认 `auto`)、`--concurrency`、`--frame-start` / `--frame-end`、`--audio <PATH>`(可重复),以及用于限制可读取媒体资源目录的 `--sandbox-root <DIR>`。完整参考见 [docs/user-guide/cli.md](docs/user-guide/cli.md)。逐步指南请参见 [Quickstart](docs/user-guide/quickstart.md) 和 [Hello World tutorial](docs/user-guide/hello-world.md)。
 
 ---
 
@@ -211,49 +211,25 @@ impl SceneEmitter for IntroCard {
 
 用 `SceneSequence`、`SceneSeries`、`SceneLoop` 和 `SceneTransitionSeries` 在时间上组合 emitter,并用基于 Taffy 的 `LayoutBox`(Flexbox 和 Grid)排布子元素。
 
-### TypeScript — Remotion 风格的辅助函数和渲染桥
+### Remotion 项目 — 可选委托桥
 
-`@rust-motion/remotion` 提供 Remotion 风格的辅助函数(`interpolate`、`interpolateColors`、`spring`、`Easing`、`Sequence`、`Series`、`Loop`、`Freeze`、`useCurrentFrame`、`useVideoConfig`),以及驱动原生 `rust-motion` CLI 的 Node 桥(`renderMedia`、`renderStill`)。
+现有 Remotion 项目可以通过可选的 `rust-motion remotion` 命令几乎不做修改地渲染。它通过 Node.js 和 Chromium 使用项目里安装的官方 Remotion 包(`@remotion/bundler`、`@remotion/renderer`)进行打包和渲染,因此 React DOM、CSS、`staticFile`、`delayRender`、转场以及 canvas/WebGL 都遵循 Remotion 自身的行为。
 
-**需要提前了解的限制:**
-- 该桥只渲染存在于**原生(Rust)注册表**中的合成(参见 `rust-motion list-compositions`)。用 `Composition({ component })` 注册的 TypeScript 组件函数*不会*被原生渲染器求值,渲染它会以明确的错误失败。
-- 没有 React 或 JSX 运行时,因此使用任意 DOM/CSS 的现有 Remotion 组件无法原样运行。
-- 许多 Remotion API 尚未实现(例如 `staticFile`、`delayRender`、`registerRoot`、`Still`);参见[兼容性矩阵](docs/compatibility_matrix.md)。
-- 如果二进制文件缺失(请安装它或设置 `RUST_MOTION_BIN`)、合成未知,或 CLI 失败,`renderMedia` / `renderStill` 会 reject。
-
-```typescript
-import { renderMedia, renderStill, getCompositions } from '@rust-motion/remotion/renderer';
-
-console.log(await getCompositions()); // native compositions, e.g. HelloWorld, CyberpunkGrid
-
-await renderMedia({
-  composition: 'HelloWorld',          // a native composition
-  outputLocation: 'out/video.mp4',
-  codec: 'h264',
-  hwAccel: 'auto',
-  inputProps: { title: 'Hello from Node' },
-  onProgress: ({ renderedFrames, totalFrames }) => console.log(`${renderedFrames}/${totalFrames}`),
-});
-
-await renderStill({ composition: 'HelloWorld', output: 'out/thumb.png', frame: 30 });
+```bash
+rust-motion remotion compositions src/index.ts
+rust-motion remotion render src/index.ts --composition HelloWorld --output out/video.mp4
+rust-motion remotion still src/index.ts --composition HelloWorld --output out/thumb.png --frame 30
 ```
 
-动画辅助函数也可以单独使用,例如在 Node 脚本中计算数值:
+这条路径是可选的,需要 Node.js 18+、Remotion 4.x 包以及 Remotion 的浏览器前提条件;Remotion 的许可证由你的项目负责。原生 Rust/Rhai/Python 渲染器仍是默认路径,从不启动 Node.js 或 Chromium。选项、JSON 输出、退出码和限制见 [Remotion 兼容桥](docs/user-guide/remotion-compat.md)。
 
-```typescript
-import { interpolate, spring } from '@rust-motion/remotion';
-
-const opacity = interpolate(12, [0, 30], [0, 1], { extrapolateRight: 'clamp' });
-const scale = spring({ frame: 12, fps: 30, config: { damping: 12, mass: 0.5, stiffness: 120 } });
-```
-
-更多内容见 [`crates/ts/README.md`](crates/ts/README.md)。若要从现有的 Remotion 组件生成原生移植的脚手架(实验性):
+若要从现有的 Remotion 组件生成原生移植的脚手架(实验性):
 
 ```bash
 rust-motion migrate Intro.tsx --target rust --output src/intro.rs   # or: rhai, python
 ```
 
-参见 [Remotion Migration Guide](docs/migration-1.0.md) 和[兼容性矩阵](docs/compatibility_matrix.md)。
+参见 [Remotion Migration Guide](docs/user-guide/migration-1.0.md) 和[兼容性矩阵](docs/specifications/compatibility-matrix.md)。
 
 ### Python
 
@@ -275,7 +251,7 @@ rust_motion.render_script("examples/hello.rhai", "output.mp4",
 rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 ```
 
-该模块还提供 `interpolate`、`spring`、`parse_srt` / `parse_vtt` / `parse_whisper`、`get_video_metadata` 和 `get_audio_spectrum` 等辅助函数。参见 [Python Guide](docs/python.md)。
+该模块还提供 `interpolate`、`spring`、`parse_srt` / `parse_vtt` / `parse_whisper`、`get_video_metadata` 和 `get_audio_spectrum` 等辅助函数。参见 [Python Guide](docs/user-guide/python.md)。
 
 ### WebAssembly — 浏览器内播放器
 
@@ -313,7 +289,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 ```text
  ┌────────────────────────────────────────────────────────────────────────┐
  │                      Compositions & entry points                       │
- │   Rust │ Rhai │ Python │ TypeScript SDK │ WebAssembly │ Project (JSON)  │
+ │   Rust │ Rhai │ Python │ WebAssembly │ Project (JSON)                   │
  └───────────────────────────────────┬────────────────────────────────────┘
                                      │ evaluate frame N
                                      ▼
@@ -359,8 +335,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 | [`rust-motion-renderer`](crates/renderer) | 帧到视频的编码(纯 Rust H.264;可选 FFmpeg)、静态服务器 |
 | [`rust-motion-h264enc`](crates/h264enc) / [`h264dec`](crates/h264dec) / [`hevc`](crates/hevc) | 纯 Rust H.264 编码器;H.264 与 HEVC 解码器 |
 | [`rust-motion-aacenc`](crates/aacenc) | 用于 MP4 音频的纯 Rust AAC-LC 编码器 |
-| [`rust-motion-project`](crates/project) | `.rust_motion.json` 项目 schema([格式](docs/project-format.md)) |
-| [`rust-motion-ts`](crates/ts) | TypeScript SDK(`@rust-motion/remotion`)及其原生桥 |
+| [`rust-motion-project`](crates/project) | `.rust_motion.json` 项目 schema([格式](docs/specifications/project-format.md)) |
 | [`rust-motion-python`](crates/python) | Python SDK(PyO3) |
 | [`rust-motion-wasm`](crates/wasm) | WebAssembly 构建与浏览器内播放器 |
 
@@ -393,8 +368,8 @@ cargo test --workspace --exclude rust-motion-python
 # Lint
 cargo clippy --workspace --all-targets
 
-# TypeScript SDK tests
-node --test crates/ts/tests/*.test.mjs
+# Optional Remotion bridge tests (Node.js)
+node --test crates/cli/tests/remotion_bridge.test.mjs
 
 # Verify version consistency before a release
 ./scripts/verify-release.sh
@@ -404,13 +379,13 @@ node --test crates/ts/tests/*.test.mjs
 
 ## 文档
 
-- [Quickstart](docs/quickstart.md) 和 [Hello World tutorial](docs/hello-world.md)
-- [CLI & Agent Reference](docs/cli.md) 和 [AI-first rendering](docs/ai-first-rendering.md)
-- [Python Guide](docs/python.md)
-- [Remotion Migration Guide](docs/migration-1.0.md) 和[兼容性矩阵](docs/compatibility_matrix.md)
-- [Backend Capabilities](docs/backends.md) 和 [hybrid rendering](docs/hybrid-rendering.md)
-- [Project Format](docs/project-format.md) 和 [time events](docs/time-events.md)
-- [API Stability](docs/stability.md)、[Security](docs/security.md) 和 [Release Runbook](docs/release-runbook.md)
+- [Quickstart](docs/user-guide/quickstart.md) 和 [Hello World tutorial](docs/user-guide/hello-world.md)
+- [CLI & Agent Reference](docs/user-guide/cli.md) 和 [AI-first rendering](docs/specifications/ai-first-rendering.md)
+- [Python Guide](docs/user-guide/python.md)
+- [Remotion Migration Guide](docs/user-guide/migration-1.0.md) 和[兼容性矩阵](docs/specifications/compatibility-matrix.md)
+- [Backend Capabilities](docs/architecture/backends.md) 和 [hybrid rendering](docs/architecture/hybrid-rendering.md)
+- [Project Format](docs/specifications/project-format.md) 和 [time events](docs/user-guide/time-events.md)
+- [API Stability](docs/specifications/stability.md)、[Security](docs/architecture/security.md) 和 [Release Runbook](docs/development/release-runbook.md)
 - [Changelog](CHANGELOG.md)
 
 ---

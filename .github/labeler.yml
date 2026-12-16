@@ -63,10 +63,6 @@ area:python:
   - changed-files:
       - any-glob-to-any-file:
           - crates/python/**
-area:typescript:
-  - changed-files:
-      - any-glob-to-any-file:
-          - crates/ts/**
 area:wasm:
   - changed-files:
       - any-glob-to-any-file:

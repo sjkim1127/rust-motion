@@ -2,7 +2,7 @@ name: Free-model triage
 
 # Every six hours an OpenCode Zen free model looks for one small defect, files
 # it as an issue (`agent:free`, `agent:auto`) and starts free-model-draft.yml,
-# which hands its pull request to free-model-merge.yml (docs/agent-autopilot.md).
+# which hands its pull request to free-model-merge.yml (docs/development/agent-autopilot.md).
 #
 # Guardrails:
 # - Off unless the repository variable AGENT_AUTOPILOT is `on`.

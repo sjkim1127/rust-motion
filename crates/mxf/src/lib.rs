@@ -12,7 +12,7 @@
 //! presentation position from the index temporal offsets, random-access flag) and PCM chunk
 //! tables for sound, plus the start timecode of the material package.
 //!
-//! [`MxfWriter`] ([`write`]) writes OP1a and OP-Atom files (VC-3, ProRes, AVC byte stream, PCM)
+//! [`MxfWriter`] ([`write`](mod@write)) writes OP1a and OP-Atom files (VC-3, ProRes, AVC byte stream, PCM)
 //! with index tables and start timecode, streaming to any `Write + Seek` sink.
 //!
 //! Layer L0: no dependencies beyond `std`, no `unsafe`, builds for `wasm32-unknown-unknown`.
