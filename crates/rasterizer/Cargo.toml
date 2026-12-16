@@ -15,6 +15,8 @@ tiny-skia  = { workspace = true }
 resvg      = { workspace = true, default-features = false }
 svgtypes   = { workspace = true }
 ab_glyph   = { workspace = true }
+woff2-patched = { workspace = true }
+flate2     = { workspace = true }
 rustybuzz  = { workspace = true }
 unicode-bidi = { workspace = true }
 unicode-linebreak = { workspace = true }
