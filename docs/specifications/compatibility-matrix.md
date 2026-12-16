@@ -19,7 +19,7 @@ This document records the source-backed compatibility and capability inventory o
 | `@remotion/noise` (`noise2D`, `noise3D`, `noise4D`) | **Supported** | `crates/noise` | `crates/noise/tests/e2e_noise_tier1_tier2.rs` |
 | `@remotion/captions` (SRT, WebVTT, ASS Karaoke, TikTok word paging, TTS) | **Supported** | `crates/captions` | `crates/captions/src/ass.rs`, `crates/captions/src/tts.rs` |
 | `@remotion/gif` & `@remotion/lottie` | **Supported** | `crates/rasterizer/src/gif_cache.rs`, `lottie_cache.rs` | `crates/rasterizer/tests/lottie_and_emoji_tests.rs` |
-| `@remotion/three` & Web DOM Hybrid Rendering | **Supported** | `crates/rasterizer/src/web_backend.rs`, `crates/rasterizer/src/camera3d.rs` | `docs/hybrid-rendering.md` |
+| `@remotion/three` & Web DOM Hybrid Rendering | **Supported** | `crates/rasterizer/src/web_backend.rs`, `crates/rasterizer/src/camera3d.rs` | `docs/architecture/hybrid-rendering.md` |
 | `@remotion/mcp` (Model Context Protocol Server) | **Supported** | `crates/mcp` (`rust-motion-mcp`) | `crates/mcp/src/lib.rs` (10 tools + PNG frame preview) |
 | `@remotion/motion-blur` (Subframe Shutter-Angle Motion Blur) | **Supported** | `crates/rasterizer/src/motion_blur.rs` | `crates/rasterizer/tests/visual_effects_tests.rs` |
 | `@remotion/video-matting` (Green-screen-less AI Video Matting) | **Supported** | `crates/rasterizer/src/ai_vision.rs` | `crates/rasterizer/tests/ai_vision_matting_tests.rs` |
@@ -44,7 +44,7 @@ This document records the source-backed compatibility and capability inventory o
 
 | Reference Project | Capability | Status | Rust Motion Implementation | Evidence |
 | :--- | :--- | :---: | :--- | :--- |
-| **Motion Canvas** | Named `waitUntil` Time Events & Voice-Over Retiming (`#48`) | **Supported** | `crates/project::TimeEvent`, `docs/time-events.md` | `crates/project/src/lib.rs` |
+| **Motion Canvas** | Named `waitUntil` Time Events & Voice-Over Retiming (`#48`) | **Supported** | `crates/project::TimeEvent`, `docs/user-guide/time-events.md` | `crates/project/src/lib.rs` |
 | **Manim Community** | Deterministic `SceneDirector` (`add`, `play`, `wait`, `remove`) (`#49`) | **Supported** | `crates/rasterizer/src/play_wait_schedule.rs` | `test_deterministic_play_wait_scene_director_random_frame_order` |
 | **Manim Community** | Typeset Mathematical Formulas (`MathTex`) with Addressable Parts (`#50`) | **Supported** | `crates/rasterizer/src/math_typeset.rs` | `test_math_typesetting_and_addressable_formula_parts` |
 | **MoviePy** | Linked Audio/Video Media Strips with Synced Trim/Retime (`#51`) | **Supported** | `crates/rasterizer/src/play_wait_schedule.rs` (`LinkedMediaStrip`) | `test_linked_audio_video_media_strip_sync_and_independence` |

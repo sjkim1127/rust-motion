@@ -18,7 +18,7 @@
   <a href="https://github.com/sjkim1127/rust-motion/actions/workflows/ci.yml"><img src="https://github.com/sjkim1127/rust-motion/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="#라이선스"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-4ec9b0?style=flat-square" alt="License" /></a>
   <img src="https://img.shields.io/badge/version-1.3.0-6c63ff?style=flat-square" alt="Version 1.3.0" />
-  <a href="docs/stability.md"><img src="https://img.shields.io/badge/API-SemVer%201.x-22c55e?style=flat-square" alt="SemVer 1.x" /></a>
+  <a href="docs/specifications/stability.md"><img src="https://img.shields.io/badge/API-SemVer%201.x-22c55e?style=flat-square" alt="SemVer 1.x" /></a>
 </p>
 
 <p align="center">
@@ -37,11 +37,11 @@
 Rust Motion은 프레임 번호의 함수를 영상으로 바꿉니다. 웹 브라우저를 구동하지 않습니다. 각 프레임은 타입이 있는 씬 그래프로 만들어져 네이티브로 래스터화된 뒤 내장 인코더로 인코딩됩니다. H.264 MP4 출력에는 외부 프로그램이 필요 없습니다.
 
 - **브라우저가 필요 없습니다.** Chromium, Puppeteer, Electron이 필요 없습니다. 시작은 프로세스 실행 한 번이고, 렌더링은 네이티브 프로세스 하나로 이루어집니다.
-- **결정적입니다.** CPU 래스터라이저(`tiny-skia`)가 기준 구현입니다. 순차적으로, 역순으로, 또는 임의의 순서로 렌더링하더라도 같은 프레임 인덱스는 항상 같은 픽셀을 만듭니다. [Backend Capabilities](docs/backends.md)를 참고하세요.
+- **결정적입니다.** CPU 래스터라이저(`tiny-skia`)가 기준 구현입니다. 순차적으로, 역순으로, 또는 임의의 순서로 렌더링하더라도 같은 프레임 인덱스는 항상 같은 픽셀을 만듭니다. [Backend Capabilities](docs/architecture/backends.md)를 참고하세요.
 - **병렬입니다.** 프레임을 여러 스레드에서 동시에 래스터화하고 순서대로 인코딩합니다. 선택 사항으로 `wgpu` GPU 백엔드와 하드웨어 인코더(VideoToolbox, NVENC)를 사용할 수 있습니다.
 - **여러 프런트엔드, 하나의 엔진.** Rust, Rhai 스크립트, Python, Remotion 스타일 TypeScript API, WebAssembly가 모두 같은 `Scene` IR을 만들어 냅니다.
 - **기능이 풍부합니다.** 애니메이션(보간, 스프링, 이징), 전환 효과, 노이즈, 도형과 SVG 경로, 텍스트 맞춤과 레이아웃, 자막(SRT/VTT/Whisper/ASS), 오디오 DSP, 차트, 색상 도구가 이 워크스페이스의 별도 crate로 제공됩니다.
-- **에이전트 친화적인 CLI.** JSON 출력 모드, 안정적인 종료 코드, 미디어 에셋용 샌드박스, `validate` / `inspect` / `doctor` 명령을 제공합니다. [CLI & Agent Reference](docs/cli.md)를 참고하세요.
+- **에이전트 친화적인 CLI.** JSON 출력 모드, 안정적인 종료 코드, 미디어 에셋용 샌드박스, `validate` / `inspect` / `doctor` 명령을 제공합니다. [CLI & Agent Reference](docs/user-guide/cli.md)를 참고하세요.
 
 ### Remotion과의 비교
 
@@ -61,7 +61,7 @@ Rust Motion은 Remotion을 그대로 대체하는 제품이 아닙니다. 두 �
 
 ## 상태
 
-Rust Motion은 [SemVer 1.x](docs/stability.md)를 따릅니다.
+Rust Motion은 [SemVer 1.x](docs/specifications/stability.md)를 따릅니다.
 
 **안정(Stable):** `Scene` / `SceneNode` 타입, `SceneEmitter`와 시간 컨테이너(`SceneSequence`, `SceneSeries`, `SceneLoop`, `SceneTransitionSeries`), 프로젝트 스키마, 렌더러 API, CLI 명령 `render`, `render-project`, `validate`, `inspect`, `doctor`, `probe`, `serve`, 그리고 TypeScript 및 Python 바인딩.
 
@@ -74,7 +74,7 @@ Rust Motion은 [SemVer 1.x](docs/stability.md)를 따릅니다.
 
 ## 설치
 
-FFmpeg나 FFprobe는 필요 없습니다. H.264 비디오(AAC 오디오 포함)는 내장 코드로 인코딩되며, H.264 및 HEVC MP4 파일도 내장 코드로 디코딩됩니다(progressive 8-bit 4:2:0 H.264; 제한 사항은 [코덱 및 컨테이너 지원](docs/media-support.md) 참고). VP9, AV1, ProRes, GIF, WebM/MKV 및 macOS 외 플랫폼의 H.265 출력에는 선택 기능 `ffmpeg-cli`를 켜서 빌드한 바이너리와 `PATH`상의 FFmpeg가 필요하며, 이 기능이 없으면 이를 알리는 오류로 실패합니다. [코덱 및 컨테이너 지원](docs/media-support.md)을 참고하고 `rust-motion doctor`로 환경을 확인하세요.
+FFmpeg나 FFprobe는 필요 없습니다. H.264 비디오(AAC 오디오 포함)는 내장 코드로 인코딩되며, H.264 및 HEVC MP4 파일도 내장 코드로 디코딩됩니다(progressive 8-bit 4:2:0 H.264; 제한 사항은 [코덱 및 컨테이너 지원](docs/user-guide/media-support.md) 참고). VP9, AV1, ProRes, GIF, WebM/MKV 및 macOS 외 플랫폼의 H.265 출력에는 선택 기능 `ffmpeg-cli`를 켜서 빌드한 바이너리와 `PATH`상의 FFmpeg가 필요하며, 이 기능이 없으면 이를 알리는 오류로 실패합니다. [코덱 및 컨테이너 지원](docs/user-guide/media-support.md)을 참고하고 `rust-motion doctor`로 환경을 확인하세요.
 
 ### CLI
 
@@ -119,7 +119,7 @@ rust-motion list-compositions
 rust-motion render --composition HelloWorld --output video.mp4 --duration 150
 ```
 
-유용한 플래그: `--codec`(`h264`, `h265`, `vp9`, `av1`, `prores`, `gif`, `png`, `jpeg`, `webp`), `--crf`, `--preset`, `--hw-accel`(기본값은 `auto`), `--concurrency`, `--frame-start` / `--frame-end`, `--audio <PATH>`(반복 가능), 그리고 미디어 에셋을 읽을 수 있는 디렉터리를 제한하는 `--sandbox-root <DIR>`. 전체 레퍼런스는 [docs/cli.md](docs/cli.md)에 있습니다. 단계별 안내는 [Quickstart](docs/quickstart.md)와 [Hello World tutorial](docs/hello-world.md)을 참고하세요.
+유용한 플래그: `--codec`(`h264`, `h265`, `vp9`, `av1`, `prores`, `gif`, `png`, `jpeg`, `webp`), `--crf`, `--preset`, `--hw-accel`(기본값은 `auto`), `--concurrency`, `--frame-start` / `--frame-end`, `--audio <PATH>`(반복 가능), 그리고 미디어 에셋을 읽을 수 있는 디렉터리를 제한하는 `--sandbox-root <DIR>`. 전체 레퍼런스는 [docs/user-guide/cli.md](docs/user-guide/cli.md)에 있습니다. 단계별 안내는 [Quickstart](docs/user-guide/quickstart.md)와 [Hello World tutorial](docs/user-guide/hello-world.md)을 참고하세요.
 
 ---
 
@@ -218,7 +218,7 @@ impl SceneEmitter for IntroCard {
 **미리 알아 둘 제약:**
 - 브리지는 **네이티브(Rust) 레지스트리**에 있는 컴포지션을 렌더링합니다(`rust-motion list-compositions` 참고). `Composition({ component })`로 등록한 TypeScript 컴포넌트 함수는 네이티브 렌더러가 평가하지 *않으며*, 렌더링하면 명시적인 오류와 함께 실패합니다.
 - React나 JSX 런타임이 없으므로, 임의의 DOM/CSS를 쓰는 기존 Remotion 컴포넌트는 수정 없이 실행되지 않습니다.
-- 많은 Remotion API가 아직 구현되지 않았습니다(예: `staticFile`, `delayRender`, `registerRoot`, `Still`). [compatibility matrix](docs/compatibility_matrix.md)를 참고하세요.
+- 많은 Remotion API가 아직 구현되지 않았습니다(예: `staticFile`, `delayRender`, `registerRoot`, `Still`). [compatibility matrix](docs/specifications/compatibility-matrix.md)를 참고하세요.
 - `renderMedia` / `renderStill`은 바이너리가 없거나(설치하거나 `RUST_MOTION_BIN`을 설정하세요), 컴포지션을 알 수 없거나, CLI가 실패하면 reject됩니다.
 
 ```typescript
@@ -253,7 +253,7 @@ const scale = spring({ frame: 12, fps: 30, config: { damping: 12, mass: 0.5, sti
 rust-motion migrate Intro.tsx --target rust --output src/intro.rs   # or: rhai, python
 ```
 
-[Remotion Migration Guide](docs/migration-1.0.md)와 [compatibility matrix](docs/compatibility_matrix.md)를 참고하세요.
+[Remotion Migration Guide](docs/user-guide/migration-1.0.md)와 [compatibility matrix](docs/specifications/compatibility-matrix.md)를 참고하세요.
 
 ### Python
 
@@ -275,7 +275,7 @@ rust_motion.render_script("examples/hello.rhai", "output.mp4",
 rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 ```
 
-이 모듈은 `interpolate`, `spring`, `parse_srt` / `parse_vtt` / `parse_whisper`, `get_video_metadata`, `get_audio_spectrum` 같은 헬퍼도 제공합니다. [Python Guide](docs/python.md)를 참고하세요.
+이 모듈은 `interpolate`, `spring`, `parse_srt` / `parse_vtt` / `parse_whisper`, `get_video_metadata`, `get_audio_spectrum` 같은 헬퍼도 제공합니다. [Python Guide](docs/user-guide/python.md)를 참고하세요.
 
 ### WebAssembly — 브라우저 내 플레이어
 
@@ -359,7 +359,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 | [`rust-motion-renderer`](crates/renderer) | 프레임을 영상으로 인코딩(순수 Rust H.264, 선택적 FFmpeg), 정적 서버 |
 | [`rust-motion-h264enc`](crates/h264enc) / [`h264dec`](crates/h264dec) / [`hevc`](crates/hevc) | 순수 Rust H.264 인코더. H.264 및 HEVC 디코더 |
 | [`rust-motion-aacenc`](crates/aacenc) | MP4 오디오용 순수 Rust AAC-LC 인코더 |
-| [`rust-motion-project`](crates/project) | `.rust_motion.json` 프로젝트 스키마([형식](docs/project-format.md)) |
+| [`rust-motion-project`](crates/project) | `.rust_motion.json` 프로젝트 스키마([형식](docs/specifications/project-format.md)) |
 | [`rust-motion-ts`](crates/ts) | TypeScript SDK(`@rust-motion/remotion`)와 네이티브 브리지 |
 | [`rust-motion-python`](crates/python) | Python SDK(PyO3) |
 | [`rust-motion-wasm`](crates/wasm) | WebAssembly 빌드와 브라우저 내 플레이어 |
@@ -404,13 +404,13 @@ node --test crates/ts/tests/*.test.mjs
 
 ## 문서
 
-- [Quickstart](docs/quickstart.md) 및 [Hello World tutorial](docs/hello-world.md)
-- [CLI & Agent Reference](docs/cli.md) 및 [AI-first rendering](docs/ai-first-rendering.md)
-- [Python Guide](docs/python.md)
-- [Remotion Migration Guide](docs/migration-1.0.md) 및 [compatibility matrix](docs/compatibility_matrix.md)
-- [Backend Capabilities](docs/backends.md) 및 [hybrid rendering](docs/hybrid-rendering.md)
-- [Project Format](docs/project-format.md) 및 [time events](docs/time-events.md)
-- [API Stability](docs/stability.md), [Security](docs/security.md), [Release Runbook](docs/release-runbook.md)
+- [Quickstart](docs/user-guide/quickstart.md) 및 [Hello World tutorial](docs/user-guide/hello-world.md)
+- [CLI & Agent Reference](docs/user-guide/cli.md) 및 [AI-first rendering](docs/specifications/ai-first-rendering.md)
+- [Python Guide](docs/user-guide/python.md)
+- [Remotion Migration Guide](docs/user-guide/migration-1.0.md) 및 [compatibility matrix](docs/specifications/compatibility-matrix.md)
+- [Backend Capabilities](docs/architecture/backends.md) 및 [hybrid rendering](docs/architecture/hybrid-rendering.md)
+- [Project Format](docs/specifications/project-format.md) 및 [time events](docs/user-guide/time-events.md)
+- [API Stability](docs/specifications/stability.md), [Security](docs/architecture/security.md), [Release Runbook](docs/development/release-runbook.md)
 - [Changelog](CHANGELOG.md)
 
 ---

@@ -6,7 +6,7 @@ name: Benchmark
 # are shared, so read each change next to its round-to-round spread, and never compare absolute
 # numbers with another machine. The Linux runner has only a software Vulkan driver (lavapipe):
 # its GPU column measures CPU time. Real GPU numbers come from a hardware adapter (see
-# docs/backends.md, "Measuring").
+# docs/performance/benchmarks.md).
 #
 # Run it from the Actions tab (workflow_dispatch), or push a branch named bench/<anything>.
 

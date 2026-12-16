@@ -1,7 +1,7 @@
 name: Free-model merge
 
 # Reviews a free-model draft pull request and merges it with no person involved
-# (docs/agent-autopilot.md). free-model-draft.yml starts it; it can also be run
+# (docs/development/agent-autopilot.md). free-model-draft.yml starts it; it can also be run
 # by hand on an open draft.
 #
 # A draft is merged only if all of this holds, and otherwise it is labelled

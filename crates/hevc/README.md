@@ -8,8 +8,8 @@ for `wasm32-unknown-unknown`.
 All syntax tables (the CABAC `initValue` tables arranged per `initType` following Table 9-4, default
 scaling lists, `intraPredAngle` / `invAngle`, the chroma QP table, the deblocking beta'/tC' table,
 the luma / chroma interpolation filter taps and the 32x32 DCT matrix) were extracted from the
-specification text by [`tools/extract_tables.py`](tools/extract_tables.py) (it only reads the text
-of the ITU-T PDF, see the script header); the output is `src/spec_tables.rs`. Scan orders are
+specification text by a script that reads only the text of the ITU-T PDF (the script is not part
+of this repository); the output is `src/spec_tables.rs`. Scan orders are
 derived by the algorithms of 6.5.3-6.5.5. No code was taken or ported from FFmpeg, libde265, x265 or
 the HM reference software; ffmpeg / libx265 / VideoToolbox are only used as external test oracles
 and fixture generators.
@@ -156,8 +156,7 @@ contiguous basis rows scaled by the non-zero coefficients only, with the block s
 constant so the loops vectorise (exact integer sums, so bit-exact; `transform::tests` checks it
 against the direct product on random sparse and dense blocks). SAO edge offset has a check-free
 loop for samples whose neighbours are inside the CTB. Together: ~60 % less CPU per frame
-(1080p 78 → 33 ms, 2160p 320 → 129 ms of CPU per frame through the media stack, alternating A/B), see
-[docs/performance.md](../../docs/performance.md).
+(1080p 78 → 33 ms, 2160p 320 → 129 ms of CPU per frame through the media stack, alternating A/B).
 `cargo run --release -p filmcraft-hevc --example hevcdec -- in.hevc out.yuv` decodes a file
 (`HEVC_THREADS=n`, `HEVC_LOOPS=k`, `HEVC_DRAFT=1`).
 

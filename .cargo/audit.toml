@@ -1,4 +1,4 @@
 # Accepted `cargo audit` exceptions. Each entry needs a comment with its reachability analysis,
-# and must be removed once the affected crate leaves Cargo.lock. See docs/security.md.
+# and must be removed once the affected crate leaves Cargo.lock. See docs/architecture/security.md.
 [advisories]
 ignore = []

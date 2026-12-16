@@ -94,5 +94,5 @@ rust-motion inspect --codecs
 - [Write your first custom composition](hello-world.md)
 - [CLI Reference & Agent Interface](cli.md)
 - [Python Integration Guide](python.md)
-- [Backend Capability Matrix](backends.md)
-- [Project Schema Specification](project-format.md)
+- [Backend Capability Matrix](../architecture/backends.md)
+- [Project Schema Specification](../specifications/project-format.md)

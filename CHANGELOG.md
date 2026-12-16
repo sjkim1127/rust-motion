@@ -4,7 +4,7 @@
 
 ### Added
 
-- **Micro-benchmarks for every crate**: each crate except `rust-motion-python` has a criterion suite in `benches/micro.rs`, run with `cargo bench -p <crate> --bench micro`. The suites cover 43 crates and time codecs, file formats, image and colour processing, vector and paint operations, animation, composition, captions and the front ends. Their inputs are fixed and built in memory. CI runs each benchmark once as a smoke test; see [docs/ci.md](docs/ci.md#micro-benchmarks).
+- **Micro-benchmarks for every crate**: each crate except `rust-motion-python` has a criterion suite in `benches/micro.rs`, run with `cargo bench -p <crate> --bench micro`. The suites cover 43 crates and time codecs, file formats, image and colour processing, vector and paint operations, animation, composition, captions and the front ends. Their inputs are fixed and built in memory. CI runs each benchmark once as a smoke test; see [docs/performance/benchmarks.md](docs/performance/benchmarks.md#micro-benchmarks).
 - **Contributor and security docs**: `AGENTS.md` (layout, verification levels and project rules for contributors and coding agents), `CONTRIBUTING.md` and a root `SECURITY.md`.
 - **`cargo xtask ci`** runs the pull-request checks locally with CI's flags and reports each as passed, failed, skipped or not run; `--quick` runs only rustfmt and clippy. `cargo bench-smoke` runs every micro-benchmark once. `.config/nextest.toml` holds the nextest settings shared by local runs and CI.
 - **Licence and source checks**: `deny.toml` lists the allowed licences and package sources, and `security.yml` runs `cargo deny check licenses bans sources` next to `cargo audit`.
@@ -18,6 +18,7 @@
 - The GPU backend's buffer uploads use `bytemuck::Pod` instead of raw pointer casts, so a padded struct can no longer reach the GPU as uninitialized bytes; this is now checked at compile time. Rendering is unchanged.
 - `visual.yml` no longer posts a PR comment or uploads the snapshots on every run. The comment had the same fixed text every time and did not report the comparison. The golden-frame comparison is unchanged, and the frames are still uploaded when it fails.
 - Removed the stale planning files `PROJECT.md`, `TEST_INFRA.md` and `TEST_READY.md`, and the unused root `data.json`.
+- **Documentation layout**: `docs/` is split into `user-guide/`, `specifications/`, `architecture/`, `performance/` and `development/`, with an index in [docs/README.md](docs/README.md); links in the READMEs and elsewhere point to the new paths. Benchmark instructions moved from the CI and backend pages to [docs/performance/benchmarks.md](docs/performance/benchmarks.md). Two architecture decision records in `docs/adr/` describe why the CPU reference renderer is the test oracle and why FFmpeg is optional. The stale `docs/engineering-state.md` and `docs/release-notes-v1.0.0.md` (the same text as the v1.0.0 GitHub release) were removed. CI checks that relative links in Markdown files resolve (`scripts/ci/check_doc_links.py`).
 
 ### Fixed
 
@@ -85,10 +86,10 @@
 - **Rhai**: `text` and `text_box` take an optional style map for outlines and drop shadows, and `measure_text` returns the size of a line (#253).
 - **Rhai**: `ceil`, `pow`, `atan2`, and `floor`/`ceil`/`round` on integers (#251). `floor`, `round`, `abs`, `min` and `max` were already available.
 - **Rasterizer**: `text_outline_path_with_policy`, `measure_text_line_with_policy` and `synthetic_bold_radius`.
-- `docs/rhai.md`: media time units (seconds), how scenes are passed to functions, text styling and fonts (#254).
+- `docs/user-guide/rhai.md`: media time units (seconds), how scenes are passed to functions, text styling and fonts (#254).
 - A warning when no loaded font has a character, so CJK text rendering as empty boxes is visible (#252).
 - The font file limit is now 128 MiB instead of 32 MiB, so system CJK collections load (#252).
-- **Rasterizer**: declarative 3D scene documents in `scene3d::document` (#249). Nodes are addressed by id and positioned by relation (`place.on`, `place.next_to`). The camera can frame nodes with a margin from a chosen view. `inspect` reports world bounds, screen boxes, frame clipping and bounding-box interpenetration, and `apply_patch` applies atomic edits. Unresolvable documents fail with typed errors (`missing_id`, `relation_cycle`, `empty_bounds`, and others). See `docs/scene3d-documents.md`.
+- **Rasterizer**: declarative 3D scene documents in `scene3d::document` (#249). Nodes are addressed by id and positioned by relation (`place.on`, `place.next_to`). The camera can frame nodes with a margin from a chosen view. `inspect` reports world bounds, screen boxes, frame clipping and bounding-box interpenetration, and `apply_patch` applies atomic edits. Unresolvable documents fail with typed errors (`missing_id`, `relation_cycle`, `empty_bounds`, and others). See `docs/user-guide/scene3d-documents.md`.
 - **MCP**: `scene3d_create`, `scene3d_apply` and `scene3d_inspect` tools for those documents. glTF files are read through the media root sandbox. The tools do not render images.
 - **Composition**: `Scene3DEmitter::from_scene`.
 - `rust-motion-h264dec`: a clean-room pure-Rust H.264/AVC decoder (progressive 4:2:0 8-bit Baseline/Main/High: CAVLC and CABAC, I/P/B slices, 8x8 transform, scaling matrices, weighted prediction, direct prediction). The rasterizer uses it for H.264 MP4/MOV input on every platform (VideoToolbox is still tried first on macOS), so H.264 sources no longer need `ffmpeg-cli`. Interlaced, 4:2:2/4:4:4, high bit depth, lossless, FMO/ASO and `cabac_init_idc` 1/2 streams are reported as unsupported.
@@ -107,7 +108,7 @@
 - **MCP, breaking**: tool arguments are type and range checked. Requests that used to be adjusted silently now fail with an error that names the field: zero or negative durations, out-of-range grades, LUT preset names, caption styles other than `plain`, grading an unknown clip, and trimming a media clip before its source start (#156, #216).
 - **MCP**: `clip_split` cuts only the requested clip, and split or inserted clips get unique ids (#153). The NLE timeline is canonical and a rejected edit changes nothing (#154). `render_composition` returns an unsupported error instead of reporting a render that never ran (#152). All in #216.
 - **Preview server**: frames render on blocking threads, at most 4 at a time; a newer seek replaces a pending one, and failures show in the player (#157). A cached frame is served only while the script, props and every file the scene references are unchanged; the `notify` dependency is removed (#158). Both in #216.
-- FFmpeg and FFprobe are no longer required and the default build never runs them. FFmpeg now lives behind the optional `ffmpeg-cli` cargo feature (`rust-motion-rasterizer`, `-media`, `-renderer`, `-composition`, `-cli`), which keeps VP9, AV1, ProRes, GIF, WebM/MKV, H.265 outside macOS and non-MP4 probing available. Without it those formats fail with an error that names the feature; `--encoder ffmpeg` does too. See `docs/media-support.md`.
+- FFmpeg and FFprobe are no longer required and the default build never runs them. FFmpeg now lives behind the optional `ffmpeg-cli` cargo feature (`rust-motion-rasterizer`, `-media`, `-renderer`, `-composition`, `-cli`), which keeps VP9, AV1, ProRes, GIF, WebM/MKV, H.265 outside macOS and non-MP4 probing available. Without it those formats fail with an error that names the feature; `--encoder ffmpeg` does too. See `docs/user-guide/media-support.md`.
 - `rust-motion doctor --json` gains an `ffmpeg_cli` field. Without the feature `ffmpeg` and `ffprobe` are always reported unavailable and are never executed.
 - The built-in encoder only writes MP4 (`.mp4`, `.m4v`, `.mov`); other output extensions are rejected instead of getting MP4 bytes.
 - `render_to_video`, `render_to_video_fallible` and `render_web_to_video_fallible` are the canonical names; `render_to_ffmpeg_pipe*` remain as aliases.
@@ -196,8 +197,8 @@
 - First-class CLI and autonomous AI agent interface with stable exit codes (0-5), machine-readable `--json` output, and `doctor`, `validate`, and `inspect` subcommands (#90).
 - Renderer conformance test suite verifying bit-exact deterministic frame evaluation across sequential, reverse, random-seek, repeated, and concurrent multi-threaded access (#89).
 - Documented backend capabilities matrix establishing native CPU rasterizer as the authoritative reference implementation (#89).
-- Security policy, untrusted input sandboxing boundaries, and dependency vulnerability reachability analysis (`docs/security.md`, #91, #32).
-- Release verification automation script (`scripts/verify-release.sh`) and reproducible release engineering runbook (`docs/release-runbook.md`, #91).
+- Security policy, untrusted input sandboxing boundaries, and dependency vulnerability reachability analysis (`docs/architecture/security.md`, #91, #32).
+- Release verification automation script (`scripts/verify-release.sh`) and reproducible release engineering runbook (`docs/development/release-runbook.md`, #91).
 - Comprehensive documentation suite including Quickstart, Hello World tutorial, CLI reference, Python guide, and 1.0 Migration Guide (#92).
 
 ## 0.3.0 - 2026-10-13

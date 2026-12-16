@@ -19,7 +19,7 @@ cargo build -p rust-motion-cli
 cargo run -p rust-motion-cli -- --help
 ```
 
-[docs/quickstart.md](docs/quickstart.md) walks through a first render.
+[docs/user-guide/quickstart.md](docs/user-guide/quickstart.md) walks through a first render.
 
 ## Before opening a pull request
 
@@ -43,7 +43,7 @@ Depending on the change, also run:
   `cargo bench -p <crate> --bench micro -- --save-baseline base` on the base commit, then
   `-- --baseline base` on yours. Include the numbers and the machine in the pull request.
 
-[docs/ci.md](docs/ci.md) lists everything CI runs.
+[docs/development/ci.md](docs/development/ci.md) lists everything CI runs.
 
 ## Pull requests
 
