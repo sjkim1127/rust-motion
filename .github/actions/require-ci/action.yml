@@ -20,7 +20,7 @@ inputs:
       Test (ubuntu-latest)
       Test (macos-latest)
       Test (windows-latest)
-      TypeScript SDK
+      Remotion Bridge
       WebAssembly (WASM Engine & Browser Canvas)
       GPU backend (linux-lavapipe)
       GPU backend (windows-warp)

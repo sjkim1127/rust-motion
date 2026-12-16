@@ -71,7 +71,7 @@ passing.
 | L2 | `cargo deny check licenses bans sources` and `cargo audit` (`security.yml`) | dependency changes |
 | L2 | `cargo semver-checks check-release -p <crate>` | public API changes; enforced by `release.yml` before publishing |
 | L3 | `cargo bench -p <crate> --bench micro`, and the `gpu_profile` A/B in `benchmark.yml` | performance changes |
-| L4 | `extended.yml`: coverage, Miri (`cargo +nightly miri test -p rust-motion-ts --test ffi`) and fuzzing (`cargo +nightly fuzz run <target>` in `crates/<crate>`) | weekly; run the matching part locally when changing `unsafe` code or a parser |
+| L4 | `extended.yml`: coverage and fuzzing (`cargo +nightly fuzz run <target>` in `crates/<crate>`) | weekly; run the matching part locally when changing a parser |
 | L5 | `e2e.yml`, `visual.yml` and the release gates in `release.yml` | every PR in CI; releases |
 
 CI runs L0, L1, the dependency checks and a smoke run of every micro-benchmark on each pull
@@ -90,8 +90,7 @@ only. `cargo bench-smoke` runs only the micro-benchmark smoke run. Tests run thr
   benchmark, the inputs, the machine, the before and after numbers, and the spread between runs.
   Hosted CI runners have no GPU, so GPU numbers must come from a hardware adapter.
 - New or changed `unsafe` code needs a `// SAFETY:` comment that says why it is sound, and a test that
-  exercises it; CPU-side `unsafe` code also runs under Miri in `extended.yml`. Prefer `bytemuck`
-  over pointer casts for GPU buffers.
+  exercises it. Prefer `bytemuck` over pointer casts for GPU buffers.
 - Tests and benchmarks use fixed seeds and pinned inputs. Correctness must not depend on wall
   clock time or thread scheduling.
 - Fixtures that are regenerated from our own implementation are rewritten with

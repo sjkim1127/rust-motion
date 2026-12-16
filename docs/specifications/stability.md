@@ -24,7 +24,6 @@ Changes to these surfaces will be strictly backward-compatible across minor and 
 | **Project Schema** | `rust-motion-project` | `Project`, `ProjectSettings`, `Track`, `Clip`, `Asset`, `NamedTimeEvent`, project file loading, editing, saving, and local asset resolution. |
 | **Renderer** | `rust-motion-renderer` | Headless render invocation, render options, frame progress callbacks, and cancellation signals. |
 | **CLI** | `rust-motion-cli` (`rust-motion`) | Stable commands: `render`, `render-project`, `validate`, `inspect`, `doctor`, `probe`, `serve`. Stable JSON modes and exit codes. |
-| **TypeScript Bindings** | `rust-motion-ts` (`@rust-motion/remotion`) | Remotion-compatible TypeScript hooks, components, interpolation, springs, and renderer bridge. |
 | **Python Bindings** | `rust-motion` (PyPI) | Python module exports, composition contexts, project rendering functions, and CLI invocation. |
 
 ### 2.2 Experimental Capabilities
@@ -33,6 +32,7 @@ Features marked experimental may evolve across minor releases based on community
 
 - **GPU Renderer (`wgpu_backend`)**: Hardware-accelerated texture rasterization and pipeline passes are operational but subject to driver variation. The native CPU rasterizer remains the reference implementation for 1.x.
 - **Browser Worker Transport (`web_backend`)**: Headless WebCodecs execution via external browser workers.
+- **Remotion Compatibility Bridge (`rust-motion remotion ...`)**: Delegates bundling and rendering to the official Remotion packages installed in a user project via Node.js. It requires Node.js, Remotion and Remotion's browser prerequisites; the native Rust renderer is not used in this mode. See [Remotion compatibility bridge](../user-guide/remotion-compat.md).
 - **Remotion Transpiler (`rust-motion migrate`)**: Heuristic migration scaffolding for Remotion `.tsx` files.
 - **Experimental CLI flags**: Any argument prefixed or documented with `[EXPERIMENTAL]`.
 
@@ -70,7 +70,8 @@ Before any stable API is removed or replaced in future major versions:
 - **Windows**: `x86_64-pc-windows-msvc` (Windows 10+).
 
 ### 4.4 External Runtime Dependencies
-- No external program is required. H.264 MP4 output (with AAC audio), H.264 and HEVC MP4 input, still images and the pure-Rust codec crates (`rust-motion-h264enc`, `rust-motion-h264dec`, `rust-motion-hevc`, `rust-motion-aacenc`, `rust-motion-apv`, `rust-motion-dng`, `rust-motion-mxf`) work without FFmpeg. The optional `ffmpeg-cli` cargo feature adds FFmpeg-backed VP9, AV1, ProRes, GIF and WebM/MKV support and needs **FFmpeg 4.4+** with `ffprobe` on `PATH`; it is not part of the stable default build. See [Codec and container support](../user-guide/media-support.md).
+- No external program is required for native Rust/Rhai/Python renders. H.264 MP4 output (with AAC audio), H.264 and HEVC MP4 input, still images and the pure-Rust codec crates (`rust-motion-h264enc`, `rust-motion-h264dec`, `rust-motion-hevc`, `rust-motion-aacenc`, `rust-motion-apv`, `rust-motion-dng`, `rust-motion-mxf`) work without FFmpeg. The optional `ffmpeg-cli` cargo feature adds FFmpeg-backed VP9, AV1, ProRes, GIF and WebM/MKV support and needs **FFmpeg 4.4+** with `ffprobe` on `PATH`; it is not part of the stable default build. See [Codec and container support](../user-guide/media-support.md).
+- The optional Remotion compatibility bridge (`rust-motion remotion ...`) needs Node.js 18+, `@remotion/bundler` and `@remotion/renderer` installed in the user's project (plus Remotion's browser and media prerequisites). Those are not required by the default build and are not bundled with Rust Motion; see [Remotion compatibility bridge](../user-guide/remotion-compat.md).
 
 ## 5. Compatibility & Reference Matrix
 - See [`docs/specifications/compatibility-matrix.md`](compatibility-matrix.md) for the complete Remotion 4.0.495 / 4.0.535 package compatibility table, Motion Canvas / Manim / MoviePy / Blender VSE gap closure inventory, and the native pure-Rust creative suite module directory.

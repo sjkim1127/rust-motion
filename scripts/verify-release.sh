@@ -49,27 +49,14 @@ else
     echo "WARN: $PYPROJECT_PATH not found"
 fi
 
-# 4. Verify TypeScript package.json version
-TS_PACKAGE_PATH="crates/ts/package.json"
-if [ -f "$TS_PACKAGE_PATH" ]; then
-    TS_VERSION=$(grep -m 1 '"version":' "$TS_PACKAGE_PATH" | sed -E 's/.*"version": *"([^"]+)".*/\1/')
-    if [ "$TS_VERSION" != "$WORKSPACE_VERSION" ]; then
-        echo "ERROR: $TS_PACKAGE_PATH has version '$TS_VERSION', expected '$WORKSPACE_VERSION'"
-        exit 1
-    fi
-    echo "✓ TypeScript package.json matches $WORKSPACE_VERSION"
-else
-    echo "WARN: $TS_PACKAGE_PATH not found"
-fi
-
-# 5. Verify CHANGELOG.md has an entry for this version
+# 4. Verify CHANGELOG.md has an entry for this version
 if grep -qE "## \[?$WORKSPACE_VERSION\]?" CHANGELOG.md; then
     echo "✓ CHANGELOG.md contains release entry for $WORKSPACE_VERSION"
 else
     echo "WARN: CHANGELOG.md missing heading for $WORKSPACE_VERSION"
 fi
 
-# 6. Verify Cargo metadata and compilation
+# 5. Verify Cargo metadata and compilation
 echo "Checking workspace compilation..."
 cargo check --workspace --quiet
 echo "✓ Workspace cargo check succeeded"
