@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "width": 1920,
+  "height": 1080,
+  "fps": { "num": 30, "den": 1 },
+  "duration_frames": 120,
+  "background": "#101010",
+  "nodes": [
+    {
+      "kind": "group",
+      "id": "hero",
+      "transform": {
+        "translate_x": 120,
+        "translate_y": 0,
+        "scale_x": 1,
+        "scale_y": 1,
+        "rotate": 0,
+        "origin_x": 0,
+        "origin_y": 0
+      },
+      "opacity": 0.9,
+      "children": [
+        {
+          "kind": "shape",
+          "id": "logo",
+          "geometry": {
+            "kind": "circle",
+            "cx": 960,
+            "cy": 540,
+            "radius": 120
+          },
+          "fill": { "color": "#ff4d8d" },
+          "stroke": {
+            "color": "#ffffff",
+            "width": 8,
+            "cap": "round",
+            "join": "round"
+          }
+        },
+        {
+          "kind": "shape",
+          "id": "wave",
+          "geometry": {
+            "kind": "path",
+            "commands": [
+              { "op": "move", "x": 0, "y": 720 },
+              { "op": "cubic", "c1x": 240, "c1y": 600, "c2x": 480, "c2y": 840, "x": 720, "y": 720 },
+              { "op": "quad", "cx": 960, "cy": 560, "x": 1200, "y": 720 },
+              { "op": "close" }
+            ]
+          },
+          "fill": { "color": "#6ee7ff", "rule": "evenodd" }
+        }
+      ]
+    }
+  ],
+  "animations": [
+    {
+      "target": "logo",
+      "tracks": [
+        {
+          "channel": "opacity",
+          "keyframes": [
+            { "frame": 0, "value": 0, "easing": "ease_out" },
+            { "frame": 30, "value": 1 }
+          ]
+        },
+        {
+          "channel": "translate_x",
+          "keyframes": [
+            { "frame": 0, "value": 0, "easing": "ease_in_out" },
+            { "frame": 90, "value": 120 }
+          ]
+        },
+        {
+          "channel": "fill_color",
+          "keyframes": [
+            { "frame": 0, "value": "#ff4d8d", "easing": "ease_in_out" },
+            { "frame": 60, "value": "#6ee7ff" }
+          ]
+        }
+      ]
+    }
+  ]
+}

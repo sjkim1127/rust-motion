@@ -1,0 +1,24 @@
+[package]
+name        = "rust-motion-vex"
+description = "VEX (experimental): a typed, agent-friendly vector graphics and motion IR, compiler, and binary container"
+version.workspace  = true
+edition.workspace  = true
+authors.workspace  = true
+license.workspace  = true
+repository.workspace = true
+readme.workspace   = true
+
+[dependencies]
+serde      = { workspace = true }
+serde_json = { workspace = true }
+sha2       = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+
+[[bench]]
+name    = "micro"
+harness = false
+
+[lints]
+workspace = true

@@ -112,6 +112,28 @@ Props may refer to a declared local asset with `asset://<id>`; CLI and Tauri
 resolve that URI through the manifest before rendering and restore portable
 relative paths when saving the project.
 
+## Vector graphics and motion IR (VEX, experimental)
+
+For agent-authored vector graphics, Rust Motion provides the experimental `rust-motion vector`
+CLI over the typed VEX IR (crate `rust-motion-vex`):
+
+```sh
+rust-motion vector check scene.vext --json
+rust-motion vector compile scene.vext --output scene.vex --json
+rust-motion vector inspect scene.vex --json
+rust-motion vector fmt scene.vext --write --json
+```
+
+Sources are a small declarative DSL (`.vext`) or typed JSON HIR (`.vex.json`, schema
+`schemas/vex-hir-v1.schema.json`). Both validate to the same HIR with stable `VEX_*` diagnostic
+codes, optional hints and source spans. The compiler emits a deterministic, versioned and
+checksummed VEX v1 binary (`.vex`) with section offsets/sizes and SHA-256 hashes reported by
+`compile --json` and `inspect --json`. There is no XML, CSS, DOM, URL, script or network surface,
+and there are no external resources. Integer-frame keyframes and frame evaluation are pure and
+order-independent, so frames can be evaluated in parallel. P0 provides IR/compiler/format and
+resolved frame draws; CPU pixel rendering into Rust Motion's native scene pipeline is the next
+milestone. See the [VEX v1 specification](vex-v1.md) and [vector IR guide](../user-guide/vector-ir.md).
+
 ## Job lifecycle
 
 1. Submit the project with `submit_project` (when assets are already resolved),
