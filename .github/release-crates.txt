@@ -34,5 +34,6 @@ rust-motion-captions
 rust-motion-charts
 rust-motion-media
 rust-motion-shapes
+rust-motion-vex
 rust-motion-cli
 rust-motion-transitions
