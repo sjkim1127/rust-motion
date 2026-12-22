@@ -1,7 +1,7 @@
 use super::types::*;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub(crate) const RING_BUFFER_SIZE: usize = 2;
 
@@ -11,7 +11,10 @@ pub(crate) struct GpuFrameSlot {
     pub(crate) texture_view: wgpu::TextureView,
     pub(crate) _msaa_texture: wgpu::Texture,
     pub(crate) msaa_view: wgpu::TextureView,
-    pub(crate) readback: wgpu::Buffer,
+    /// Allocated lazily so offscreen layers and GPU-native (`readback: false`)
+    /// streams do not reserve an unused full-frame `MAP_READ` staging buffer.
+    readback: OnceLock<wgpu::Buffer>,
+    readback_size: u64,
     pub(crate) bytes_per_row: u32,
     pub(crate) query_set: Option<wgpu::QuerySet>,
     pub(crate) query_resolve_buffer: Option<wgpu::Buffer>,
@@ -19,6 +22,23 @@ pub(crate) struct GpuFrameSlot {
 }
 
 impl GpuFrameSlot {
+    /// Return the staging readback buffer, allocating it on first CPU readback.
+    pub(crate) fn readback(&self, device: &wgpu::Device) -> &wgpu::Buffer {
+        self.readback.get_or_init(|| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("gpu_readback_buffer"),
+                size: self.readback_size,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            })
+        })
+    }
+
+    /// Return the staging readback buffer only if one has already been allocated.
+    pub(crate) fn existing_readback(&self) -> Option<&wgpu::Buffer> {
+        self.readback.get()
+    }
+
     pub(crate) fn new(
         device: &wgpu::Device,
         width: u32,
@@ -61,12 +81,7 @@ impl GpuFrameSlot {
         });
         let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let readback = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("gpu_readback_buffer"),
-            size: (bytes_per_row * height) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+        let readback_size = u64::from(bytes_per_row) * u64::from(height);
 
         let (query_set, query_resolve_buffer, query_readback_buffer) = if supports_timestamps {
             let qs = device.create_query_set(&wgpu::QuerySetDescriptor {
@@ -96,7 +111,8 @@ impl GpuFrameSlot {
             texture_view,
             _msaa_texture: msaa_texture,
             msaa_view,
-            readback,
+            readback: OnceLock::new(),
+            readback_size,
             bytes_per_row,
             query_set,
             query_resolve_buffer,
@@ -107,27 +123,43 @@ impl GpuFrameSlot {
 
 /// Double-buffered GPU ring buffer per resolution.
 ///
-/// Keeps two independent `GpuFrameSlot` instances alive so that the GPU can
-/// render frame N into slot 1 while the CPU reads back frame N-1 from slot 0.
+/// Slots are allocated lazily so single-frame renders only allocate slot 0
+/// (halving cold-start VRAM and buffer creation), while streaming allocates
+/// slot 1 when frame N+1 overlaps frame N's readback.
 pub(crate) struct GpuFrameResources {
-    pub(crate) slots: [GpuFrameSlot; RING_BUFFER_SIZE],
+    slots: [OnceLock<GpuFrameSlot>; RING_BUFFER_SIZE],
+    width: u32,
+    height: u32,
+    supports_timestamps: bool,
     pub(crate) active_index: usize,
 }
 
 impl GpuFrameResources {
     pub(crate) fn new(
-        device: &wgpu::Device,
+        _device: &wgpu::Device,
         width: u32,
         height: u32,
         supports_timestamps: bool,
     ) -> Self {
         Self {
-            slots: [
-                GpuFrameSlot::new(device, width, height, supports_timestamps),
-                GpuFrameSlot::new(device, width, height, supports_timestamps),
-            ],
+            slots: [OnceLock::new(), OnceLock::new()],
+            width,
+            height,
+            supports_timestamps,
             active_index: 0,
         }
+    }
+
+    /// Return slot `idx`, creating its textures and readback buffers on first use.
+    pub(crate) fn slot(&self, device: &wgpu::Device, idx: usize) -> &GpuFrameSlot {
+        self.slots[idx].get_or_init(|| {
+            GpuFrameSlot::new(device, self.width, self.height, self.supports_timestamps)
+        })
+    }
+
+    /// Return an already-initialized slot without triggering allocation.
+    pub(crate) fn existing_slot(&self, idx: usize) -> Option<&GpuFrameSlot> {
+        self.slots[idx].get()
     }
 }
 

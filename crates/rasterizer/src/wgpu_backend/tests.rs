@@ -5525,3 +5525,343 @@ fn stream_generates_fractal_noise_on_the_gpu() {
     assert_eq!(gpu.cpu_island_frames(), 0);
     assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
 }
+
+#[test]
+fn gpu_compute_lut3d_layer_matches_cpu_without_fallback() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping GPU LUT3D test");
+        return;
+    };
+    let cpu = TinySkiaBackend::headless();
+    let cfg = FrameConfig::new(128, 96, 0, 30.0);
+
+    for tetrahedral in [false, true] {
+        let scene = Scene {
+            nodes: vec![
+                SceneNode::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 128.0,
+                    h: 96.0,
+                    fill: Color::rgb(24, 30, 46),
+                    stroke: None,
+                    stroke_width: 0.0,
+                    corner_radius: 0.0,
+                },
+                SceneNode::Layer {
+                    opacity: 0.9,
+                    blend_mode: crate::scene::BlendMode::Normal,
+                    clip: None,
+                    mask: None,
+                    mask_mode: crate::scene::MaskMode::Alpha,
+                    filters: vec![crate::scene::SceneFilter::Lut3D {
+                        cube_content: "kodak_portra_400".into(),
+                        amount: 0.85,
+                        tetrahedral,
+                    }],
+                    shadow: None,
+                    children: vec![
+                        SceneNode::Rect {
+                            x: 12.0,
+                            y: 12.0,
+                            w: 44.0,
+                            h: 72.0,
+                            fill: Color::rgb(230, 90, 60),
+                            stroke: None,
+                            stroke_width: 0.0,
+                            corner_radius: 0.0,
+                        },
+                        SceneNode::Rect {
+                            x: 68.0,
+                            y: 12.0,
+                            w: 48.0,
+                            h: 72.0,
+                            fill: Color::rgba(40, 180, 210, 200),
+                            stroke: None,
+                            stroke_width: 0.0,
+                            corner_radius: 0.0,
+                        },
+                    ],
+                },
+            ],
+        };
+        let expected = cpu.render_frame(&scene, &cfg).unwrap();
+        let actual = gpu.render_frame(&scene, &cfg).unwrap();
+        let (max, mean) = byte_diff(actual.as_raw(), expected.as_raw());
+        assert!(
+            max <= 2 && mean < 0.5,
+            "LUT3D (tetrahedral={tetrahedral}) diff too high: max={max}, mean={mean:.3}"
+        );
+    }
+    assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+    assert_eq!(gpu.cpu_island_frames(), 0);
+    assert!(gpu.compute_pass_count() >= 2);
+}
+
+#[test]
+fn gpu_compute_resample_matches_cpu_reference() {
+    use crate::render_ir::{
+        CapabilityFlags, ClearOp, ColorMetadata, CpuReferenceExecutor, ExecutionPlan, PassId,
+        PassNode, PassOp, PixelFormat, RenderExecutor, RenderGraph, ResourceDesc, ResourceId,
+        ResourceLifetime, TextureUsage, KERNEL_RESAMPLE, RESAMPLE_MODE_BICUBIC,
+        RESAMPLE_MODE_BILINEAR,
+    };
+
+    let Ok(wgpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping GPU resample test");
+        return;
+    };
+    let cpu_backend = TinySkiaBackend::headless();
+    let cpu_exec = CpuReferenceExecutor::new(&cpu_backend);
+
+    let make_desc =
+        |id: u32, label: &str, w: u32, h: u32, lifetime: ResourceLifetime| ResourceDesc {
+            id: ResourceId(id),
+            label: label.into(),
+            width: w,
+            height: h,
+            format: PixelFormat::Rgba8Unorm,
+            color: ColorMetadata::srgb_premultiplied(),
+            sample_count: 1,
+            usage: TextureUsage::RENDER_TARGET
+                .union(TextureUsage::STORAGE)
+                .union(TextureUsage::SAMPLED)
+                .union(TextureUsage::COPY_SRC),
+            lifetime,
+        };
+
+    for (sw, sh, dw, dh, mode) in [
+        (16, 12, 48, 36, RESAMPLE_MODE_BILINEAR),
+        (16, 12, 48, 36, RESAMPLE_MODE_BICUBIC),
+        (40, 30, 17, 13, RESAMPLE_MODE_BILINEAR),
+        (40, 30, 17, 13, RESAMPLE_MODE_BICUBIC),
+    ] {
+        let mut graph = RenderGraph::new(dw, dh);
+        graph.add_resource(make_desc(0, "out", dw, dh, ResourceLifetime::Output));
+        graph.add_resource(make_desc(1, "src", sw, sh, ResourceLifetime::Transient));
+        graph.set_output(ResourceId(0));
+        graph.add_pass(PassNode {
+            id: PassId(0),
+            label: "pattern".into(),
+            op: PassOp::Raster2D {
+                scene: Scene {
+                    nodes: vec![
+                        SceneNode::Rect {
+                            x: 0.0,
+                            y: 0.0,
+                            w: sw as f32 * 0.5,
+                            h: sh as f32,
+                            fill: Color::rgb(230, 80, 50),
+                            stroke: None,
+                            stroke_width: 0.0,
+                            corner_radius: 0.0,
+                        },
+                        SceneNode::Rect {
+                            x: sw as f32 * 0.5,
+                            y: 0.0,
+                            w: sw as f32 * 0.5,
+                            h: sh as f32 * 0.5,
+                            fill: Color::rgba(40, 190, 220, 180),
+                            stroke: None,
+                            stroke_width: 0.0,
+                            corner_radius: 0.0,
+                        },
+                    ],
+                },
+                clear: ClearOp::Clear(Color::TRANSPARENT),
+                path_mask: None,
+            },
+            reads: Vec::new(),
+            writes: vec![ResourceId(1)],
+            order_deps: Vec::new(),
+            required_capabilities: CapabilityFlags::RASTER_2D_ANALYTIC,
+        });
+        graph.add_pass(PassNode {
+            id: PassId(1),
+            label: "resample".into(),
+            op: PassOp::Compute {
+                kernel: KERNEL_RESAMPLE.into(),
+                workgroups: [dw.div_ceil(8), dh.div_ceil(8), 1],
+                params: vec![mode],
+            },
+            reads: vec![ResourceId(1)],
+            writes: vec![ResourceId(0)],
+            order_deps: Vec::new(),
+            required_capabilities: CapabilityFlags::COMPUTE_PASS,
+        });
+
+        let plan = ExecutionPlan::compile(graph).unwrap();
+        let cfg = FrameConfig::new(dw, dh, 0, 30.0);
+        let (cpu_img, _) = cpu_exec.execute_plan(&plan, &cfg).unwrap();
+        let (gpu_img, gpu_report) = wgpu.execute_plan(&plan, &cfg).unwrap();
+        assert_eq!(gpu_report.compute_passes, 1);
+        let (max, _) = byte_diff(gpu_img.as_raw(), cpu_img.as_raw());
+        assert!(
+            max <= 1,
+            "resample {sw}x{sh}->{dw}x{dh} mode={mode}: max diff {max}"
+        );
+    }
+}
+
+#[test]
+fn gpu_shadow_and_ca_layers_use_halo_bounded_cpu_islands() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping halo island GPU test");
+        return;
+    };
+    let cpu = TinySkiaBackend::headless();
+    let cfg = FrameConfig::new(256, 192, 0, 30.0);
+    let full_pixels = u64::from(cfg.width) * u64::from(cfg.height);
+
+    let shadow_scene = Scene {
+        nodes: vec![
+            SceneNode::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 256.0,
+                h: 192.0,
+                fill: Color::rgb(18, 24, 40),
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: 0.0,
+            },
+            SceneNode::Layer {
+                opacity: 1.0,
+                blend_mode: crate::scene::BlendMode::Normal,
+                clip: None,
+                mask: None,
+                mask_mode: crate::scene::MaskMode::Alpha,
+                filters: Vec::new(),
+                shadow: Some(crate::scene::SceneShadow {
+                    offset_x: 6.0,
+                    offset_y: 8.0,
+                    blur_sigma: 3.0,
+                    color: Color::rgba(0, 0, 0, 180),
+                }),
+                children: vec![SceneNode::Rect {
+                    x: 40.0,
+                    y: 40.0,
+                    w: 48.0,
+                    h: 32.0,
+                    fill: Color::rgb(230, 90, 60),
+                    stroke: None,
+                    stroke_width: 0.0,
+                    corner_radius: 0.0,
+                }],
+            },
+        ],
+    };
+
+    let ca_scene = Scene {
+        nodes: vec![
+            SceneNode::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 256.0,
+                h: 192.0,
+                fill: Color::rgb(18, 24, 40),
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: 0.0,
+            },
+            SceneNode::Layer {
+                opacity: 1.0,
+                blend_mode: crate::scene::BlendMode::Normal,
+                clip: None,
+                mask: None,
+                mask_mode: crate::scene::MaskMode::Alpha,
+                filters: vec![crate::scene::SceneFilter::ChromaticAberration {
+                    offset_x: 4.0,
+                    offset_y: 2.0,
+                    angle_rad: 0.4,
+                }],
+                shadow: None,
+                children: vec![SceneNode::Rect {
+                    x: 60.0,
+                    y: 50.0,
+                    w: 40.0,
+                    h: 40.0,
+                    fill: Color::rgb(220, 220, 220),
+                    stroke: None,
+                    stroke_width: 0.0,
+                    corner_radius: 0.0,
+                }],
+            },
+        ],
+    };
+
+    for (expected_islands, name, scene) in [(1, "shadow", &shadow_scene), (2, "ca", &ca_scene)] {
+        let before_pixels = gpu.cpu_island_pixels();
+        let expected = cpu.render_frame(scene, &cfg).unwrap();
+        let actual = gpu.render_frame(scene, &cfg).unwrap();
+        let delta_pixels = gpu.cpu_island_pixels() - before_pixels;
+        assert_eq!(gpu.render_stats().cpu_fallback_frames, 0, "{name}");
+        assert_eq!(gpu.cpu_island_frames(), expected_islands, "{name}");
+        assert!(
+            delta_pixels > 0 && delta_pixels < full_pixels,
+            "{name}: expected 0 < island pixels ({delta_pixels}) < {full_pixels}"
+        );
+        let (max, _) = byte_diff(actual.as_raw(), expected.as_raw());
+        assert!(max <= 2, "{name} island diff too high: {max}");
+    }
+}
+
+#[test]
+fn offscreen_layer_and_gpu_native_slots_do_not_allocate_readback_buffer() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping lazy readback test");
+        return;
+    };
+    let layer = gpu.offscreen_layer_slot(128, 96);
+    assert!(
+        layer.lock().unwrap().existing_readback().is_none(),
+        "offscreen layer slot must not eagerly allocate a readback buffer"
+    );
+
+    let scene = Scene {
+        nodes: vec![SceneNode::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 128.0,
+            h: 96.0,
+            fill: Color::rgb(40, 120, 220),
+            stroke: None,
+            stroke_width: 0.0,
+            corner_radius: 0.0,
+        }],
+    };
+    gpu.render_frame_gpu(&scene, &FrameConfig::new(128, 96, 0, 30.0), |_, w, h| {
+        assert_eq!((w, h), (128, 96));
+    })
+    .unwrap();
+    let pool = gpu.frame_resources.lock().unwrap();
+    let res = pool.get(&(128, 96)).unwrap().lock().unwrap();
+    assert!(res.existing_slot(0).unwrap().existing_readback().is_none());
+    assert!(
+        res.existing_slot(1).is_none(),
+        "single-frame render_frame_gpu must not allocate ring slot 1"
+    );
+}
+
+#[test]
+fn lut3d_table_buffer_cache_reuses_gpu_buffer() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping LUT3D cache test");
+        return;
+    };
+    let lut = crate::lut3d::Lut3d::kodak_portra_400();
+    let params = crate::render_ir::decode_lut3d_params(&crate::render_ir::encode_lut3d_params(
+        &lut, 1.0, true,
+    ))
+    .unwrap();
+    let lut3d = gpu
+        .ctx
+        .compute
+        .lut3d(&gpu.ctx.device, gpu.ctx.pipeline_cache());
+    let first = lut3d.table_buffer(&gpu.ctx.device, &params);
+    let second = lut3d.table_buffer(&gpu.ctx.device, &params);
+    assert!(
+        Arc::ptr_eq(&first, &second),
+        "identical LUT must reuse cached GPU buffer"
+    );
+}

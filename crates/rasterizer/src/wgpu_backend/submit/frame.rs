@@ -256,7 +256,7 @@ impl WgpuBackend {
                     })],
                     ..Default::default()
                 });
-                mask_pass.set_pipeline(&self.ctx.path_mask_pipeline);
+                mask_pass.set_pipeline(self.ctx.path_mask_pipeline());
                 mask_pass.set_bind_group(0, &globals_bg, &[]);
                 mask_pass.set_bind_group(1, &instance_bg, &[]);
                 mask_pass.set_bind_group(2, dummy_image_bg, &[]);
@@ -335,24 +335,20 @@ impl WgpuBackend {
                             {
                                 i += 1;
                             }
-                            let pipeline = match commands[start].instance().kind_data[2] {
-                                1 => &self.ctx.multiply_pipeline,
-                                2 => &self.ctx.screen_pipeline,
-                                3 | 4 => &self.ctx.backdrop_blend_pipeline,
-                                _ => &self.ctx.pipeline,
-                            };
+                            let pipeline = self.ctx.blend_pipeline(
+                                commands[start].instance().kind_data[2],
+                                super::context::DrawPipelineSlot::Analytic,
+                            );
                             pass.set_pipeline(pipeline);
                             pass.draw(0..6, start as u32..i as u32);
                         }
                         DrawCommand::Mesh { indices, .. } => {
                             let (vb, ib) =
                                 mesh_buffers[i].as_ref().expect("mesh buffers allocated");
-                            let pipeline = match commands[i].instance().kind_data[2] {
-                                1 => &self.ctx.multiply_mesh_pipeline,
-                                2 => &self.ctx.screen_mesh_pipeline,
-                                3 | 4 => &self.ctx.backdrop_blend_mesh_pipeline,
-                                _ => &self.ctx.mesh_pipeline,
-                            };
+                            let pipeline = self.ctx.blend_pipeline(
+                                commands[i].instance().kind_data[2],
+                                super::context::DrawPipelineSlot::Mesh,
+                            );
                             pass.set_pipeline(pipeline);
                             pass.set_vertex_buffer(0, vb.slice(..));
                             pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
@@ -367,21 +363,17 @@ impl WgpuBackend {
                         | DrawCommand::AudioVisualizer { .. }
                         | DrawCommand::Text { .. } => {
                             if matches!(commands[i], DrawCommand::Text { .. }) {
-                                let pipeline = match commands[i].instance().kind_data[2] {
-                                    1 => &self.ctx.multiply_text_pipeline,
-                                    2 => &self.ctx.screen_text_pipeline,
-                                    3 | 4 => &self.ctx.backdrop_blend_text_pipeline,
-                                    _ => &self.ctx.text_pipeline,
-                                };
+                                let pipeline = self.ctx.blend_pipeline(
+                                    commands[i].instance().kind_data[2],
+                                    super::context::DrawPipelineSlot::Text,
+                                );
                                 pass.set_pipeline(pipeline);
                                 pass.set_bind_group(2, &atlas_resource.bind_group, &[]);
                             } else {
-                                let pipeline = match commands[i].instance().kind_data[2] {
-                                    1 => &self.ctx.multiply_image_pipeline,
-                                    2 => &self.ctx.screen_image_pipeline,
-                                    3 | 4 => &self.ctx.backdrop_blend_image_pipeline,
-                                    _ => &self.ctx.image_pipeline,
-                                };
+                                let pipeline = self.ctx.blend_pipeline(
+                                    commands[i].instance().kind_data[2],
+                                    super::context::DrawPipelineSlot::Image,
+                                );
                                 pass.set_pipeline(pipeline);
                                 pass.set_bind_group(
                                     2,
@@ -467,11 +459,12 @@ impl WgpuBackend {
             }
         }
 
-        if readback {
+        let readback_buf = readback.then(|| slot.readback(device));
+        if let Some(buffer) = readback_buf {
             encoder.copy_texture_to_buffer(
                 slot.texture.as_image_copy(),
                 wgpu::ImageCopyBuffer {
-                    buffer: &slot.readback,
+                    buffer,
                     layout: wgpu::ImageDataLayout {
                         offset: 0,
                         bytes_per_row: Some(slot.bytes_per_row),
@@ -516,9 +509,9 @@ impl WgpuBackend {
             None
         };
 
-        let rx = if readback {
+        let rx = if let Some(buffer) = readback_buf {
             let (tx, rx) = std::sync::mpsc::channel();
-            slot.readback
+            buffer
                 .slice(..)
                 .map_async(wgpu::MapMode::Read, move |result| {
                     let _ = tx.send(result);

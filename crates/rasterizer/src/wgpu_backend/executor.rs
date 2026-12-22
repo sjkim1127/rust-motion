@@ -2,10 +2,11 @@
 
 use super::*;
 use crate::render_ir::{
-    lower_scene_to_plan, shader_inline_opacity_supported, CapabilityFlags, ClearOp, ExecutionError,
-    ExecutionPlan, ExecutionReport, ExecutorCapabilities, LowerOptions, PassId, PassOp,
-    PixelFormat, RenderExecutor, ResourceId, KERNEL_COLOR_MATRIX, KERNEL_SEPARABLE_BOX_BLUR_H,
-    KERNEL_SEPARABLE_BOX_BLUR_V,
+    decode_lut3d_params, lower_scene_to_plan, shader_inline_opacity_supported, CapabilityFlags,
+    ClearOp, ExecutionError, ExecutionPlan, ExecutionReport, ExecutorCapabilities, LowerOptions,
+    PassId, PassOp, PixelFormat, RenderExecutor, ResourceId, KERNEL_COLOR_MATRIX, KERNEL_LUT_3D,
+    KERNEL_RESAMPLE, KERNEL_SEPARABLE_BOX_BLUR_H, KERNEL_SEPARABLE_BOX_BLUR_V,
+    RESAMPLE_MODE_BILINEAR,
 };
 use crate::scene::Color;
 use tiny_skia::Pixmap;
@@ -140,12 +141,11 @@ impl WgpuBackend {
                 })
                 .clone()
         };
-        let mut res = resource
+        let res = resource
             .lock()
             .map_err(|_| RasterError::Init("GPU frame resource mutex poisoned".into()))?;
 
-        let slot_idx = res.active_index % RING_BUFFER_SIZE;
-        res.active_index = res.active_index.wrapping_add(1);
+        let slot_idx = 0;
 
         let submitted = self.submit_frame_to_slot(FrameSubmission {
             commands: &commands,
@@ -153,7 +153,7 @@ impl WgpuBackend {
             width,
             height,
             sampling_fps: config.fps,
-            slot: &res.slots[slot_idx],
+            slot: res.slot(&self.ctx.device, slot_idx),
             shader_suffix,
             readback: true,
         })?;
@@ -522,6 +522,8 @@ impl WgpuBackend {
                         KERNEL_SEPARABLE_BOX_BLUR_H
                             | KERNEL_SEPARABLE_BOX_BLUR_V
                             | KERNEL_COLOR_MATRIX
+                            | KERNEL_LUT_3D
+                            | KERNEL_RESAMPLE
                     ) {
                         return Err(ExecutionError::UnsupportedCapability {
                             backend: "wgpu",
@@ -545,7 +547,9 @@ impl WgpuBackend {
                             })
                         }
                     };
-                    if src_surf.width != dst_surf.width || src_surf.height != dst_surf.height {
+                    if kernel != KERNEL_RESAMPLE
+                        && (src_surf.width != dst_surf.width || src_surf.height != dst_surf.height)
+                    {
                         return Err(ExecutionError::SubmissionFailed {
                             pass: pid,
                             reason: "Compute source and destination dimensions must match".into(),
@@ -586,6 +590,33 @@ impl WgpuBackend {
                                 src_surf.width,
                                 src_surf.height,
                                 &matrix,
+                            );
+                        }
+                        KERNEL_LUT_3D => {
+                            let lut = decode_lut3d_params(params).map_err(|reason| {
+                                ExecutionError::SubmissionFailed { pass: pid, reason }
+                            })?;
+                            self.encode_lut3d_compute(
+                                &mut encoder,
+                                &src_surf.view,
+                                &dst_surf.view,
+                                src_surf.width,
+                                src_surf.height,
+                                &lut,
+                            );
+                        }
+                        KERNEL_RESAMPLE => {
+                            let bicubic =
+                                params.first().copied().unwrap_or(RESAMPLE_MODE_BILINEAR) >= 0.5;
+                            self.encode_resample_compute(
+                                &mut encoder,
+                                &src_surf.view,
+                                &dst_surf.view,
+                                src_surf.width,
+                                src_surf.height,
+                                dst_surf.width,
+                                dst_surf.height,
+                                bicubic,
                             );
                         }
                         _ => {
@@ -839,6 +870,13 @@ impl WgpuBackend {
                 .fetch_add(cpu_island_pixels, Ordering::Relaxed);
             self.cpu_island_upload_bytes
                 .fetch_add(cpu_island_upload_bytes, Ordering::Relaxed);
+            if gpu_passes > 0 {
+                if let Some(first_reason) = fallback_reasons.first() {
+                    if let Ok(mut last) = self.last_cpu_fallback_reason.lock() {
+                        *last = Some(first_reason.clone());
+                    }
+                }
+            }
         }
         if gpu_passes > 0 {
             self.gpu_frame_count.fetch_add(1, Ordering::Relaxed);

@@ -614,6 +614,16 @@ pub fn all() -> Vec<Fixture> {
         fixture!("effect", "blur", Native, SAMPLING, |f, _| {
             filtered(SceneFilter::Blur { sigma: 3.0 }, f)
         }),
+        fixture!("effect", "lut_3d", Native, COLOR, |f, _| {
+            filtered(
+                SceneFilter::Lut3D {
+                    cube_content: "kodak_portra_400".into(),
+                    amount: 0.85,
+                    tetrahedral: true,
+                },
+                f,
+            )
+        }),
         fixture!("effect", "layer_shadow", Cpu, SAMPLING, |f, _| {
             scene(vec![
                 base(),

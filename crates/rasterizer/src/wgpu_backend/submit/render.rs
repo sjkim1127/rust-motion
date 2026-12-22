@@ -54,18 +54,18 @@ impl WgpuBackend {
                 })
                 .clone()
         };
-        let mut resources = resource
+        let resources = resource
             .lock()
             .map_err(|_| RasterError::Init("GPU frame resource mutex poisoned".into()))?;
-        let slot_idx = resources.active_index % RING_BUFFER_SIZE;
-        resources.active_index = resources.active_index.wrapping_add(1);
+        let slot_idx = 0;
+        let slot = resources.slot(&self.ctx.device, slot_idx);
         let submitted = self.submit_frame_to_slot(FrameSubmission {
             commands: &commands,
             path_mask: path_mask.as_ref(),
             width: config.width,
             height: config.height,
             sampling_fps: config.fps,
-            slot: &resources.slots[slot_idx],
+            slot,
             shader_suffix: None,
             readback: false,
         })?;
@@ -80,11 +80,7 @@ impl WgpuBackend {
             gpu_submit_start.elapsed().as_nanos() as u64,
             Ordering::Relaxed,
         );
-        consume(
-            &resources.slots[slot_idx].texture_view,
-            config.width,
-            config.height,
-        );
+        consume(&slot.texture_view, config.width, config.height);
         self.gpu_frame_count.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
@@ -177,7 +173,7 @@ impl WgpuBackend {
                 );
                 consume(
                     queued_frame,
-                    &resources.slots[queued_slot].texture_view,
+                    &resources.slot(&self.ctx.device, queued_slot).texture_view,
                     first.width,
                     first.height,
                 );
@@ -190,7 +186,7 @@ impl WgpuBackend {
                 width: first.width,
                 height: first.height,
                 sampling_fps: config.fps,
-                slot: &resources.slots[slot_idx],
+                slot: resources.slot(&self.ctx.device, slot_idx),
                 shader_suffix: None,
                 readback: false,
             })?;
@@ -211,7 +207,7 @@ impl WgpuBackend {
             );
             consume(
                 queued_frame,
-                &resources.slots[queued_slot].texture_view,
+                &resources.slot(&self.ctx.device, queued_slot).texture_view,
                 first.width,
                 first.height,
             );

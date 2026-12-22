@@ -813,7 +813,7 @@ impl RasterizerBackend for WgpuBackend {
                     width,
                     height,
                     sampling_fps: cfg.fps,
-                    slot: &res.slots[slot_idx],
+                    slot: res.slot(&self.ctx.device, slot_idx),
                     shader_suffix: None,
                     readback: true,
                 })?;
