@@ -138,6 +138,21 @@ async fn main() -> anyhow::Result<()> {
                 std::process::exit(failure.exit_code);
             }
         }
+        Commands::Font { command } => {
+            let json_mode = cli.json || std::env::var_os("RUST_MOTION_JSON").is_some();
+            match rust_motion_cli::font::run(command) {
+                Ok(output) if json_mode => {
+                    println!("{}", serde_json::to_string_pretty(&output.json)?);
+                }
+                Ok(output) => println!("{}", output.human),
+                Err(error) if json_mode => {
+                    let error = format!("{error:#}");
+                    println!("{}", serde_json::json!({"ok": false, "error": error}));
+                    std::process::exit(rust_motion_cli::EXIT_GENERAL_ERROR);
+                }
+                Err(error) => return Err(error),
+            }
+        }
         Commands::Remotion { node, command } => {
             let json_mode = cli.json || std::env::var_os("RUST_MOTION_JSON").is_some();
             match rust_motion_cli::remotion::execute_remotion(node, command) {

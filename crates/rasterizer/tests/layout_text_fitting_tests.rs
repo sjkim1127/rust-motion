@@ -8,7 +8,8 @@ use rust_motion_rasterizer::font::{
 };
 
 fn get_test_font() -> FontVec {
-    FontVec::try_from_vec(rust_motion_typeface::text_font()).expect("bundled font is valid")
+    FontVec::try_from_vec(rust_motion_typeface::text_font(Default::default()))
+        .expect("bundled font is valid")
 }
 
 #[test]

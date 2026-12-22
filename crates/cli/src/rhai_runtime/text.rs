@@ -3,7 +3,7 @@
 use super::*;
 
 /// Keys of a text style map that select the face, not an effect.
-const FACE_KEYS: [&str; 2] = ["font", "bold"];
+const FACE_KEYS: [&str; 3] = ["font", "bold", "weight"];
 
 const EFFECT_KEYS: [&str; 6] = [
     "stroke_color",
@@ -83,6 +83,58 @@ fn style_color(style: &Map, key: &str) -> RhaiResult<Color> {
                 .map_err(|_| runtime_error(format!("{key} must be a color string")))?,
         ),
     }
+}
+
+/// Read a whole number such as a font weight.
+fn whole_number(value: &Dynamic, name: &str) -> RhaiResult<u16> {
+    // Animated values are fractions.
+    let number = dynamic_to_finite_f32(value, name)?.round();
+    if !(0.0..=f32::from(u16::MAX)).contains(&number) {
+        return Err(runtime_error(format!("{name} is out of range: {number}")));
+    }
+    Ok(number as u16)
+}
+
+/// The weight that the `weight` or `bold` key of a style map asks for.
+fn text_weight(style: &Map) -> RhaiResult<u16> {
+    match (style.get("weight"), style.get("bold")) {
+        (Some(_), Some(_)) => Err(runtime_error(
+            "a text style takes either weight or bold, not both".into(),
+        )),
+        (Some(value), None) => {
+            let weight = whole_number(value, "weight")?;
+            if !(100..=900).contains(&weight) {
+                return Err(runtime_error(format!(
+                    "weight must be between 100 and 900, not {weight}"
+                )));
+            }
+            Ok(weight)
+        }
+        (None, Some(value)) => match value.as_bool() {
+            Ok(bold) => Ok(if bold { 700 } else { 400 }),
+            Err(_) => Err(runtime_error("bold must be true or false".into())),
+        },
+        (None, None) => Ok(400),
+    }
+}
+
+/// `typeface(#{ weight, width })`: the built-in typeface as a font path.
+pub(super) fn typeface(style: &Map) -> RhaiResult<ImmutableString> {
+    if let Some(key) = style
+        .keys()
+        .find(|key| !["weight", "width"].contains(&key.as_str()))
+    {
+        return Err(runtime_error(format!(
+            "unknown typeface key '{key}'; expected weight or width"
+        )));
+    }
+    let number = |key: &str| {
+        let value = style.get(key);
+        value.map(|value| whole_number(value, key)).transpose()
+    };
+    built_in_font_source(number("weight")?, number("width")?.unwrap_or(100))
+        .map(Into::into)
+        .map_err(|error| runtime_error(error.to_string()))
 }
 
 /// Parse a Rhai font argument: a path string or an array of ordered fallback paths.
@@ -168,26 +220,13 @@ impl SceneBuilder {
         style: Map,
     ) -> RhaiResult<()> {
         let effects = TextEffects::from_map(&style, &FACE_KEYS)?;
-        let bold = match style.get("bold") {
-            None => false,
-            Some(value) => value
-                .as_bool()
-                .map_err(|_| runtime_error("bold must be true or false".into()))?,
-        };
+        let font_weight = text_weight(&style)?;
         let font_sources = match style.get("font") {
             None => Vec::new(),
             Some(value) => parse_font_sources(value, "text style font", false)?,
         };
         let start = self.scene.nodes.len();
-        self.push_text_with_sources(
-            x,
-            y,
-            content,
-            font_size,
-            color,
-            if bold { 700 } else { 400 },
-            font_sources,
-        )?;
+        self.push_text_with_sources(x, y, content, font_size, color, font_weight, font_sources)?;
         self.apply_text_effects(security, start, &effects)
     }
 
@@ -213,17 +252,15 @@ impl SceneBuilder {
                 },
             ) = (effects.stroke, &node)
             {
-                // Synthetic bold grows the fill right and down, so the outline
-                // is centered on the thickened glyph.
-                let grow = synthetic_bold_radius(*font_weight) as f32 / 2.0;
                 if width > 0.0 && *font_size > 0.0 {
                     let d = text_outline_path_with_policy(
                         content,
-                        *x + grow,
-                        *y + grow,
+                        *x,
+                        *y,
                         *font_size,
+                        *font_weight,
                         font_sources,
-                        width + grow,
+                        width,
                         security,
                     )
                     .map_err(|error| runtime_error(format!("failed to outline text: {error}")))?;

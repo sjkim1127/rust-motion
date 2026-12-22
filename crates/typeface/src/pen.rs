@@ -4,6 +4,7 @@
 //! rings and arcs, which are given by the box they touch from the inside.
 
 use crate::outline::{Cubic, Outline, Vec2};
+use crate::style::{Style, REGULAR_BAR, REGULAR_STEM};
 
 /// Height of capital letters.
 pub(crate) const CAP: f64 = 714.0;
@@ -34,15 +35,90 @@ pub(crate) struct Pen {
     pub stem: f64,
     /// Thickness of horizontal strokes.
     pub bar: f64,
+    /// Stem and bar that the coordinates of the letters are meant for.
+    regular: Vec2,
+    /// Factor by which the result is going to be stretched sideways.
+    stretch: f64,
 }
 
+/// Outlines with less distance between their outer strokes keep the place of these strokes.
+const MIN_SPREAD: f64 = 250.0;
+
 impl Pen {
-    pub fn new(stem: f64, bar: f64) -> Self {
+    /// A pen for a letter of the given style that is drawn at the normal width.
+    pub fn new(style: Style) -> Self {
+        let (stem, bar) = style.thickness();
+        Self {
+            out: Outline::default(),
+            stem: stem / style.stretch(),
+            bar,
+            regular: (REGULAR_STEM, REGULAR_BAR),
+            stretch: style.stretch(),
+        }
+    }
+
+    fn with(&self, stem: f64, bar: f64) -> Self {
         Self {
             out: Outline::default(),
             stem,
             bar,
+            ..*self
         }
+    }
+
+    /// A pen with only a share of the extra thickness of a heavy one.
+    fn relieved(&self, share: f64) -> Self {
+        let relieve = |thickness: f64, regular: f64| {
+            if thickness > regular {
+                regular + (thickness - regular) * share
+            } else {
+                thickness
+            }
+        };
+        self.with(
+            relieve(self.stem, self.regular.0),
+            relieve(self.bar, self.regular.1),
+        )
+    }
+
+    /// Draw something small that has room for only a share of the extra thickness of a heavy pen.
+    pub fn lighter(&mut self, share: f64, draw: impl FnOnce(&mut Pen)) {
+        let mut pen = self.relieved(share);
+        draw(&mut pen);
+        self.out.append(pen.out);
+    }
+
+    /// Draw a letter that takes the same room at every thickness of the pen.
+    ///
+    /// The coordinates of a letter are right for a regular pen. A thicker one pushes the outer
+    /// edges of strokes that are given by their centre line outwards, as in A and V. This moves
+    /// the centre lines of the letter closer together until the edges are back in their place.
+    ///
+    /// `share` is how much of the extra thickness of a heavy pen the letter has room for.
+    pub fn fitted(&mut self, share: f64, draw: impl Fn(&mut Pen) -> u16) -> u16 {
+        if (self.stem, self.bar) == self.regular {
+            return draw(self);
+        }
+        let mut regular = self.with(self.regular.0, self.regular.1);
+        let mut pen = self.relieved(share);
+        let (stem, bar) = (pen.stem, pen.bar);
+        let advance = draw(&mut regular);
+        draw(&mut pen);
+        if let (Some(goal), Some(now)) = (regular.out.bounds(), pen.out.bounds()) {
+            let width = |bounds: [f64; 4]| bounds[2] - bounds[0];
+            let middle = |bounds: [f64; 4]| (bounds[0] + bounds[2]) / 2.0;
+            let spread = width(goal) - self.regular.0;
+            let scale = 1.0 + (width(goal) - width(now)) / spread;
+            if spread >= MIN_SPREAD && scale != 1.0 {
+                pen = self.with(stem / scale, bar);
+                pen.stretch *= scale;
+                draw(&mut pen);
+                let from = pen.out.bounds().map_or(0.0, middle);
+                pen.out = pen.out.map(|x, y| ((x - from) * scale + middle(goal), y));
+            }
+        }
+        self.out.append(pen.out);
+        advance
     }
 
     /// Vertical strokes with their left edges at `lefts`.
@@ -59,14 +135,36 @@ impl Pen {
         }
     }
 
-    /// A dot with its middle at `x` and its bottom at `y`.
-    pub fn dot(&mut self, x: f64, y: f64) {
-        let size = self.dot_size();
-        self.out.rect(x - size / 2.0, y, x + size / 2.0, y + size);
+    /// Horizontal strokes that get thicker in both directions. `bottoms` are the bottom edges at
+    /// the regular thickness.
+    pub fn middle_bars<const N: usize>(&mut self, x0: f64, x1: f64, bottoms: [f64; N]) {
+        let grown = self.grown().1;
+        self.bars(x0, x1, bottoms.map(|y| y - grown));
     }
 
+    /// How far each edge of a vertical and of a horizontal stroke is from its place at the regular
+    /// thickness.
+    pub fn grown(&self) -> Vec2 {
+        (
+            (self.stem - self.regular.0) / 2.0,
+            (self.bar - self.regular.1) / 2.0,
+        )
+    }
+
+    /// A dot with its middle at `x` and its bottom at `y`.
+    pub fn dot(&mut self, x: f64, y: f64) {
+        let half = self.dot_width() / 2.0;
+        self.out.rect(x - half, y, x + half, y + self.dot_size());
+    }
+
+    /// Height of a dot. Dots grow a little less than stems do.
     pub fn dot_size(&self) -> f64 {
-        self.stem * 1.35
+        self.regular.0 * 1.35 + (self.stem * self.stretch - self.regular.0) * 0.8
+    }
+
+    /// Width of a dot before the result is stretched.
+    pub fn dot_width(&self) -> f64 {
+        self.dot_size() / self.stretch
     }
 
     pub fn ring(&mut self, x0: f64, y0: f64, x1: f64, y1: f64) {
@@ -122,7 +220,9 @@ impl Pen {
 
     /// Draw with a pen that looks `weight` as heavy after `place` has scaled its result by `scale`.
     pub fn scaled(&mut self, scale: f64, weight: f64, (dx, dy): Vec2, draw: impl FnOnce(&mut Pen)) {
-        let mut pen = Pen::new(self.stem * weight / scale, self.bar * weight / scale);
+        let factor = weight / scale;
+        let mut pen = self.with(self.stem * factor, self.bar * factor);
+        pen.regular = (self.regular.0 * factor, self.regular.1 * factor);
         draw(&mut pen);
         self.out
             .append(pen.out.map(|x, y| (x * scale + dx, y * scale + dy)));
@@ -130,7 +230,7 @@ impl Pen {
 
     /// Draw something turned half around `centre`.
     pub fn turned(&mut self, centre: Vec2, draw: impl FnOnce(&mut Pen)) {
-        let mut pen = Pen::new(self.stem, self.bar);
+        let mut pen = self.with(self.stem, self.bar);
         draw(&mut pen);
         self.out
             .append(pen.out.map(|x, y| (2.0 * centre.0 - x, 2.0 * centre.1 - y)));
@@ -138,7 +238,7 @@ impl Pen {
 
     /// Draw something mirrored left to right about the vertical line at `x`.
     pub fn mirrored(&mut self, x: f64, draw: impl FnOnce(&mut Pen)) {
-        let mut pen = Pen::new(self.stem, self.bar);
+        let mut pen = self.with(self.stem, self.bar);
         draw(&mut pen);
         self.out.append(pen.out.map(|px, y| (2.0 * x - px, y)));
     }

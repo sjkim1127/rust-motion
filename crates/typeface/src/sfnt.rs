@@ -1,12 +1,12 @@
 //! Writer for a minimal TrueType font: the tables that shapers and rasterizers read.
 
 use crate::outline::{Outline, Point};
-use crate::{Glyph, UNITS_PER_EM};
+use crate::{Glyph, Style, UNITS_PER_EM};
 use std::collections::BTreeMap;
 
 /// What the tables say about a font as a whole.
-pub(crate) struct Description {
-    family: &'static str,
+pub(crate) struct Description<'a> {
+    family: &'a str,
     /// Height above and below the baseline that lines of text need.
     ascent: i16,
     descent: i16,
@@ -17,7 +17,7 @@ pub(crate) struct Description {
     code_pages: u32,
 }
 
-pub(crate) const TEXT: Description = Description {
+pub(crate) const TEXT: Description<'static> = Description {
     family: "Rust Motion Sans",
     // The line height of Noto Sans, the default font of earlier releases.
     ascent: 1069,
@@ -37,7 +37,7 @@ pub(crate) const TEXT: Description = Description {
     code_pages: 0b1_1001_1111,
 };
 
-pub(crate) const HANGUL: Description = Description {
+pub(crate) const HANGUL: Description<'static> = Description {
     family: "Rust Motion Hangul",
     ascent: 800,
     descent: -150,
@@ -52,6 +52,19 @@ pub(crate) const HANGUL: Description = Description {
     ],
     code_pages: 1 << 19, // Korean Wansung
 };
+
+impl<'a> Description<'a> {
+    /// A font with the characters of [`TEXT`] and [`HANGUL`] and the line height of [`TEXT`].
+    pub fn complete(family: &'a str) -> Self {
+        let bits = |i| TEXT.unicode_ranges[i] | HANGUL.unicode_ranges[i];
+        Self {
+            family,
+            unicode_ranges: std::array::from_fn(bits),
+            code_pages: TEXT.code_pages | HANGUL.code_pages,
+            ..TEXT
+        }
+    }
+}
 
 /// Characters that come first, characters that follow and the change of the distance.
 pub(crate) type Kerning = (&'static str, &'static str, i16);
@@ -136,7 +149,12 @@ fn missing_glyph() -> Glyph {
 /// Write a font with `glyphs`, which are sorted by character and in the Basic Multilingual Plane.
 ///
 /// For a pair of characters in more than one `kerning` entry, the first entry counts.
-pub(crate) fn write(glyphs: &[Glyph], about: &Description, kerning: &[Kerning]) -> Vec<u8> {
+pub(crate) fn write(
+    glyphs: &[Glyph],
+    about: &Description,
+    style: Style,
+    kerning: &[Kerning],
+) -> Vec<u8> {
     let missing = missing_glyph();
     let all = || std::iter::once(&missing).chain(glyphs);
     let count = (glyphs.len() + 1) as u16;
@@ -182,7 +200,8 @@ pub(crate) fn write(glyphs: &[Glyph], about: &Description, kerning: &[Kerning]) 
     for v in [total.x0, total.y0, total.x1, total.y1] {
         head.i16(v);
     }
-    head.u16s(&[0, 8, 2, 1, 0]); // Regular, 8 ppem, direction hint, long loca, glyf format.
+    // Style bits, 8 ppem, direction hint, long loca, glyf format.
+    head.u16s(&[u16::from(is_bold(style)), 8, 2, 1, 0]);
 
     let mut hhea = Buffer::default();
     hhea.u32(0x0001_0000);
@@ -204,7 +223,12 @@ pub(crate) fn write(glyphs: &[Glyph], about: &Description, kerning: &[Kerning]) 
     let mut tables = vec![
         (
             b"OS/2",
-            os2(about, &characters, (advances / u64::from(count)) as i16),
+            os2(
+                about,
+                style,
+                &characters,
+                (advances / u64::from(count)) as i16,
+            ),
         ),
         (b"cmap", cmap(&characters)),
         (b"glyf", glyf),
@@ -213,11 +237,11 @@ pub(crate) fn write(glyphs: &[Glyph], about: &Description, kerning: &[Kerning]) 
         (b"hmtx", hmtx),
         (b"loca", loca),
         (b"maxp", maxp),
-        (b"name", name(about.family)),
+        (b"name", name(about.family, style)),
         (b"post", post()),
     ];
-    if !kerning.is_empty() {
-        tables.push((b"kern", kern(&characters, kerning)));
+    if let Some(kern) = kern(&characters, kerning, style) {
+        tables.push((b"kern", kern));
         // The directory is sorted by tag.
         tables.sort_by_key(|(tag, _)| **tag);
     }
@@ -303,8 +327,8 @@ fn cmap(characters: &[u16]) -> Buffer {
     out
 }
 
-/// Format 0 subtable: a sorted list of glyph pairs.
-fn kern(characters: &[u16], kerning: &[Kerning]) -> Buffer {
+/// Format 0 subtable: a sorted list of glyph pairs, or `None` when there are none.
+fn kern(characters: &[u16], kerning: &[Kerning], style: Style) -> Option<Buffer> {
     let glyph = |character: char| {
         let index = characters.binary_search(&(character as u16));
         index.map(|index| index as u16 + 1).ok()
@@ -313,9 +337,13 @@ fn kern(characters: &[u16], kerning: &[Kerning]) -> Buffer {
     for (firsts, seconds, distance) in kerning {
         for first in firsts.chars().filter_map(glyph) {
             for second in seconds.chars().filter_map(glyph) {
-                pairs.entry((first, second)).or_insert(*distance);
+                let distance = (f64::from(*distance) * style.stretch()).round() as i16;
+                pairs.entry((first, second)).or_insert(distance);
             }
         }
+    }
+    if pairs.is_empty() {
+        return None;
     }
     let count = pairs.len() as u16;
     let power = 1_u16 << count.ilog2();
@@ -327,19 +355,57 @@ fn kern(characters: &[u16], kerning: &[Kerning]) -> Buffer {
         out.u16s(&[first, second]);
         out.i16(distance);
     }
-    out
+    Some(out)
 }
 
-fn name(family: &str) -> Buffer {
-    let postscript: String = family.split(' ').collect();
-    let records = [
+fn is_bold(style: Style) -> bool {
+    style.weight() == 700
+}
+
+/// Names of a weight and a width, such as "Condensed Bold" or "Regular".
+fn style_name(style: Style) -> String {
+    let weight = match style.weight() {
+        100 => "Thin".into(),
+        200 => "ExtraLight".into(),
+        300 => "Light".into(),
+        400 => "Regular".into(),
+        500 => "Medium".into(),
+        600 => "SemiBold".into(),
+        700 => "Bold".into(),
+        800 => "ExtraBold".into(),
+        900 => "Black".into(),
+        other => format!("Weight {other}"),
+    };
+    match (style.width(), style.weight()) {
+        (100, _) => weight,
+        (width, 400) => format!("Width {width}"),
+        (width, _) => format!("Width {width} {weight}"),
+    }
+}
+
+fn name(family: &str, style: Style) -> Buffer {
+    let compact = |text: &str| -> String { text.split(' ').collect() };
+    let style_name = style_name(style);
+    let postscript = format!("{}-{}", compact(family), compact(&style_name));
+    let mut records = vec![
         (1_u16, family.to_string()),
-        (2, "Regular".to_string()),
-        (3, format!("{postscript}-Regular 1.0")),
-        (4, format!("{family} Regular")),
+        (2, style_name.clone()),
+        (3, format!("{postscript} 1.0")),
+        (4, format!("{family} {style_name}")),
         (5, "Version 1.0".to_string()),
-        (6, format!("{postscript}-Regular")),
+        (6, postscript),
     ];
+    // Names 1 and 2 only know regular and bold. Other weights and widths are families of their own
+    // there, and names 16 and 17 say where they belong.
+    if !matches!(style_name.as_str(), "Regular" | "Bold") {
+        let (group, member) = match style_name.strip_suffix(" Bold") {
+            Some(group) => (group, "Bold"),
+            None => (style_name.as_str(), "Regular"),
+        };
+        records[0].1 = format!("{family} {group}");
+        records[1].1 = member.into();
+        records.extend([(16, family.to_string()), (17, style_name)]);
+    }
     let mut out = Buffer::default();
     out.u16s(&[0, records.len() as u16, 6 + 12 * records.len() as u16]);
     let mut strings = Buffer::default();
@@ -352,17 +418,31 @@ fn name(family: &str) -> Buffer {
     out
 }
 
-fn os2(about: &Description, characters: &[u16], average_advance: i16) -> Buffer {
+/// Width class of the OS/2 table: 5 is normal and each class has its own percentage.
+fn width_class(style: Style) -> u16 {
+    match style.width() {
+        ..=56 => 1,
+        57..=68 => 2,
+        69..=81 => 3,
+        82..=93 => 4,
+        94..=106 => 5,
+        107..=118 => 6,
+        119..=137 => 7,
+        _ => 8,
+    }
+}
+
+fn os2(about: &Description, style: Style, characters: &[u16], average_advance: i16) -> Buffer {
     let mut out = Buffer::default();
     out.u16(4);
     out.i16(average_advance);
-    out.u16s(&[400, 5, 0]); // Regular weight and width, installable.
-                            // Subscript, superscript and strikeout.
+    out.u16s(&[style.weight(), width_class(style), 0]); // Installable.
+                                                        // Subscript, superscript and strikeout.
     out.u16s(&[650, 600, 0, 75, 650, 600, 0, 350, 50, 300, 0]);
     out.0.extend([0_u8; 10]); // PANOSE: any.
     about.unicode_ranges.iter().for_each(|&bits| out.u32(bits));
     out.0.extend(b"RSTM");
-    out.u16(0x0040);
+    out.u16(if is_bold(style) { 0x0020 } else { 0x0040 });
     out.u16(characters.first().copied().unwrap_or(0));
     out.u16(characters.last().copied().unwrap_or(0));
     out.i16(about.ascent);

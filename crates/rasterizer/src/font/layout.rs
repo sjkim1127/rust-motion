@@ -111,7 +111,7 @@ pub(super) fn checked_font_sources(
         .map(|source| {
             let trimmed = source.trim();
             let name = trimmed.strip_prefix("file://").unwrap_or(trimmed);
-            if name.starts_with("<bundled:") {
+            if built_in::is_built_in(name) {
                 return Ok(source.clone());
             }
             permitted_font_file(trimmed, policy)?

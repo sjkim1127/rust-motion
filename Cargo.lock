@@ -3416,6 +3416,7 @@ dependencies = [
  "rust-motion-renderer",
  "rust-motion-rmlc",
  "rust-motion-shapes",
+ "rust-motion-typeface",
  "rust-motion-vex",
  "serde",
  "serde_json",
