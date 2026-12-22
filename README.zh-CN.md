@@ -327,6 +327,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 | [`rust-motion-cli`](crates/cli) | `rust-motion` 二进制文件:render、serve、validate、inspect、probe、doctor、migrate;Rhai 运行时 |
 | [`rust-motion-composition`](crates/composition) | `SceneEmitter`、序列编排、时间事件、Taffy 布局、3D 场景辅助 |
 | [`rust-motion-rasterizer`](crates/rasterizer) | Scene IR、CPU(`tiny-skia`)和 GPU(`wgpu`)光栅化器、滤镜、文本 |
+| [`rust-motion-typeface`](crates/typeface) | 由代码绘制的内置字体:无需字体文件即可显示拉丁、希腊、西里尔字母、韩文和符号 |
 | [`rust-motion-animation`](crates/animation) | 插值、弹簧物理、缓动、颜色过渡 |
 | [`rust-motion-transitions`](crates/transitions) | 淡入淡出、滑动、擦除、翻转、光圈、缩放 |
 | [`rust-motion-shapes`](crates/shapes) / [`paths`](crates/paths) | 程序化形状;SVG 路径解析、长度、虚线、变形 |

@@ -20,6 +20,7 @@ pub struct TextMetrics {
 const EMOJI_ADVANCE: f32 = 1.08;
 
 fn font_chain(
+    text: &str,
     font_size: f32,
     font_sources: &[String],
     policy: &MediaSecurityPolicy,
@@ -31,7 +32,9 @@ fn font_chain(
     }
     let sources = checked_font_sources(font_sources, policy)?;
     let cache = TEXT_LAYOUT_FONT_CACHE.get_or_init(FontCache::load);
-    let fonts = cache.font_chain(&sources).map_err(font_asset_error)?;
+    let fonts = cache
+        .font_chain_for(text, &sources)
+        .map_err(font_asset_error)?;
     if fonts.is_empty() {
         return Err(RasterError::Scene(
             "text requires an explicit or system font".into(),
@@ -63,7 +66,7 @@ pub fn measure_text_line_with_policy(
     font_sources: &[String],
     policy: &MediaSecurityPolicy,
 ) -> Result<TextMetrics, RasterError> {
-    let fonts = font_chain(font_size, font_sources, policy)?;
+    let fonts = font_chain(text, font_size, font_sources, policy)?;
     let mut width = 0.0;
     for run in runs(text) {
         width += match run {
@@ -104,7 +107,7 @@ pub fn text_outline_path_with_policy(
             "text outline width must be between 0 and 1024".into(),
         ));
     }
-    let fonts = font_chain(font_size, font_sources, policy)?;
+    let fonts = font_chain(text, font_size, font_sources, policy)?;
     let mut glyph_paths = PathBuilder::new();
     let mut pen_x = x;
     for run in runs(text) {
@@ -214,7 +217,7 @@ mod tests {
             100.0,
             100.0,
             50.0,
-            &["<bundled:NotoSans-Regular>".to_string()],
+            &["<bundled:RustMotionSans>".to_string()],
             outline_width,
             &MediaSecurityPolicy::Permissive,
         )

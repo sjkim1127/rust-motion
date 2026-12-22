@@ -453,11 +453,11 @@ fn measure_text_grows_with_the_content() {
 #[test]
 fn rhai_font_chain_apis_preserve_fallback_order() {
     let latin = format!(
-        "{}/../rasterizer/assets/fonts/NotoSans-Regular.ttf",
+        "{}/../rasterizer/tests/fonts/latin.ttf",
         env!("CARGO_MANIFEST_DIR")
     );
     let korean = format!(
-        "{}/../rasterizer/assets/fonts/test/NotoSansKR-test.ttf",
+        "{}/../rasterizer/tests/fonts/hangul-slanted.ttf",
         env!("CARGO_MANIFEST_DIR")
     );
     let script = r##"
@@ -505,11 +505,11 @@ fn rhai_font_chain_apis_preserve_fallback_order() {
 #[test]
 fn rhai_text_box_and_measure_text_accept_font_arrays_via_style() {
     let latin = format!(
-        "{}/../rasterizer/assets/fonts/NotoSans-Regular.ttf",
+        "{}/../rasterizer/tests/fonts/latin.ttf",
         env!("CARGO_MANIFEST_DIR")
     );
     let korean = format!(
-        "{}/../rasterizer/assets/fonts/test/NotoSansKR-test.ttf",
+        "{}/../rasterizer/tests/fonts/hangul-slanted.ttf",
         env!("CARGO_MANIFEST_DIR")
     );
     let script = r##"

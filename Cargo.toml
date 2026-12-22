@@ -17,6 +17,7 @@ members = [
     "crates/paths",
     "crates/captions",
     "crates/noise",
+    "crates/typeface",
     "crates/rasterizer",
     "crates/charts",
     "crates/h264enc",
@@ -140,6 +141,7 @@ rust-motion-shapes      = { version = "1.3.0", path = "crates/shapes" }
 rust-motion-paths       = { version = "1.3.0", path = "crates/paths" }
 rust-motion-captions    = { version = "1.3.0", path = "crates/captions" }
 rust-motion-noise       = { version = "1.3.0", path = "crates/noise" }
+rust-motion-typeface    = { version = "1.3.0", path = "crates/typeface" }
 rust-motion-rasterizer  = { version = "1.3.0", path = "crates/rasterizer" }
 rust-motion-charts      = { version = "1.3.0", path = "crates/charts" }
 rust-motion-h264enc     = { version = "1.3.0", path = "crates/h264enc" }

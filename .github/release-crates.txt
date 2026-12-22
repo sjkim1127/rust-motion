@@ -29,6 +29,7 @@ rust-motion-plugins
 rust-motion-renderer
 rust-motion-tablet
 rust-motion-vector
+rust-motion-typeface
 rust-motion-rasterizer
 rust-motion-composition
 rust-motion-captions

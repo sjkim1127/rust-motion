@@ -11,7 +11,7 @@ pub fn layout_text_box(request: &TextBox) -> Result<TextBoxLayout, RasterError> 
     validate_text_box(request)?;
     let cache = TEXT_LAYOUT_FONT_CACHE.get_or_init(FontCache::load);
     let fonts = cache
-        .font_chain(&request.font_sources)
+        .font_chain_for(&request.text, &request.font_sources)
         .map_err(font_asset_error)?;
     if fonts.is_empty() {
         return Err(RasterError::Scene(
@@ -137,7 +137,9 @@ pub fn measure_text_width(
         ));
     }
     let cache = TEXT_LAYOUT_FONT_CACHE.get_or_init(FontCache::load);
-    let fonts = cache.font_chain(font_sources).map_err(font_asset_error)?;
+    let fonts = cache
+        .font_chain_for(text, font_sources)
+        .map_err(font_asset_error)?;
     if fonts.is_empty() {
         return Err(RasterError::Scene(
             "text measurement requires an explicit or system font".into(),

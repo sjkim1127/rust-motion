@@ -89,7 +89,8 @@ fn warn_missing_glyph(text: &str, fonts: &[Arc<LoadedFont>]) {
         tracing::warn!(
             text = %text.chars().take(40).collect::<String>(),
             "no loaded font has some of these characters, so they render as empty boxes; \
-             the bundled font has no CJK glyphs. Pass a font chain to text_fonts/text_box \
+             the built-in fonts cover Latin, Greek, Cyrillic, Hangul and a few symbols. Pass \
+             a font chain with the missing characters to text_fonts/text_box \
              or set RUST_MOTION_FONT_PATH to a list of fallback fonts"
         );
     }
@@ -157,13 +158,44 @@ impl FontLoadError {
     }
 }
 
+/// Font source that names the built-in typeface.
+pub(super) const BUILT_IN_FONT: &str = "<bundled:RustMotionSans>";
+
+/// The built-in Hangul and symbol font, drawn on first use.
+fn hangul_font() -> Arc<LoadedFont> {
+    static GENERATED: OnceLock<Arc<LoadedFont>> = OnceLock::new();
+    GENERATED
+        .get_or_init(|| {
+            Arc::new(
+                LoadedFont::from_bytes(rust_motion_typeface::fallback_font())
+                    .expect("the generated font is valid"),
+            )
+        })
+        .clone()
+}
+
+/// Whether `text` has characters that only the built-in Hangul font can draw.
+fn needs_hangul_font(text: &str, fonts: &[Arc<LoadedFont>]) -> bool {
+    use crate::text_layout::font_resolver::grapheme_supported;
+    // Most text has no such character, so check that before looking at the fonts.
+    text.chars().any(rust_motion_typeface::covers)
+        && text.graphemes(true).any(|grapheme| {
+            grapheme.chars().any(rust_motion_typeface::covers)
+                && !crate::emoji::is_emoji_grapheme(grapheme)
+                && !fonts
+                    .iter()
+                    .any(|font| grapheme_supported(&font.raster, grapheme))
+        })
+}
+
+/// The built-in Latin, Greek and Cyrillic font, drawn on first use.
 fn bundled_loaded_font() -> Arc<LoadedFont> {
     static BUNDLED: OnceLock<Arc<LoadedFont>> = OnceLock::new();
     BUNDLED
         .get_or_init(|| {
             Arc::new(
-                LoadedFont::from_bytes(BUNDLED_FONT.to_vec())
-                    .expect("bundled NotoSans-Regular.ttf is valid"),
+                LoadedFont::from_bytes(rust_motion_typeface::text_font())
+                    .expect("the generated font is valid"),
             )
         })
         .clone()
@@ -217,7 +249,7 @@ impl FontCache {
     /// 1. `RUST_MOTION_FONT_PATH` env var — one path or a separator-separated list of fallback
     ///    fonts (`:` on Unix, `;` on Windows; both are accepted where unambiguous).
     /// 2. Platform system font search paths
-    /// 3. Bundled `NotoSans-Regular.ttf` — always succeeds
+    /// 3. The built-in typeface — always succeeds
     ///
     /// This method never returns a cache with `is_loaded() == false`.
     pub fn load() -> Self {
@@ -249,8 +281,8 @@ impl FontCache {
             }
         }
 
-        // Step 3: bundled NotoSans-Regular — guarantees deterministic cross-platform typography
-        tracing::debug!("Using bundled NotoSans-Regular as deterministic default font");
+        // Step 3: built-in typeface — guarantees deterministic cross-platform typography
+        tracing::debug!("Using the built-in typeface as deterministic default font");
         Self::bundled()
     }
 
@@ -322,16 +354,13 @@ impl FontCache {
         Some(Self::with_default_fonts(fonts, Some(raw.to_string())))
     }
 
-    /// Return a `FontCache` loaded with the bundled `NotoSans-Regular.ttf`.
+    /// Return a `FontCache` loaded with the built-in typeface.
     ///
     /// Unlike [`Self::load`], this skips env-var and system-font discovery and
-    /// directly uses the font compiled into the binary. Useful for tests that
+    /// directly uses the font drawn by the binary itself. Useful for tests that
     /// need a deterministic font independent of the host machine.
     pub fn bundled() -> Self {
-        Self::with_default_fonts(
-            vec![bundled_loaded_font()],
-            Some("<bundled:NotoSans-Regular>".into()),
-        )
+        Self::with_default_fonts(vec![bundled_loaded_font()], Some(BUILT_IN_FONT.into()))
     }
 
     /// Create a FontCache with no font loaded (for tests that verify tofu-box rendering).
@@ -538,7 +567,7 @@ impl FontCache {
         font_weight: u16,
         sources: &[String],
     ) -> Result<Option<RenderedText>, FontLoadError> {
-        let fonts = self.font_chain(sources)?;
+        let fonts = self.font_chain_for(text, sources)?;
         if fonts.is_empty() {
             return Ok(None);
         }
@@ -622,6 +651,25 @@ impl FontCache {
         }))
     }
 
+    /// The font chain for drawing or measuring `text`: the explicit `sources`, the default
+    /// fonts, and the built-in Hangul font when `text` has characters that none of them has.
+    ///
+    /// The Hangul font is left out otherwise, because line metrics are taken over the whole
+    /// chain and text that does not need it must not change.
+    pub(crate) fn font_chain_for(
+        &self,
+        text: &str,
+        sources: &[String],
+    ) -> Result<Vec<Arc<LoadedFont>>, FontLoadError> {
+        let mut fonts = self.font_chain(sources)?;
+        // A cache without default fonts draws only what `sources` can draw.
+        if !self.fonts.is_empty() && needs_hangul_font(text, &fonts) {
+            fonts.push(hangul_font());
+        }
+        Ok(fonts)
+    }
+
+    /// The explicit `sources` followed by the default fonts.
     pub(crate) fn font_chain(
         &self,
         sources: &[String],
@@ -643,7 +691,7 @@ impl FontCache {
                 "font source path must not be empty",
             ));
         }
-        if path == "<bundled:NotoSans-Regular>" || path.starts_with("<bundled:") {
+        if path.starts_with("<bundled:") {
             return Ok(bundled_loaded_font());
         }
         if source.contains("://") && !source.starts_with("file://") {
@@ -741,14 +789,11 @@ mod missing_glyph_tests {
     }
 
     fn fixture(name: &str) -> String {
-        format!("{}/assets/fonts/test/{name}", env!("CARGO_MANIFEST_DIR"))
+        format!("{}/tests/fonts/{name}", env!("CARGO_MANIFEST_DIR"))
     }
 
     fn latin_fixture() -> String {
-        format!(
-            "{}/assets/fonts/NotoSans-Regular.ttf",
-            env!("CARGO_MANIFEST_DIR")
-        )
+        fixture("latin.ttf")
     }
 
     #[test]
@@ -785,7 +830,7 @@ mod missing_glyph_tests {
 
     #[test]
     fn override_path_chain_falls_back_per_glyph_in_order() {
-        let chain = format!("{}:{}", latin_fixture(), fixture("NotoSansKR-test.ttf"));
+        let chain = format!("{}:{}", latin_fixture(), fixture("hangul-slanted.ttf"));
         let cache = FontCache::load_override_paths(&chain).expect("font chain from env value");
         assert!(cache.is_loaded());
         let fonts = cache.font_chain(&[]).expect("default chain");
@@ -800,7 +845,7 @@ mod missing_glyph_tests {
         assert!(rendered.width > 0 && rendered.height > 0);
         assert!(rendered.pixels.iter().any(|coverage| *coverage > 0));
 
-        let reverse = format!("{}:{}", fixture("NotoSansKR-test.ttf"), latin_fixture());
+        let reverse = format!("{}:{}", fixture("hangul-slanted.ttf"), latin_fixture());
         let reversed = FontCache::load_override_paths(&reverse).expect("reversed chain");
         let reversed_fonts = reversed.font_chain(&[]).unwrap();
         assert!(!has_missing_glyph("Hello 한글테스트→★", &reversed_fonts));
@@ -810,8 +855,51 @@ mod missing_glyph_tests {
     }
 
     #[test]
+    fn default_fonts_draw_hangul_and_symbols_without_a_font_file() {
+        let cache = FontCache::bundled();
+        for text in [
+            "안녕하세요",
+            "ㅋㅋ ㅠㅠ",
+            "Rust 모션 ✓ → ▶ ♪",
+            "\u{1112}\u{1161}\u{11AB}",
+        ] {
+            let fonts = cache.font_chain_for(text, &[]).unwrap();
+            assert_eq!(fonts.len(), 2, "{text}");
+            assert!(!has_missing_glyph(text, &fonts), "{text}");
+        }
+        // Different syllables must not all render as the same box.
+        let pixels = |text| cache.rasterize(text, 48.0, &[]).unwrap().unwrap().pixels;
+        assert_ne!(pixels("각"), pixels("힣"));
+        // Conjoining letters render as the syllable they spell.
+        assert_eq!(
+            pixels("한글"),
+            pixels("\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}")
+        );
+    }
+
+    #[test]
+    fn text_the_loaded_fonts_can_draw_keeps_its_font_chain() {
+        let cache = FontCache::bundled();
+        for text in ["", "Rust Motion 1.3", "Ελλάδα Привет", "🚀 ❤️", "日本語"]
+        {
+            assert_eq!(cache.font_chain_for(text, &[]).unwrap().len(), 1, "{text}");
+        }
+        // The user's font wins, also for decomposed syllables it has only in composed form.
+        let korean = [fixture("hangul-slanted.ttf")];
+        for text in ["한글", "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}"] {
+            assert_eq!(
+                cache.font_chain_for(text, &korean).unwrap().len(),
+                2,
+                "{text}"
+            );
+        }
+        // It fills only the gaps of that font.
+        assert_eq!(cache.font_chain_for("한글 뷁", &korean).unwrap().len(), 3);
+    }
+
+    #[test]
     fn explicit_and_env_chains_combine_in_order() {
-        let korean = fixture("NotoSansKR-test.ttf");
+        let korean = fixture("hangul-slanted.ttf");
         let cache = FontCache::load_override_paths(&latin_fixture()).expect("latin default");
         let fonts = cache
             .font_chain(std::slice::from_ref(&korean))
@@ -823,10 +911,8 @@ mod missing_glyph_tests {
 
         // An explicit bundled sentinel still resolves the bundled font even when a
         // custom env override is active.
-        let env = FontCache::load_override_paths(&fixture("NotoSansKR-test.ttf")).unwrap();
-        let fonts = env
-            .font_chain(&["<bundled:NotoSans-Regular>".to_string()])
-            .unwrap();
+        let env = FontCache::load_override_paths(&fixture("hangul-slanted.ttf")).unwrap();
+        let fonts = env.font_chain(&[BUILT_IN_FONT.to_string()]).unwrap();
         assert_eq!(fonts.len(), 2);
         assert!(fonts[0].raster.glyph_id('H').0 != 0);
         assert!(fonts[1].raster.glyph_id('한').0 != 0);
@@ -834,8 +920,8 @@ mod missing_glyph_tests {
 
     #[test]
     fn woff_and_woff2_fixtures_decode_and_match() {
-        let woff = fixture("NotoSans-woff-test.woff");
-        let woff2 = fixture("NotoSans-woff2-test.woff2");
+        let woff = fixture("latin.woff");
+        let woff2 = fixture("latin.woff2");
         let cache = FontCache::headless();
         let from_woff = cache
             .rasterize("Hello WOFF2 Test", 32.0, &[woff])

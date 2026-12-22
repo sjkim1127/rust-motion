@@ -3744,6 +3744,7 @@ dependencies = [
  "rust-motion-raster",
  "rust-motion-rmlc",
  "rust-motion-tablet",
+ "rust-motion-typeface",
  "rust-motion-vector",
  "rustybuzz",
  "serde",
@@ -3828,6 +3829,14 @@ dependencies = [
  "rust-motion-composition",
  "rust-motion-rasterizer",
  "serde_json",
+]
+
+[[package]]
+name = "rust-motion-typeface"
+version = "1.3.0"
+dependencies = [
+ "criterion",
+ "ttf-parser",
 ]
 
 [[package]]

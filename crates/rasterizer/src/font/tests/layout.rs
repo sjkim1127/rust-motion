@@ -101,7 +101,7 @@ fn text_box_rejects_invalid_bounds() {
 
 #[test]
 fn test_fill_text_box_single_and_multi_line() {
-    let font = FontVec::try_from_vec(BUNDLED_FONT.to_vec()).unwrap();
+    let font = FontVec::try_from_vec(rust_motion_typeface::text_font()).unwrap();
 
     // 1. Single line fits
     let lines = fill_text_box("Hello world", &font, 16.0, 500.0);
@@ -134,7 +134,7 @@ fn test_fill_text_box_single_and_multi_line() {
 
 #[test]
 fn test_fit_text_on_n_lines_optimal_scaling() {
-    let font = FontVec::try_from_vec(BUNDLED_FONT.to_vec()).unwrap();
+    let font = FontVec::try_from_vec(rust_motion_typeface::text_font()).unwrap();
 
     // Fits on 1 line
     let options = FitTextOnNLinesOptions {
@@ -180,7 +180,7 @@ fn test_fit_text_on_n_lines_optimal_scaling() {
 
 #[test]
 fn test_fit_text_on_n_lines_invalid_constraints_error() {
-    let font = FontVec::try_from_vec(BUNDLED_FONT.to_vec()).unwrap();
+    let font = FontVec::try_from_vec(rust_motion_typeface::text_font()).unwrap();
 
     // max_lines == 0
     let opt_zero_lines = FitTextOnNLinesOptions {
@@ -216,7 +216,7 @@ fn test_fit_text_on_n_lines_invalid_constraints_error() {
 
 #[test]
 fn test_create_rounded_text_box_svg_generation() {
-    let font = FontVec::try_from_vec(BUNDLED_FONT.to_vec()).unwrap();
+    let font = FontVec::try_from_vec(rust_motion_typeface::text_font()).unwrap();
     let lines = vec!["Title Line".to_string(), "Subtitle Line Long".to_string()];
     let options = RoundedTextBoxOptions {
         padding_x: 16.0,
@@ -260,8 +260,8 @@ fn layout_with_policy_only_reads_fonts_inside_the_sandbox() {
     std::fs::create_dir(&root).unwrap();
     let inside = root.join("inside.ttf");
     let outside = dir.path().join("outside.ttf");
-    std::fs::write(&inside, BUNDLED_FONT).unwrap();
-    std::fs::write(&outside, BUNDLED_FONT).unwrap();
+    std::fs::write(&inside, rust_motion_typeface::text_font()).unwrap();
+    std::fs::write(&outside, rust_motion_typeface::text_font()).unwrap();
     let policy = MediaSecurityPolicy::sandboxed([&root]);
     let request = |source: String| {
         let mut request = TextBox::new("Hi", 0.0, 0.0, 100.0, 40.0, 20.0);
@@ -280,7 +280,7 @@ fn layout_with_policy_only_reads_fonts_inside_the_sandbox() {
     );
     for allowed in [
         inside.display().to_string(),
-        "<bundled:NotoSans-Regular>".into(),
+        "<bundled:RustMotionSans>".into(),
     ] {
         layout_text_box_with_policy(&request(allowed), &policy).unwrap();
     }

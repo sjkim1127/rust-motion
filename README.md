@@ -325,6 +325,7 @@ The workspace has many crates; the ones most users touch are:
 | [`rust-motion-cli`](crates/cli) | `rust-motion` binary: render, serve, validate, inspect, probe, doctor, migrate; Rhai runtime |
 | [`rust-motion-composition`](crates/composition) | `SceneEmitter`, sequencing, time events, Taffy layout, 3D scene helpers |
 | [`rust-motion-rasterizer`](crates/rasterizer) | Scene IR, CPU (`tiny-skia`) and GPU (`wgpu`) rasterizers, filters, text |
+| [`rust-motion-typeface`](crates/typeface) | Built-in typefaces drawn by code: Latin, Greek, Cyrillic, Hangul and symbols without a font file |
 | [`rust-motion-animation`](crates/animation) | Interpolation, spring physics, easing, color transitions |
 | [`rust-motion-transitions`](crates/transitions) | Fade, slide, wipes, flip, iris, zoom |
 | [`rust-motion-shapes`](crates/shapes) / [`paths`](crates/paths) | Procedural shapes; SVG path parsing, length, dashes, morphing |
