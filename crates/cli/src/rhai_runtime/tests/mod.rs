@@ -449,3 +449,112 @@ fn measure_text_grows_with_the_content() {
         SceneNode::Rect { x, y, w, h, .. } if x > 0.0 && y > 3.0 * x && w > h && h > 0.0
     ));
 }
+
+#[test]
+fn rhai_font_chain_apis_preserve_fallback_order() {
+    let latin = format!(
+        "{}/../rasterizer/assets/fonts/NotoSans-Regular.ttf",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let korean = format!(
+        "{}/../rasterizer/assets/fonts/test/NotoSansKR-test.ttf",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let script = r##"
+        fn render(ctx, props) {
+            let output = scene();
+            output.text_fonts(0.0, 20.0, "Fonts", 20.0, "#ffffff", props.fonts);
+            output.text(0.0, 40.0, "Styled", 20.0, "#ffffff", #{ font: props.fonts, bold: true });
+            output.text_box(
+                0.0, 50.0, 240.0, 40.0,
+                "Hi 한글", 20.0, 10.0, 2,
+                "#ffffff", props.fonts, "left"
+            );
+            let measured = measure_text("Hi", 20.0, props.fonts);
+            output.rect(0.0, 0.0, measured.width, measured.height, "#000000");
+            output
+        }
+    "##;
+    let composition = RhaiComposition::from_source("font-chain", script).unwrap();
+    let prepared = composition
+        .prepare(&serde_json::json!({"fonts": [latin, korean]}), context())
+        .unwrap();
+    let scene = prepared.render(0).unwrap();
+    let expected_sources = vec![latin.clone(), korean.clone()];
+
+    assert!(matches!(
+        &scene.nodes[0],
+        SceneNode::Text { font_sources, .. } if font_sources == &expected_sources
+    ));
+    assert!(matches!(
+        &scene.nodes[1],
+        SceneNode::Text { font_sources, font_weight: 700, .. }
+            if font_sources == &expected_sources
+    ));
+    assert!(!scene.nodes.is_empty());
+    assert!(scene.nodes.iter().skip(2).any(|node| matches!(
+        node,
+        SceneNode::Text { font_sources, .. } if font_sources == &expected_sources
+    )));
+    assert!(matches!(
+        scene.nodes.last(),
+        Some(SceneNode::Rect { w, h, .. }) if *w > 0.0 && *h > 0.0
+    ));
+}
+
+#[test]
+fn rhai_text_box_and_measure_text_accept_font_arrays_via_style() {
+    let latin = format!(
+        "{}/../rasterizer/assets/fonts/NotoSans-Regular.ttf",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let korean = format!(
+        "{}/../rasterizer/assets/fonts/test/NotoSansKR-test.ttf",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let script = r##"
+        fn render(ctx, props) {
+            let output = scene();
+            output.text_box(
+                0.0, 50.0, 240.0, 40.0,
+                "Hi 한글", 20.0, 10.0, 2,
+                "#ffffff", "", "left", #{ font: props.fonts }
+            );
+            let measured = measure_text("Hi", 20.0, props.fonts);
+            output.rect(0.0, 0.0, measured.width, measured.height, "#000000");
+            output
+        }
+    "##;
+    let composition = RhaiComposition::from_source("font-box-chain", script).unwrap();
+    let prepared = composition
+        .prepare(&serde_json::json!({"fonts": [latin, korean]}), context())
+        .unwrap();
+    let scene = prepared.render(0).unwrap();
+    let expected_sources = vec![latin, korean];
+    assert!(matches!(
+        &scene.nodes[0],
+        SceneNode::Text { font_sources, .. } if font_sources == &expected_sources
+    ));
+    assert!(matches!(
+        scene.nodes.last(),
+        Some(SceneNode::Rect { w, h, .. }) if *w > 0.0 && *h > 0.0
+    ));
+}
+
+#[test]
+fn rhai_font_lists_reject_non_strings_and_empty_entries() {
+    let error = render_first_frame(r##"output.text_fonts(0.0, 0.0, "x", 10.0, "#ffffff", [1]);"##)
+        .unwrap_err();
+    assert!(error.to_string().contains("must be a path string"));
+
+    let error =
+        render_first_frame(r##"output.text(0.0, 0.0, "x", 10.0, "#ffffff", #{ font: [] });"##)
+            .unwrap_err();
+    assert!(error.to_string().contains("font list must not be empty"));
+
+    let error = render_first_frame(
+        r##"let m = measure_text("x", 10.0, [""]); output.rect(0.0, 0.0, m.width, m.height, "#000000");"##,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("must not be empty"));
+}

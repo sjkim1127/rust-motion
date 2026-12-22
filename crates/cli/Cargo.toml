@@ -43,6 +43,7 @@ base64             = { workspace = true }
 sha2               = { workspace = true }
 
 [dev-dependencies]
+rust-motion-rmlc = { workspace = true }
 rust-motion-renderer = { workspace = true }
 reqwest            = { workspace = true }
 serde_json         = { workspace = true }

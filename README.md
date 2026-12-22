@@ -71,7 +71,7 @@ Rust Motion follows [SemVer 1.x](docs/specifications/stability.md).
 
 ## Installation
 
-No FFmpeg or FFprobe is needed. H.264 video (with AAC audio) is encoded by built-in code, and H.264 and HEVC MP4 files are decoded by built-in code (progressive 8-bit 4:2:0 H.264; see the limits in [Codec and container support](docs/user-guide/media-support.md)). VP9, AV1, ProRes, GIF, WebM/MKV and H.265 output outside macOS need a build with the optional `ffmpeg-cli` feature and FFmpeg on `PATH`; without it they fail with an error that says so. See [Codec and container support](docs/user-guide/media-support.md). Run `rust-motion doctor` to check your setup.
+No FFmpeg or FFprobe is needed. H.264 video (with AAC audio) is encoded by built-in code, and H.264 and HEVC MP4 files are decoded by built-in code (progressive 8-bit 4:2:0 H.264; see the limits in [Codec and container support](docs/user-guide/media-support.md)). Lossless RGBA8 RMLC output (`--codec lossless`, `.rmlc`) is also built in; external players cannot read it yet, and playback is planned through an upstream FFmpeg demuxer/decoder built from the [RMLC v1 specification](docs/specifications/rmlc-v1.md). VP9, AV1, ProRes, GIF, WebM/MKV and H.265 output outside macOS need a build with the optional `ffmpeg-cli` feature and FFmpeg on `PATH`; without it they fail with an error that says so. See [Codec and container support](docs/user-guide/media-support.md). Run `rust-motion doctor` to check your setup.
 
 ### CLI
 
@@ -115,7 +115,7 @@ rust-motion list-compositions
 rust-motion render --composition HelloWorld --output video.mp4 --duration 150
 ```
 
-Useful flags: `--codec` (`h264`, `h265`, `vp9`, `av1`, `prores`, `gif`, `png`, `jpeg`, `webp`), `--crf`, `--preset`, `--hw-accel` (`auto` by default), `--concurrency`, `--frame-start` / `--frame-end`, `--audio <PATH>` (repeatable), and `--sandbox-root <DIR>` to restrict which directories media assets can be read from. Full reference: [docs/user-guide/cli.md](docs/user-guide/cli.md). For a guided walkthrough see the [Quickstart](docs/user-guide/quickstart.md) and [Hello World tutorial](docs/user-guide/hello-world.md).
+Useful flags: `--codec` (`h264`, `h265`, `vp9`, `av1`, `prores`, `gif`, `lossless`, `png`, `jpeg`, `webp`), `--crf`, `--preset`, `--hw-accel` (`auto` by default), `--concurrency`, `--frame-start` / `--frame-end`, `--audio <PATH>` (repeatable), and `--sandbox-root <DIR>` to restrict which directories media assets can be read from. Full reference: [docs/user-guide/cli.md](docs/user-guide/cli.md). For a guided walkthrough see the [Quickstart](docs/user-guide/quickstart.md) and [Hello World tutorial](docs/user-guide/hello-world.md).
 
 ---
 

@@ -229,7 +229,7 @@ fn test_available_video_codecs_write_real_containers() {
             VideoCodec::Vp9 | VideoCodec::Av1 => {
                 assert!(bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]))
             }
-            VideoCodec::Gif => unreachable!(),
+            VideoCodec::Gif | VideoCodec::Lossless => unreachable!(),
         }
     }
     std::fs::remove_dir_all(temp).unwrap();

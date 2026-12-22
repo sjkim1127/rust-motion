@@ -30,6 +30,19 @@ pub(super) fn register_scene_api(engine: &mut Engine) {
     engine.register_fn("text", SceneBuilder::text);
     engine.register_fn("text_bold", SceneBuilder::text_bold);
     engine.register_fn("text_font", SceneBuilder::text_font);
+    engine.register_fn(
+        "text_fonts",
+        |scene: &mut SceneBuilder,
+         x: FLOAT,
+         y: FLOAT,
+         content: ImmutableString,
+         font_size: FLOAT,
+         color: &str,
+         font_sources: Dynamic| {
+            let sources = parse_font_sources(&font_sources, "text_fonts", false)?;
+            scene.text_fonts(x, y, content, font_size, color, sources)
+        },
+    );
     register_font_api(engine, MediaSecurityPolicy::default());
     engine.register_fn("image", SceneBuilder::image);
     engine.register_fn("video", SceneBuilder::video);
@@ -269,10 +282,14 @@ pub(super) fn register_font_api(engine: &mut Engine, security: MediaSecurityPoli
               min_font_size: FLOAT,
               max_lines: INT,
               color: &str,
-              font_source: ImmutableString,
+              font_source: Dynamic,
               align: &str,
               style: Map| {
-            let effects = TextEffects::from_map(&style, &[])?;
+            let effects = TextEffects::from_map(&style, &["font"])?;
+            let font_sources = match style.get("font") {
+                Some(value) => parse_font_sources(value, "text_box style font", false)?,
+                None => parse_font_sources(&font_source, "text_box font", true)?,
+            };
             let start = scene.scene.nodes.len();
             scene.text_box(
                 &policy,
@@ -285,7 +302,7 @@ pub(super) fn register_font_api(engine: &mut Engine, security: MediaSecurityPoli
                 min_font_size,
                 max_lines,
                 color,
-                font_source,
+                font_sources,
                 align,
             )?;
             scene.apply_text_effects(&policy, start, &effects)
@@ -295,14 +312,15 @@ pub(super) fn register_font_api(engine: &mut Engine, security: MediaSecurityPoli
     engine.register_fn(
         "measure_text",
         move |content: ImmutableString, font_size: FLOAT| {
-            measure_text_map(&policy, &content, font_size, "")
+            measure_text_map(&policy, &content, font_size, &[])
         },
     );
     let policy = security.clone();
     engine.register_fn(
         "measure_text",
-        move |content: ImmutableString, font_size: FLOAT, font_source: ImmutableString| {
-            measure_text_map(&policy, &content, font_size, &font_source)
+        move |content: ImmutableString, font_size: FLOAT, font_source: Dynamic| {
+            let sources = parse_font_sources(&font_source, "measure_text font", true)?;
+            measure_text_map(&policy, &content, font_size, &sources)
         },
     );
     engine.register_fn(
@@ -317,8 +335,9 @@ pub(super) fn register_font_api(engine: &mut Engine, security: MediaSecurityPoli
               min_font_size: FLOAT,
               max_lines: INT,
               color: &str,
-              font_source: ImmutableString,
+              font_source: Dynamic,
               align: &str| {
+            let font_sources = parse_font_sources(&font_source, "text_box font", true)?;
             scene.text_box(
                 &security,
                 x,
@@ -330,7 +349,7 @@ pub(super) fn register_font_api(engine: &mut Engine, security: MediaSecurityPoli
                 min_font_size,
                 max_lines,
                 color,
-                font_source,
+                font_sources,
                 align,
             )
         },

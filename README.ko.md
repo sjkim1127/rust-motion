@@ -75,7 +75,7 @@ Rust Motion은 [SemVer 1.x](docs/specifications/stability.md)를 따릅니다.
 
 ## 설치
 
-FFmpeg나 FFprobe는 필요 없습니다. H.264 비디오(AAC 오디오 포함)는 내장 코드로 인코딩되며, H.264 및 HEVC MP4 파일도 내장 코드로 디코딩됩니다(progressive 8-bit 4:2:0 H.264; 제한 사항은 [코덱 및 컨테이너 지원](docs/user-guide/media-support.md) 참고). VP9, AV1, ProRes, GIF, WebM/MKV 및 macOS 외 플랫폼의 H.265 출력에는 선택 기능 `ffmpeg-cli`를 켜서 빌드한 바이너리와 `PATH`상의 FFmpeg가 필요하며, 이 기능이 없으면 이를 알리는 오류로 실패합니다. [코덱 및 컨테이너 지원](docs/user-guide/media-support.md)을 참고하고 `rust-motion doctor`로 환경을 확인하세요.
+FFmpeg나 FFprobe는 필요 없습니다. H.264 비디오(AAC 오디오 포함)는 내장 코드로 인코딩되며, H.264 및 HEVC MP4 파일도 내장 코드로 디코딩됩니다(progressive 8-bit 4:2:0 H.264; 제한 사항은 [코덱 및 컨테이너 지원](docs/user-guide/media-support.md) 참고). 무손실 RGBA8 RMLC 출력(`--codec lossless`, `.rmlc`)도 내장되어 있으며, 외부 플레이어는 아직 읽지 못합니다. 재생은 [RMLC v1 명세](docs/specifications/rmlc-v1.md)를 바탕으로 한 업스트림 FFmpeg 디먹서/디코더로 계획되어 있습니다. VP9, AV1, ProRes, GIF, WebM/MKV 및 macOS 외 플랫폼의 H.265 출력에는 선택 기능 `ffmpeg-cli`를 켜서 빌드한 바이너리와 `PATH`상의 FFmpeg가 필요하며, 이 기능이 없으면 이를 알리는 오류로 실패합니다. [코덱 및 컨테이너 지원](docs/user-guide/media-support.md)을 참고하고 `rust-motion doctor`로 환경을 확인하세요.
 
 ### CLI
 
@@ -119,7 +119,7 @@ rust-motion list-compositions
 rust-motion render --composition HelloWorld --output video.mp4 --duration 150
 ```
 
-유용한 플래그: `--codec`(`h264`, `h265`, `vp9`, `av1`, `prores`, `gif`, `png`, `jpeg`, `webp`), `--crf`, `--preset`, `--hw-accel`(기본값은 `auto`), `--concurrency`, `--frame-start` / `--frame-end`, `--audio <PATH>`(반복 가능), 그리고 미디어 에셋을 읽을 수 있는 디렉터리를 제한하는 `--sandbox-root <DIR>`. 전체 레퍼런스는 [docs/user-guide/cli.md](docs/user-guide/cli.md)에 있습니다. 단계별 안내는 [Quickstart](docs/user-guide/quickstart.md)와 [Hello World tutorial](docs/user-guide/hello-world.md)을 참고하세요.
+유용한 플래그: `--codec`(`h264`, `h265`, `vp9`, `av1`, `prores`, `gif`, `lossless`, `png`, `jpeg`, `webp`), `--crf`, `--preset`, `--hw-accel`(기본값은 `auto`), `--concurrency`, `--frame-start` / `--frame-end`, `--audio <PATH>`(반복 가능), 그리고 미디어 에셋을 읽을 수 있는 디렉터리를 제한하는 `--sandbox-root <DIR>`. 전체 레퍼런스는 [docs/user-guide/cli.md](docs/user-guide/cli.md)에 있습니다. 단계별 안내는 [Quickstart](docs/user-guide/quickstart.md)와 [Hello World tutorial](docs/user-guide/hello-world.md)을 참고하세요.
 
 ---
 

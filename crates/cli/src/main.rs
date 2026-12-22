@@ -15,7 +15,8 @@ fn project_codec(output: &std::path::Path) -> anyhow::Result<rust_motion_cli::Re
         "webm" => Ok(rust_motion_cli::RenderCodec::Vp9),
         "mov" => Ok(rust_motion_cli::RenderCodec::ProRes),
         "gif" => Ok(rust_motion_cli::RenderCodec::Gif),
-        _ => anyhow::bail!("Cannot infer project codec from output extension; use .mp4, .webm, .mov, .gif, .png, .jpg, or .webp"),
+        "rmlc" => Ok(rust_motion_cli::RenderCodec::Lossless),
+        _ => anyhow::bail!("Cannot infer project codec from output extension; use .mp4, .webm, .mov, .gif, .rmlc, .png, .jpg, or .webp"),
     }
 }
 
