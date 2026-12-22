@@ -92,6 +92,9 @@ tiny-skia         = "0.12"
 resvg             = { version = "0.51", default-features = false }
 svgtypes          = "0.15"
 ab_glyph          = "0.2"
+woff2-patched     = "0.4"
+# Same version and features as woff2-patched, to bound its decompression.
+brotli            = { version = "7.0.0", default-features = false, features = ["std"] }
 rustybuzz         = "0.20.1"
 unicode-bidi      = "0.3"
 unicode-linebreak = "0.1.5"

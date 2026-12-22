@@ -57,10 +57,24 @@ In `video(x, y, w, h, src, time, fit, opacity)`, `time` is the position in the s
 out.text(x, y, content, font_size, color);             // x, y: start of the baseline
 out.text_bold(x, y, content, font_size, color);
 out.text_font(x, y, content, font_size, color, font);
+out.text_fonts(x, y, content, font_size, color, fonts); // fonts: ordered fallback array
 out.text_box(x, y, width, height, content, font_size, min_font_size, max_lines, color, font, align);
 ```
 
-`font` is a file path, and `""` in `text_box` means the default font. `align` is `"start"`, `"center"` or `"end"`.
+`font` is a file path string, `fonts` is an array of file path strings (the first font that has a glyph for each character is used), and `""` or `[]` in `text_box` means the default font chain. `align` is `"start"`, `"center"` or `"end"`.
+
+Font fallback chains work anywhere a font is accepted:
+
+```rhai
+let fonts = ["fonts/NotoSans-Regular.ttf", "fonts/NotoSansKR-Regular.ttf"];
+out.text_fonts(40.0, 120.0, "Hello 한글", 48.0, "#ffffff", fonts);
+out.text(40.0, 180.0, "Hello 한글", 48.0, "#ffffff", #{ font: fonts });
+out.text_box(40.0, 220.0, 600.0, 80.0, "Hello 한글", 40.0, 20.0, 2,
+    "#ffffff", fonts, "left");
+let m = measure_text("Hello 한글", 40.0, fonts);
+```
+
+`text_box` also accepts `#{ font: fonts }` in its style map, which overrides the positional font argument when both are present.
 
 ### Outline and shadow
 
@@ -78,13 +92,13 @@ out.text(40.0, 120.0, "Caption", 64.0, "#ffffff", #{ stroke_width: 4, shadow_y: 
 | `shadow_blur` | `0` | Blur sigma, up to `100` |
 | `shadow_color` | black | Shadow color; `#rrggbbaa` sets its strength |
 | `bold` | `false` | `text` only |
-| `font` | default font | `text` only; a font file path |
+| `font` | default font | `text` and `text_box`; a font file path or an array of fallback paths |
 
 Setting any `stroke_*` key turns the outline on, and any `shadow_*` key turns the shadow on. Unknown keys are errors. Emoji are not outlined. The GPU backend renders shadowed text on the CPU.
 
 ### Measuring text
 
-`measure_text(content, font_size)` or `measure_text(content, font_size, font)` returns `#{ width, height, ascent, descent }` for one line. To put a box behind a line whose baseline is at `y`:
+`measure_text(content, font_size)` or `measure_text(content, font_size, fonts)` returns `#{ width, height, ascent, descent }` for one line. `fonts` is a path string or an array of fallback paths. To put a box behind a line whose baseline is at `y`:
 
 ```rhai
 let m = measure_text(label, 40.0);
@@ -94,9 +108,18 @@ out.text(x, y, label, 40.0, "#ffffff");
 
 ### Korean, Japanese and Chinese text
 
-The bundled default font (Noto Sans) has no CJK glyphs, so such text renders as empty boxes and a warning is logged. Supply a font, either per call (`text_font`, `text_box`, or `font:` in a style map) or for the whole render with the `RUST_MOTION_FONT_PATH` environment variable.
+The bundled default font (Noto Sans) has no CJK glyphs, so such text renders as empty boxes and a warning is logged. Supply a fallback chain, either per call (`text_fonts`, an array in `text_font`'s style map / `text_box` / `measure_text`, or the `font:` key of a style map) or for the whole render with the `RUST_MOTION_FONT_PATH` environment variable.
 
-Font files may be `.ttf`, `.otf` or `.ttc` up to 128 MiB; a `.ttc` collection uses its first face. A script can read fonts only inside the sandbox, which is the script's directory by default. To use a system font, copy it next to the script or allow its directory:
+`RUST_MOTION_FONT_PATH` accepts one font path or a separator-separated list of fallback fonts: `:` on Unix-like systems and `;` on Windows (`:` and `;` are both accepted where a Windows drive letter is not involved). For example:
+
+```bash
+RUST_MOTION_FONT_PATH="fonts/NotoSans-Regular.ttf:fonts/NotoSansKR-Regular.ttf" \
+  rust-motion render --script captions.rhai --output captions.mp4
+```
+
+The list is an ordered fallback chain: each grapheme is shaped with the first font in the chain that has a glyph for it, so a Latin body font and a CJK or symbols font can be combined. Per-call font arrays are prepended to the default chain (the env list, system opt-in, or the bundled font). If every `RUST_MOTION_FONT_PATH` entry fails to load, loading falls back to the system-font opt-in and then the bundled font.
+
+Font files may be `.ttf`, `.otf`, `.ttc`, `.woff` or `.woff2` up to 128 MiB (the limit applies both to the file and to decoded WOFF/WOFF2 data); a `.ttc` collection uses its first face, and WOFF/WOFF2 collections are rejected. WOFF 1.0 tables are decompressed with `flate2` and WOFF 2.0 is decoded to SFNT before shaping. A script can read fonts only inside the sandbox, which is the script's directory by default; every file in a font chain is checked. To use a system font, copy it next to the script or allow its directory:
 
 ```bash
 rust-motion render --script captions.rhai --sandbox-root . --sandbox-root /System/Library/Fonts

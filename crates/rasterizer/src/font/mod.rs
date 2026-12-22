@@ -3,6 +3,9 @@
 //! Font discovery follows a three-step priority order:
 //!
 //! 1. `RUST_MOTION_FONT_PATH` environment variable — highest priority, useful for CI overrides.
+//!    It accepts one path or a separator-separated ordered fallback chain (`:` on Unix, `;` on
+//!    Windows; both where unambiguous). WOFF 1.0 and WOFF 2.0 containers are decoded to SFNT;
+//!    raw `.ttf`, `.otf` and `.ttc` files pass through.
 //! 2. Platform-specific system font search paths — picks up the user's installed fonts.
 //! 3. Bundled fallback (`NotoSans-Regular.ttf` compiled in with `include_bytes!`) — guarantees
 //!    reproducible rendering in any environment, including minimal Docker images and CI runners
@@ -36,6 +39,31 @@ use unicode_segmentation::UnicodeSegmentation;
 // Large enough for system CJK collections (AppleSDGothicNeo.ttc is ~55 MB).
 const MAX_FONT_BYTES: u64 = 128 * 1024 * 1024;
 
+/// Errors raised while decoding a font container (raw SFNT or WOFF/WOFF2).
+#[derive(Debug)]
+pub(crate) enum FontDataError {
+    InvalidFont(ab_glyph::InvalidFont),
+    WebFont(String),
+    TooLarge { actual: u64, limit: u64 },
+}
+
+impl std::fmt::Display for FontDataError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidFont(error) => write!(formatter, "invalid font data: {error:?}"),
+            Self::WebFont(message) => write!(formatter, "invalid webfont data: {message}"),
+            Self::TooLarge { actual, limit } => {
+                write!(
+                    formatter,
+                    "font is {actual} bytes, exceeds the {limit} byte safety limit"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for FontDataError {}
+
 mod box_fit;
 mod cache;
 mod layout;
@@ -43,6 +71,7 @@ mod outline;
 #[cfg(test)]
 mod tests;
 mod types;
+mod webfont;
 mod wrap;
 
 pub use box_fit::*;
