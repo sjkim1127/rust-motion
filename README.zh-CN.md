@@ -75,7 +75,7 @@ Rust Motion 遵循 [SemVer 1.x](docs/specifications/stability.md)。
 
 ## 安装
 
-不需要 FFmpeg 或 FFprobe。H.264 视频(含 AAC 音频)由内置代码编码,H.264 和 HEVC MP4 文件也由内置代码解码(progressive 8-bit 4:2:0 H.264;限制见[编解码器与容器支持](docs/user-guide/media-support.md))。VP9、AV1、ProRes、GIF、WebM/MKV 以及非 macOS 平台的 H.265 输出需要启用可选 `ffmpeg-cli` 特性的构建并在 `PATH` 中提供 FFmpeg;未启用时会明确报错提示。参见[编解码器与容器支持](docs/user-guide/media-support.md),并可运行 `rust-motion doctor` 检查环境。
+不需要 FFmpeg 或 FFprobe。H.264 视频(含 AAC 音频)由内置代码编码,H.264 和 HEVC MP4 文件也由内置代码解码(progressive 8-bit 4:2:0 H.264;限制见[编解码器与容器支持](docs/user-guide/media-support.md))。无损 RGBA8 RMLC 输出(`--codec lossless`、`.rmlc`)也已内置,但外部播放器尚不能读取;播放计划通过基于 [RMLC v1 规范](docs/specifications/rmlc-v1.md)的上游 FFmpeg 解复用器/解码器实现。VP9、AV1、ProRes、GIF、WebM/MKV 以及非 macOS 平台的 H.265 输出需要启用可选 `ffmpeg-cli` 特性的构建并在 `PATH` 中提供 FFmpeg;未启用时会明确报错提示。参见[编解码器与容器支持](docs/user-guide/media-support.md),并可运行 `rust-motion doctor` 检查环境。
 
 ### CLI
 
@@ -119,7 +119,7 @@ rust-motion list-compositions
 rust-motion render --composition HelloWorld --output video.mp4 --duration 150
 ```
 
-常用参数:`--codec`(`h264`、`h265`、`vp9`、`av1`、`prores`、`gif`、`png`、`jpeg`、`webp`)、`--crf`、`--preset`、`--hw-accel`(默认 `auto`)、`--concurrency`、`--frame-start` / `--frame-end`、`--audio <PATH>`(可重复),以及用于限制可读取媒体资源目录的 `--sandbox-root <DIR>`。完整参考见 [docs/user-guide/cli.md](docs/user-guide/cli.md)。逐步指南请参见 [Quickstart](docs/user-guide/quickstart.md) 和 [Hello World tutorial](docs/user-guide/hello-world.md)。
+常用参数:`--codec`(`h264`、`h265`、`vp9`、`av1`、`prores`、`gif`、`lossless`、`png`、`jpeg`、`webp`)、`--crf`、`--preset`、`--hw-accel`(默认 `auto`)、`--concurrency`、`--frame-start` / `--frame-end`、`--audio <PATH>`(可重复),以及用于限制可读取媒体资源目录的 `--sandbox-root <DIR>`。完整参考见 [docs/user-guide/cli.md](docs/user-guide/cli.md)。逐步指南请参见 [Quickstart](docs/user-guide/quickstart.md) 和 [Hello World tutorial](docs/user-guide/hello-world.md)。
 
 ---
 

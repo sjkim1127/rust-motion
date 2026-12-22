@@ -31,11 +31,12 @@ fn parse_codec(codec: &str) -> Result<RenderCodec, PyErr> {
         "av1" => Ok(RenderCodec::Av1),
         "prores" | "mov" => Ok(RenderCodec::ProRes),
         "gif" => Ok(RenderCodec::Gif),
+        "lossless" | "rmlc" => Ok(RenderCodec::Lossless),
         "png" => Ok(RenderCodec::Png),
         "jpeg" | "jpg" => Ok(RenderCodec::Jpeg),
         "webp" => Ok(RenderCodec::Webp),
         other => Err(PyValueError::new_err(format!(
-            "Unsupported codec '{other}'. Supported: h264, h265, vp9, av1, prores, gif, png, jpeg, webp"
+            "Unsupported codec '{other}'. Supported: h264, h265, vp9, av1, prores, gif, lossless, png, jpeg, webp"
         ))),
     }
 }

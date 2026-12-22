@@ -1,0 +1,40 @@
+scene 1920x1080 fps 30 frames 120 {
+  background #101010;
+
+  group hero {
+    translate 120 0;
+    opacity 0.9;
+
+    circle logo {
+      center 960 540;
+      radius 120;
+      fill #ff4d8d nonzero;
+      stroke #ffffff width 8 cap round join round miter 4;
+    }
+
+    path wave {
+      move 0 720;
+      cubic 240 600 480 840 720 720;
+      quad 960 560 1200 720;
+      close;
+      fill #6ee7ff evenodd;
+    }
+  }
+
+  animate logo {
+    opacity {
+      keyframe 0 = 0 ease_out;
+      keyframe 30 = 1;
+    }
+
+    translate_x {
+      keyframe 0 = 0 ease_in_out;
+      keyframe 90 = 120;
+    }
+
+    fill_color {
+      keyframe 0 = #ff4d8d ease_in_out;
+      keyframe 60 = #6ee7ff;
+    }
+  }
+}

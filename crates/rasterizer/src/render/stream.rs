@@ -103,7 +103,7 @@ pub(super) fn validate_pipe_config(config: &PipeConfig) -> Result<(), RasterErro
         .start_frame
         .checked_add((config.duration_in_frames - 1).saturating_mul(config.frame_step))
         .ok_or_else(|| RasterError::Init("render frame range overflows u32".into()))?;
-    if config.codec != VideoCodec::Gif
+    if !matches!(config.codec, VideoCodec::Gif | VideoCodec::Lossless)
         && (!output_width.is_multiple_of(2) || !output_height.is_multiple_of(2))
     {
         return Err(RasterError::Init(
@@ -113,7 +113,7 @@ pub(super) fn validate_pipe_config(config: &PipeConfig) -> Result<(), RasterErro
     let max_crf = match config.codec {
         VideoCodec::H264 | VideoCodec::H265 => Some(51),
         VideoCodec::Vp9 | VideoCodec::Av1 => Some(63),
-        VideoCodec::ProRes | VideoCodec::Gif => None,
+        VideoCodec::ProRes | VideoCodec::Gif | VideoCodec::Lossless => None,
     };
     if max_crf.is_some_and(|maximum| config.crf > maximum) {
         return Err(RasterError::Init(format!(
@@ -123,10 +123,20 @@ pub(super) fn validate_pipe_config(config: &PipeConfig) -> Result<(), RasterErro
             max_crf.expect("checked above")
         )));
     }
-    if config.codec == VideoCodec::Gif && !config.audio_tracks.is_empty() {
-        return Err(RasterError::Scene(
-            "GIF output does not support audio tracks".into(),
-        ));
+    if !config.audio_tracks.is_empty() {
+        match config.codec {
+            VideoCodec::Gif => {
+                return Err(RasterError::Scene(
+                    "GIF output does not support audio tracks".into(),
+                ));
+            }
+            VideoCodec::Lossless => {
+                return Err(RasterError::Scene(
+                    "RMLC lossless output does not support audio tracks".into(),
+                ));
+            }
+            _ => {}
+        }
     }
     validate_audio_tracks(&config.audio_tracks, &config.security_policy)
 }

@@ -120,7 +120,7 @@ rust-motion render [OPTIONS]
   - `--props <PATH>`: JSON props file.
 - **Output**:
   - `-o, --output <PATH>`: Output media path (default: `out.mp4`).
-  - `--codec <CODEC>`: `h264`, `hevc`, `vp9`, `av1`, `prores`, `gif`, `png`, `jpeg`, `webp`.
+  - `--codec <CODEC>`: `h264`, `hevc`, `vp9`, `av1`, `prores`, `gif`, `lossless` (alias `rmlc`, writes `.rmlc`), `png`, `jpeg`, `webp`.
   - `--backend <BACKEND>`: `native` (default), `gpu`, `browser`.
 - **Dimensions & Timing**:
   - `--width <U32>` (default: 1920)
@@ -186,3 +186,25 @@ rust-motion remotion still src/index.ts --composition HelloWorld --output out.pn
 Requires Node.js 18+, a Remotion 4.x project and Remotion's browser prerequisites; see
 [Remotion compatibility bridge](remotion-compat.md) for the full option list, JSON output,
 exit codes and limitations.
+
+---
+
+### 3.9 `vector` (experimental VEX IR)
+Validates, formats, compiles and inspects Rust Motion's typed vector graphics and motion IR. Text
+sources are canonical DSL (`.vext`) or JSON HIR (`.vex.json`); compiled files are checksummed VEX
+v1 binaries (`.vex`). Every subcommand supports `--json` / `RUST_MOTION_JSON=1` and exits with
+`0` on success, `1` for I/O/general errors, `2` for argument errors and `4` for parse, validation
+or binary errors.
+
+```bash
+rust-motion vector check logo.vext --json       # parse + validate DSL/JSON/binary
+rust-motion vector compile logo.vext -o logo.vex --json
+rust-motion vector inspect logo.vex --json      # scene, tables, timeline, sections/checksums
+rust-motion vector fmt logo.vext [--write] [--json]
+```
+
+`compile` defaults to the input path with extension `.vex` and reports byte count, full-file
+SHA-256, scene metadata and table statistics. `inspect` reports section offsets/sizes/counts and
+both the container checksum and full-file hash. JSON failures return
+`{ "ok": false, "input": "...", "diagnostics": [{ "code": "VEX_...", "message": "...", "span": ... }] }`.
+See [VEX vector IR](vector-ir.md) and the [VEX v1 specification](../specifications/vex-v1.md).
