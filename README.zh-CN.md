@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <sub>本文档基于 <a href="README.md"><code>README.md</code></a> 的提交 <a href="https://github.com/sjkim1127/rust-motion/commit/bc5a64a0a5d620d85f985432aa8cd1bd3656c229"><code>bc5a64a</code></a> 翻译。如有出入,以英文原文为准。</sub>
+  <sub>本文档基于 <a href="README.md"><code>README.md</code></a> 的提交 <a href="https://github.com/rust-motion/rust-motion/commit/bc5a64a0a5d620d85f985432aa8cd1bd3656c229"><code>bc5a64a</code></a> 翻译。如有出入,以英文原文为准。</sub>
 </p>
 
 <p align="center">
@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sjkim1127/rust-motion/actions/workflows/ci.yml"><img src="https://github.com/sjkim1127/rust-motion/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/rust-motion/rust-motion/actions/workflows/ci.yml"><img src="https://github.com/rust-motion/rust-motion/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="#许可证"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-4ec9b0?style=flat-square" alt="License" /></a>
   <img src="https://img.shields.io/badge/version-1.3.0-6c63ff?style=flat-square" alt="Version 1.3.0" />
   <a href="docs/specifications/stability.md"><img src="https://img.shields.io/badge/API-SemVer%201.x-22c55e?style=flat-square" alt="SemVer 1.x" /></a>
@@ -81,14 +81,16 @@ Rust Motion 遵循 [SemVer 1.x](docs/specifications/stability.md)。
 
 ```bash
 # Prebuilt binary (installs to ~/.local/bin; set RUST_MOTION_INSTALL_DIR to change)
-curl -fsSL https://raw.githubusercontent.com/sjkim1127/rust-motion/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/rust-motion/rust-motion/main/scripts/install.sh | bash
 
 # From crates.io
 cargo install --locked rust-motion-cli
 
-# macOS (Homebrew)
-brew tap sjkim1127/tap && brew install rust-motion
+# Homebrew (macOS, Linux x86-64)
+brew install rust-motion/tap/rust-motion
 ```
+
+> **1.3.0 尚未包含:** `--codec lossless`、`rust-motion remotion`、`rust-motion vector` 和字体回退列表位于 `main`,将随下一个版本发布。如需立即使用,请从源码构建:`cargo install --locked --git https://github.com/rust-motion/rust-motion rust-motion-cli`。
 
 ### 库
 
@@ -102,21 +104,23 @@ pip install rust-motion             # Python 3.10-3.13
 
 ## 快速开始
 
-使用 JSON props 把附带的 Rhai 示例渲染成视频:
+渲染内置注册表中的合成。不需要其他文件:
 
 ```bash
-rust-motion render \
-  --script examples/hello.rhai \
-  --props examples/hello-props.json \
-  --output hello.mp4 \
-  --width 1280 --height 720 --fps 30 --duration 90
+rust-motion render --composition HelloWorld --output video.mp4
+rust-motion list-compositions
 ```
 
-或者渲染内置注册表中的合成(composition):
+或者下载 Rhai 示例及其 JSON props 并渲染:
 
 ```bash
-rust-motion list-compositions
-rust-motion render --composition HelloWorld --output video.mp4 --duration 150
+curl -fsSLO https://raw.githubusercontent.com/rust-motion/rust-motion/main/examples/hello.rhai
+curl -fsSLO https://raw.githubusercontent.com/rust-motion/rust-motion/main/examples/hello-props.json
+rust-motion render \
+  --script hello.rhai \
+  --props hello-props.json \
+  --output hello.mp4 \
+  --width 1280 --height 720 --fps 30 --duration 90
 ```
 
 常用参数:`--codec`(`h264`、`h265`、`vp9`、`av1`、`prores`、`gif`、`lossless`、`png`、`jpeg`、`webp`)、`--crf`、`--preset`、`--hw-accel`(默认 `auto`)、`--concurrency`、`--frame-start` / `--frame-end`、`--audio <PATH>`(可重复),以及用于限制可读取媒体资源目录的 `--sandbox-root <DIR>`。完整参考见 [docs/user-guide/cli.md](docs/user-guide/cli.md)。逐步指南请参见 [Quickstart](docs/user-guide/quickstart.md) 和 [Hello World tutorial](docs/user-guide/hello-world.md)。
@@ -241,7 +245,7 @@ rust_motion.render("HelloWorld", "clip.mp4", props={"title": "Hello"},
                    width=1920, height=1080, fps=30.0, duration=90)
 
 # Render a Rhai script
-rust_motion.render_script("examples/hello.rhai", "output.mp4",
+rust_motion.render_script("hello.rhai", "output.mp4",
                           props={"title": "Hello", "subtitle": "From Python",
                                  "background": "#0f172a", "accent": "#6c63ff55"},
                           width=3840, height=2160, fps=60.0, duration=180,

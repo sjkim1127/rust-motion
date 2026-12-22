@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 description = "Python native bindings for Rust Motion programmatic video engine"
-repository = "https://github.com/sjkim1127/rust-motion"
+repository = "https://github.com/rust-motion/rust-motion"
 readme = "README.md"
 publish = false
 

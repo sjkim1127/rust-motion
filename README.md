@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sjkim1127/rust-motion/actions/workflows/ci.yml"><img src="https://github.com/sjkim1127/rust-motion/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/rust-motion/rust-motion/actions/workflows/ci.yml"><img src="https://github.com/rust-motion/rust-motion/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-4ec9b0?style=flat-square" alt="License" /></a>
   <img src="https://img.shields.io/badge/version-1.3.0-6c63ff?style=flat-square" alt="Version 1.3.0" />
   <a href="docs/specifications/stability.md"><img src="https://img.shields.io/badge/API-SemVer%201.x-22c55e?style=flat-square" alt="SemVer 1.x" /></a>
@@ -77,14 +77,16 @@ No FFmpeg or FFprobe is needed. H.264 video (with AAC audio) is encoded by built
 
 ```bash
 # Prebuilt binary (installs to ~/.local/bin; set RUST_MOTION_INSTALL_DIR to change)
-curl -fsSL https://raw.githubusercontent.com/sjkim1127/rust-motion/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/rust-motion/rust-motion/main/scripts/install.sh | bash
 
 # From crates.io
 cargo install --locked rust-motion-cli
 
-# macOS (Homebrew)
-brew tap sjkim1127/tap && brew install rust-motion
+# Homebrew (macOS, Linux x86-64)
+brew install rust-motion/tap/rust-motion
 ```
+
+> **Not in 1.3.0 yet:** `--codec lossless`, `rust-motion remotion`, `rust-motion vector` and font fallback lists are on `main` and ship with the next release. To use them now, build from source: `cargo install --locked --git https://github.com/rust-motion/rust-motion rust-motion-cli`.
 
 ### Libraries
 
@@ -98,21 +100,23 @@ For Rust, depend on the workspace crates you need (for example `rust-motion-comp
 
 ## Quick start
 
-Render the bundled Rhai example to a video, using JSON props:
+Render a composition from the built-in registry. This needs no other files:
 
 ```bash
-rust-motion render \
-  --script examples/hello.rhai \
-  --props examples/hello-props.json \
-  --output hello.mp4 \
-  --width 1280 --height 720 --fps 30 --duration 90
+rust-motion render --composition HelloWorld --output video.mp4
+rust-motion list-compositions
 ```
 
-Or render a composition from the built-in registry:
+Or download the Rhai example and its JSON props, and render them:
 
 ```bash
-rust-motion list-compositions
-rust-motion render --composition HelloWorld --output video.mp4 --duration 150
+curl -fsSLO https://raw.githubusercontent.com/rust-motion/rust-motion/main/examples/hello.rhai
+curl -fsSLO https://raw.githubusercontent.com/rust-motion/rust-motion/main/examples/hello-props.json
+rust-motion render \
+  --script hello.rhai \
+  --props hello-props.json \
+  --output hello.mp4 \
+  --width 1280 --height 720 --fps 30 --duration 90
 ```
 
 Useful flags: `--codec` (`h264`, `h265`, `vp9`, `av1`, `prores`, `gif`, `lossless`, `png`, `jpeg`, `webp`), `--crf`, `--preset`, `--hw-accel` (`auto` by default), `--concurrency`, `--frame-start` / `--frame-end`, `--audio <PATH>` (repeatable), and `--sandbox-root <DIR>` to restrict which directories media assets can be read from. Full reference: [docs/user-guide/cli.md](docs/user-guide/cli.md). For a guided walkthrough see the [Quickstart](docs/user-guide/quickstart.md) and [Hello World tutorial](docs/user-guide/hello-world.md).
@@ -239,7 +243,7 @@ rust_motion.render("HelloWorld", "clip.mp4", props={"title": "Hello"},
                    width=1920, height=1080, fps=30.0, duration=90)
 
 # Render a Rhai script
-rust_motion.render_script("examples/hello.rhai", "output.mp4",
+rust_motion.render_script("hello.rhai", "output.mp4",
                           props={"title": "Hello", "subtitle": "From Python",
                                  "background": "#0f172a", "accent": "#6c63ff55"},
                           width=3840, height=2160, fps=60.0, duration=180,

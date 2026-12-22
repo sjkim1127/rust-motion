@@ -31,7 +31,7 @@ env:
 jobs:
   find:
     name: Find a defect
-    if: github.repository == 'sjkim1127/rust-motion' && vars.AGENT_AUTOPILOT == 'on'
+    if: github.repository == 'rust-motion/rust-motion' && vars.AGENT_AUTOPILOT == 'on'
     runs-on: ubuntu-24.04
     # Up to four models at 12 minutes each.
     timeout-minutes: 60
