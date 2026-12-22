@@ -1,4 +1,4 @@
-# ADR 0004: VEX — a native typed vector graphics and motion IR
+# ADR 0005: VEX — a native typed vector graphics and motion IR
 
 - Status: Accepted (experimental; P0 scope)
 - Date: 2026-12-17

@@ -5,7 +5,7 @@ for an experimental P0 feature: a declarative text DSL (`.vext`) or JSON HIR (`.
 to flat LIR and a checksummed, versioned binary (`.vex`), with canonical formatting, structured
 diagnostics and pure per-frame evaluation. It is not an SVG replacement standard yet and does not
 rasterize pixels in P0; see the [VEX v1 specification](../specifications/vex-v1.md) and
-[ADR 0004](../adr/0004-vex-native-vector-motion-ir.md) for scope and roadmap.
+[ADR 0005](../adr/0005-vex-native-vector-motion-ir.md) for scope and roadmap.
 
 ## Quick start
 

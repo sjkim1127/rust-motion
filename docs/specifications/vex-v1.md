@@ -1,7 +1,7 @@
 # VEX v1 Specification (experimental)
 
 Status: **experimental P0** (2026-12-17). VEX is a working codename for Rust Motion's native
-vector graphics and motion IR; see [ADR 0004](../adr/0004-vex-native-vector-motion-ir.md). The
+vector graphics and motion IR; see [ADR 0005](../adr/0005-vex-native-vector-motion-ir.md). The
 format, crate (`rust-motion-vex`) and `rust-motion vector` CLI commands may change before they are
 promoted to a standalone specification or SDK.
 
