@@ -207,3 +207,14 @@ SHA-256, scene metadata and table statistics. `inspect` reports section offsets/
 both the container checksum and full-file hash. JSON failures return
 `{ "ok": false, "input": "...", "diagnostics": [{ "code": "VEX_...", "message": "...", "span": ... }] }`.
 See [VEX vector IR](vector-ir.md) and the [VEX v1 specification](../specifications/vex-v1.md).
+
+---
+
+### 3.10 `font`
+Writes the built-in typeface to a TrueType file, in any weight from 100 to 900 and any width from 60 to 140 percent. The file has Latin, Greek, Cyrillic, Hangul and common symbols and can be installed or used in other programs. Rendering does not need it; scripts choose a style with [`weight` and `typeface`](rhai.md#weight-and-width).
+
+```bash
+rust-motion font build --weight 700 --width 90 --name "My Font" --output MyFont.ttf
+```
+
+With `--json`, the result has `output`, `name`, `weight`, `width` and `bytes`.

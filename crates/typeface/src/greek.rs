@@ -32,9 +32,18 @@ pub(crate) fn draw(character: char, p: &mut Pen) -> u16 {
         'ο' => 'o',
         '\u{37E}' => ';',
         '\u{387}' => '·',
-        _ => return greek(character, p),
+        _ => return p.fitted(share(character), |p| greek(character, p)),
     };
     latin::draw(latin, p)
+}
+
+/// How much of the extra thickness of a heavy pen a character has room for.
+fn share(character: char) -> f64 {
+    match character {
+        'Φ' | 'Ψ' | 'Ξ' | 'φ' | 'ψ' | 'ω' | 'ξ' | 'ε' => 0.72,
+        'Θ' | 'Σ' | 'Δ' | 'α' | 'β' | 'δ' | 'ζ' | 'θ' | 'π' => 0.88,
+        _ => 1.0,
+    }
 }
 
 fn greek(character: char, p: &mut Pen) -> u16 {

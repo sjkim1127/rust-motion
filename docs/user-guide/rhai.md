@@ -76,6 +76,26 @@ let m = measure_text("Hello 한글", 40.0, fonts);
 
 `text_box` also accepts `#{ font: fonts }` in its style map, which overrides the positional font argument when both are present.
 
+### Weight and width
+
+The built-in typeface comes in every weight from `100` to `900` (`400` is regular, `700` is bold) and in widths from `60` to `140` percent:
+
+```rhai
+out.text(40.0, 120.0, "Heavy 굵게", 64.0, "#ffffff", #{ weight: 850 });
+let narrow = typeface(#{ width: 80 });              // follows the weight of the text
+let light = typeface(#{ weight: 250, width: 120 }); // always this weight
+out.text(40.0, 200.0, "Narrow", 64.0, "#ffffff", #{ font: narrow, bold: true });
+out.text_box(40.0, 240.0, 600.0, 80.0, "Light", 40.0, 20.0, 2, "#ffffff", light, "start");
+```
+
+`typeface` returns a font source that works wherever a font path does. A character takes the same room in every weight, so text keeps its size and line breaks when only its weight changes. Fonts loaded from files have one weight; above `400` they are thickened by a few pixels instead.
+
+To use the typeface in other programs, write it to a TrueType file:
+
+```bash
+rust-motion font build --weight 700 --width 90 --name "My Font" --output MyFont.ttf
+```
+
 ### Outline and shadow
 
 `text` and `text_box` take an optional style map as their last argument:
@@ -91,7 +111,8 @@ out.text(40.0, 120.0, "Caption", 64.0, "#ffffff", #{ stroke_width: 4, shadow_y: 
 | `shadow_x`, `shadow_y` | `2` | Shadow offset in pixels |
 | `shadow_blur` | `0` | Blur sigma, up to `100` |
 | `shadow_color` | black | Shadow color; `#rrggbbaa` sets its strength |
-| `bold` | `false` | `text` only |
+| `weight` | `400` | `text` only; `100` to `900` |
+| `bold` | `false` | `text` only; the same as `weight: 700` |
 | `font` | default font | `text` and `text_box`; a font file path or an array of fallback paths |
 
 Setting any `stroke_*` key turns the outline on, and any `shadow_*` key turns the shadow on. Unknown keys are errors. Emoji are not outlined. The GPU backend renders shadowed text on the CPU.
@@ -108,7 +129,7 @@ out.text(x, y, label, 40.0, "#ffffff");
 
 ### Korean, Japanese and Chinese text
 
-Korean text needs no font file. Rust Motion draws its own typefaces: Rust Motion Sans, the default font, has Latin, Greek and Cyrillic letters, digits and punctuation, and Rust Motion Hangul has every Hangul syllable and letter and these symbols: `← ↑ → ↓ ■ □ ▲ △ ▶ ▼ ▽ ◀ ◆ ◇ ○ ● ☆ ♪ ✓ ✔ ✕ ✗ ✘`. The Hangul typeface steps in when no loaded font has a character. Both have one weight and a plain geometric design; choose your own fonts for any other look.
+Korean text needs no font file. Rust Motion draws its own typefaces: Rust Motion Sans, the default font, has Latin, Greek and Cyrillic letters, digits and punctuation, and Rust Motion Hangul has every Hangul syllable and letter and these symbols: `← ↑ → ↓ ■ □ ▲ △ ▶ ▼ ▽ ◀ ◆ ◇ ○ ● ☆ ♪ ✓ ✔ ✕ ✗ ✘`. The Hangul typeface steps in when no loaded font has a character. Both have a plain geometric design with [adjustable weight and width](#weight-and-width); choose your own fonts for any other look.
 
 The built-in typefaces have no Japanese, Chinese or Arabic characters, so such text renders as empty boxes and a warning is logged. To draw it, or to use your own Korean font, supply a fallback chain, either per call (`text_fonts`, an array in `text_font`'s style map / `text_box` / `measure_text`, or the `font:` key of a style map) or for the whole render with the `RUST_MOTION_FONT_PATH` environment variable.
 

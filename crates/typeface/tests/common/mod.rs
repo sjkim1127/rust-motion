@@ -35,10 +35,11 @@ pub fn shape(face: &Face, character: char) -> String {
     shape.0
 }
 
-pub fn family(face: &Face) -> Option<String> {
+/// One of the names of a font; see [`ttf_parser::name_id`].
+pub fn name(face: &Face, id: u16) -> Option<String> {
     face.names()
         .into_iter()
-        .find(|name| name.name_id == ttf_parser::name_id::FAMILY)
+        .find(|name| name.name_id == id)
         .and_then(|name| name.to_string())
 }
 

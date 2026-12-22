@@ -57,6 +57,8 @@ pub(super) struct TextRasterKey {
 pub(crate) struct LoadedFont {
     pub(crate) raster: FontVec,
     pub(crate) data: Arc<Vec<u8>>,
+    /// Set for fonts that Rust Motion draws itself.
+    pub(super) built_in: Option<BuiltIn>,
 }
 
 pub(super) struct ShapedGlyph {
@@ -65,6 +67,8 @@ pub(super) struct ShapedGlyph {
 }
 
 /// Pixels by which synthetic bold thickens glyphs to the right and downwards.
+///
+/// The built-in fonts have real weights and never use it.
 pub fn synthetic_bold_radius(font_weight: u16) -> u32 {
     if font_weight <= 400 {
         return 0;
@@ -101,7 +105,7 @@ fn warn_missing_glyph(text: &str, fonts: &[Arc<LoadedFont>]) {
     }
 }
 
-fn apply_synthetic_bold(pixels: &mut [u8], width: u32, height: u32, weight: u16) {
+pub(super) fn apply_synthetic_bold(pixels: &mut [u8], width: u32, height: u32, weight: u16) {
     let radius = synthetic_bold_radius(weight).max(1);
     let original = pixels.to_vec();
     for y in 0..height {
@@ -135,12 +139,13 @@ impl LoadedFont {
         }
     }
 
-    fn from_bytes(bytes: Vec<u8>) -> Result<Self, FontDataError> {
+    pub(super) fn from_bytes(bytes: Vec<u8>) -> Result<Self, FontDataError> {
         let decoded = super::webfont::decode_webfont(bytes)?;
         let raster = FontVec::try_from_vec(decoded.clone()).map_err(FontDataError::InvalidFont)?;
         Ok(Self {
             raster,
             data: Arc::new(decoded),
+            built_in: None,
         })
     }
 }
@@ -163,22 +168,6 @@ impl FontLoadError {
     }
 }
 
-/// Font source that names the built-in typeface.
-pub(super) const BUILT_IN_FONT: &str = "<bundled:RustMotionSans>";
-
-/// The built-in Hangul and symbol font, drawn on first use.
-fn hangul_font() -> Arc<LoadedFont> {
-    static GENERATED: OnceLock<Arc<LoadedFont>> = OnceLock::new();
-    GENERATED
-        .get_or_init(|| {
-            Arc::new(
-                LoadedFont::from_bytes(rust_motion_typeface::fallback_font())
-                    .expect("the generated font is valid"),
-            )
-        })
-        .clone()
-}
-
 /// Whether `text` has characters that only the built-in Hangul font can draw.
 fn needs_hangul_font(text: &str, fonts: &[Arc<LoadedFont>]) -> bool {
     use crate::text_layout::font_resolver::grapheme_supported;
@@ -191,19 +180,6 @@ fn needs_hangul_font(text: &str, fonts: &[Arc<LoadedFont>]) -> bool {
                     .iter()
                     .any(|font| grapheme_supported(&font.raster, grapheme))
         })
-}
-
-/// The built-in Latin, Greek and Cyrillic font, drawn on first use.
-fn bundled_loaded_font() -> Arc<LoadedFont> {
-    static BUNDLED: OnceLock<Arc<LoadedFont>> = OnceLock::new();
-    BUNDLED
-        .get_or_init(|| {
-            Arc::new(
-                LoadedFont::from_bytes(rust_motion_typeface::text_font())
-                    .expect("the generated font is valid"),
-            )
-        })
-        .clone()
 }
 
 /// Split a `RUST_MOTION_FONT_PATH` value into path entries.
@@ -379,7 +355,7 @@ impl FontCache {
     /// directly uses the font drawn by the binary itself. Useful for tests that
     /// need a deterministic font independent of the host machine.
     pub fn bundled() -> Self {
-        Self::with_default_fonts(vec![bundled_loaded_font()], Some(BUILT_IN_FONT.into()))
+        Self::with_default_fonts(vec![built_in::regular_font()], Some(BUILT_IN_FONT.into()))
     }
 
     /// Create a FontCache with no font loaded (for tests that verify tofu-box rendering).
@@ -527,8 +503,9 @@ impl FontCache {
 
     /// Rasterize text using a CSS-like numeric font weight.
     ///
-    /// Font assets are not variable-font aware yet, so weights heavier than
-    /// regular use deterministic synthetic coverage expansion. Keeping the
+    /// The built-in fonts are drawn in that weight. Font assets are not
+    /// variable-font aware yet, so weights heavier than regular use
+    /// deterministic synthetic coverage expansion for them. Keeping the
     /// weight in both caches is important: regular and bold text must never
     /// alias the same atlas entry.
     pub(crate) fn rasterize_with_weight(
@@ -600,7 +577,7 @@ impl FontCache {
         font_weight: u16,
         sources: &[String],
     ) -> Result<Option<RenderedText>, FontLoadError> {
-        let fonts = self.font_chain_for(text, sources)?;
+        let fonts = self.font_chain_for_weight(text, font_weight, sources)?;
         if fonts.is_empty() {
             return Ok(None);
         }
@@ -648,7 +625,7 @@ impl FontCache {
 
         let mut pixels = vec![0u8; (total_width * total_height) as usize];
 
-        for glyph in &glyphs {
+        let draw = |glyph: &ShapedGlyph, pixels: &mut [u8]| {
             if let Some(outlined) = glyph.font.raster.outline_glyph(glyph.glyph.clone()) {
                 let bounds = outlined.px_bounds();
                 let gx = bounds.min.x.floor() as i32;
@@ -670,10 +647,19 @@ impl FontCache {
                     }
                 });
             }
+        };
+        // Glyphs that are drawn in their weight come after the ones that need synthetic bold.
+        let (own, loaded): (Vec<_>, Vec<_>) = glyphs
+            .iter()
+            .partition(|glyph| glyph.font.built_in.is_some());
+        for glyph in &loaded {
+            draw(glyph, &mut pixels);
         }
-
-        if font_weight > 400 {
+        if font_weight > 400 && !loaded.is_empty() {
             apply_synthetic_bold(&mut pixels, total_width, total_height, font_weight);
+        }
+        for glyph in &own {
+            draw(glyph, &mut pixels);
         }
 
         Ok(Some(RenderedText {
@@ -694,10 +680,28 @@ impl FontCache {
         text: &str,
         sources: &[String],
     ) -> Result<Vec<Arc<LoadedFont>>, FontLoadError> {
-        let mut fonts = self.font_chain(sources)?;
+        self.font_chain_for_weight(text, 400, sources)
+    }
+
+    /// [`Self::font_chain_for`] with the built-in fonts in a CSS-like numeric weight.
+    ///
+    /// The built-in fonts give a character the same width in every weight, so the regular chain is
+    /// enough for measuring.
+    pub(crate) fn font_chain_for_weight(
+        &self,
+        text: &str,
+        font_weight: u16,
+        sources: &[String],
+    ) -> Result<Vec<Arc<LoadedFont>>, FontLoadError> {
+        let weight = built_in::supported_weight(font_weight);
+        let mut fonts: Vec<_> = self
+            .font_chain(sources)?
+            .into_iter()
+            .map(|font| built_in::in_weight(font, weight))
+            .collect();
         // A cache without default fonts draws only what `sources` can draw.
         if !self.fonts.is_empty() && needs_hangul_font(text, &fonts) {
-            fonts.push(hangul_font());
+            fonts.push(built_in::hangul_font(text, &fonts, weight));
         }
         Ok(fonts)
     }
@@ -724,8 +728,8 @@ impl FontCache {
                 "font source path must not be empty",
             ));
         }
-        if path.starts_with("<bundled:") {
-            return Ok(bundled_loaded_font());
+        if built_in::is_built_in(path) {
+            return built_in::from_source(path).map_err(|error| FontLoadError::new(source, error));
         }
         if source.contains("://") && !source.starts_with("file://") {
             return Err(FontLoadError::new(

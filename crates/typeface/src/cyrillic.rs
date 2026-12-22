@@ -37,9 +37,21 @@ pub(crate) fn draw(character: char, p: &mut Pen) -> u16 {
         'ѕ' => 's',
         'і' => 'i',
         'ј' => 'j',
-        _ => return cyrillic(character, p),
+        _ => return p.fitted(share(character), |p| cyrillic(character, p)),
     };
     latin::draw(latin, p)
+}
+
+/// How much of the extra thickness of a heavy pen a character has room for.
+fn share(character: char) -> f64 {
+    match character {
+        'Ж' | 'ж' | 'Ш' | 'ш' | 'Щ' | 'щ' | 'Ю' | 'ю' | 'Ф' | 'ф' | 'м' | 'Љ' | 'љ' | 'Њ' | 'њ' => {
+            0.72
+        }
+        'Д' | 'д' | 'Ы' | 'ы' | 'З' | 'з' | 'И' | 'и' | 'в' | 'к' | 'Я' | 'я' | 'Є' | 'є' | 'Э'
+        | 'э' => 0.88,
+        _ => 1.0,
+    }
 }
 
 fn cyrillic(character: char, p: &mut Pen) -> u16 {

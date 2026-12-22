@@ -5,6 +5,7 @@
 //! one lies under it, and a compound vowel does both.
 
 use crate::outline::{Cubic, Outline, Vec2};
+use crate::style::{REGULAR_BAR, REGULAR_STEM};
 use crate::Glyph;
 
 /// Initial consonants in Unicode order.
@@ -50,53 +51,60 @@ fn conjoining(character: char) -> bool {
         || within(CONJOINING_FINALS, FINALS.len())
 }
 
-pub(crate) fn glyphs(stem: f64, bar: f64) -> impl Iterator<Item = Glyph> {
-    let glyph = |character, outline| Glyph {
-        character,
-        advance: ADVANCE as u16,
-        outline,
+/// The character `index` places after `first`.
+fn after(first: char, index: usize) -> char {
+    char::from_u32(first as u32 + index as u32).expect("Hangul code points are valid")
+}
+
+/// Syllables made up by the conjoining letters in `text`.
+pub(crate) fn composed(text: &str) -> impl Iterator<Item = char> + '_ {
+    let index = |character: Option<char>, first: char, count: usize| {
+        let index = (character? as usize).checked_sub(first as usize)?;
+        (index < count).then_some(index)
     };
-    let offset = |first: char, index: usize| {
-        char::from_u32(first as u32 + index as u32).expect("Hangul code points are valid")
-    };
-    let syllables = SYLLABLES.enumerate().map(move |(index, character)| {
+    text.char_indices().filter_map(move |(start, _)| {
+        let mut letters = text[start..].chars();
+        let initial = index(letters.next(), CONJOINING_INITIALS, INITIALS.len())?;
+        let vowel = index(letters.next(), CONJOINING_VOWELS, VOWEL_COUNT)?;
+        let last = index(letters.next(), CONJOINING_FINALS, FINALS.len());
+        let slot = (initial * VOWEL_COUNT + vowel) * FINAL_SLOTS + last.map_or(0, |i| i + 1);
+        Some(after(*SYLLABLES.start(), slot))
+    })
+}
+
+/// Glyphs of the characters that are `wanted`.
+pub(crate) fn glyphs(
+    stem: f64,
+    bar: f64,
+    wanted: &dyn Fn(char) -> bool,
+) -> impl Iterator<Item = Glyph> + '_ {
+    let syllables = SYLLABLES.enumerate().filter(|&(_, c)| wanted(c));
+    let syllables = syllables.map(move |(index, character)| {
         let vowel = Vowel::from_index(index / FINAL_SLOTS % VOWEL_COUNT);
         let initial = INITIALS[index / (FINAL_SLOTS * VOWEL_COUNT)];
         let last = (index % FINAL_SLOTS).checked_sub(1).map(|i| FINALS[i]);
-        glyph(character, syllable(initial, vowel, last, stem, bar))
+        (character, syllable(initial, vowel, last, stem, bar))
     });
-    let letters = LETTERS.map(move |character| {
-        let outline = if character >= LETTER_VOWELS {
-            let index = character as usize - LETTER_VOWELS as usize;
-            lone_vowel(Vowel::from_index(index), stem, bar)
-        } else {
-            lone_consonant(character, stem, bar)
-        };
-        glyph(character, outline)
-    });
-    let initials = INITIALS.into_iter().enumerate().map(move |(i, letter)| {
-        glyph(
-            offset(CONJOINING_INITIALS, i),
-            lone_consonant(letter, stem, bar),
-        )
-    });
-    let vowels = (0..VOWEL_COUNT).map(move |i| {
-        glyph(
-            offset(CONJOINING_VOWELS, i),
-            lone_vowel(Vowel::from_index(i), stem, bar),
-        )
-    });
-    let finals = FINALS.into_iter().enumerate().map(move |(i, letter)| {
-        glyph(
-            offset(CONJOINING_FINALS, i),
-            lone_consonant(letter, stem, bar),
-        )
-    });
+    let consonant = move |(character, letter)| (character, lone_consonant(letter, stem, bar));
+    let vowel = move |(character, index)| {
+        let vowel = Vowel::from_index(index);
+        (character, lone_vowel(vowel, stem, bar))
+    };
+    let initials = INITIALS.into_iter().enumerate();
+    let finals = FINALS.into_iter().enumerate();
+    let consonants = (LETTERS.take_while(|&c| c < LETTER_VOWELS).map(|c| (c, c)))
+        .chain(initials.map(|(i, letter)| (after(CONJOINING_INITIALS, i), letter)))
+        .chain(finals.map(|(i, letter)| (after(CONJOINING_FINALS, i), letter)));
+    let vowels = (0..VOWEL_COUNT)
+        .flat_map(|i| [LETTER_VOWELS, CONJOINING_VOWELS].map(|first| (after(first, i), i)));
     syllables
-        .chain(letters)
-        .chain(initials)
-        .chain(vowels)
-        .chain(finals)
+        .chain(consonants.filter(|&(c, _)| wanted(c)).map(consonant))
+        .chain(vowels.filter(|&(c, _)| wanted(c)).map(vowel))
+        .map(|(character, outline)| Glyph {
+            character,
+            advance: ADVANCE as u16,
+            outline,
+        })
 }
 
 // ------------------------------------------------------------------ consonants
@@ -297,11 +305,19 @@ fn fit(thickness: f64, count: f64, space: f64) -> f64 {
     thickness.min(space / (count + (count - 1.0) * MIN_GAP))
 }
 
-fn draw_consonant(out: &mut Outline, letter: char, a: Area, slanted: bool, stem: f64, bar: f64) {
+/// Returns which share of the thickness of vertical and horizontal strokes there is room for.
+fn draw_consonant(
+    out: &mut Outline,
+    letter: char,
+    a: Area,
+    slanted: bool,
+    stem: f64,
+    bar: f64,
+) -> Vec2 {
     if let Some((first, second)) = halves(letter) {
         let gap = stem * 0.62;
         let middle = (a.x0 + a.x1) / 2.0;
-        draw_consonant(
+        let left = draw_consonant(
             out,
             first,
             Area {
@@ -312,7 +328,7 @@ fn draw_consonant(out: &mut Outline, letter: char, a: Area, slanted: bool, stem:
             stem,
             bar,
         );
-        draw_consonant(
+        let right = draw_consonant(
             out,
             second,
             Area {
@@ -323,13 +339,23 @@ fn draw_consonant(out: &mut Outline, letter: char, a: Area, slanted: bool, stem:
             stem,
             bar,
         );
-        return;
+        return (left.0.min(right.0), left.1.min(right.1));
     }
     let Consonant {
         strokes,
         bars,
         posts,
     } = consonant(letter, slanted);
+    // Legs need more room than posts to look like legs.
+    let legs = if "ㅅㅈㅊ".contains(letter) {
+        0.8
+    } else {
+        0.0
+    };
+    let room = (
+        fit(stem, posts + legs, a.x1 - a.x0) / stem,
+        fit(bar, bars, a.y1 - a.y0) / bar,
+    );
     let stem = fit(stem, posts, a.x1 - a.x0);
     let bar = fit(bar, bars, a.y1 - a.y0);
     let (half_stem, half_bar) = (stem / 2.0, bar / 2.0);
@@ -364,6 +390,7 @@ fn draw_consonant(out: &mut Outline, letter: char, a: Area, slanted: bool, stem:
             Curve(curve) => out.curve(&curve.map(|(px, py): Vec2| (x(px), y(py))), stem, bar),
         }
     }
+    room
 }
 
 // ---------------------------------------------------------------------- vowels
@@ -552,7 +579,53 @@ fn stroke_count(letter: char) -> usize {
     }
 }
 
+/// Syllables have less room than Latin letters. They take this share of the extra thickness of a
+/// heavy pen, and crowded ones between that and the smaller share.
+const HEAVY_SHARE: f64 = 0.86;
+const CROWDED_SHARE: f64 = 0.68;
+/// A heavy syllable is crowded when its consonants have room for less than this share of the
+/// thickness of the vowel strokes.
+const MIN_ROOM: f64 = 0.74;
+
 fn syllable(initial: char, vowel: Vowel, last: Option<char>, stem: f64, bar: f64) -> Outline {
+    let share = |thickness: f64, regular: f64, share: f64| {
+        thickness.min(regular + (thickness - regular).max(0.0) * share)
+    };
+    let least = (
+        share(stem, REGULAR_STEM, CROWDED_SHARE),
+        share(bar, REGULAR_BAR, CROWDED_SHARE),
+    );
+    let mut stem = share(stem, REGULAR_STEM, HEAVY_SHARE);
+    let mut bar = share(bar, REGULAR_BAR, HEAVY_SHARE);
+    loop {
+        let (out, room) = compose(initial, vowel, last, stem, bar);
+        // Thin consonants look weak next to a heavy vowel, so make the whole syllable lighter
+        // until they match.
+        let (thin_stem, thin_bar) = (
+            room.0 < MIN_ROOM && stem > least.0,
+            room.1 < MIN_ROOM && bar > least.1,
+        );
+        if !thin_stem && !thin_bar {
+            return out;
+        }
+        if thin_stem {
+            stem = (stem * 0.94).max(least.0);
+        }
+        if thin_bar {
+            bar = (bar * 0.94).max(least.1);
+        }
+    }
+}
+
+/// Draw a syllable. Also returns which share of the thickness of vertical and horizontal strokes
+/// its consonants have room for.
+fn compose(
+    initial: char,
+    vowel: Vowel,
+    last: Option<char>,
+    stem: f64,
+    bar: f64,
+) -> (Outline, Vec2) {
     let mut out = Outline::default();
     // Crowded syllables use thinner strokes, so they look as dark as simple ones.
     let strokes = stroke_count(initial) + vowel.stroke_count() + last.map_or(0, stroke_count);
@@ -620,7 +693,7 @@ fn syllable(initial: char, vowel: Vowel, last: Option<char>, stem: f64, bar: f64
         let bottom = if has_final { 0.375 } else { 0.0 };
         draw_tall(&mut out, tall, bottom, vowel.flat.is_some(), stem, bar);
     }
-    draw_consonant(
+    let mut room = draw_consonant(
         &mut out,
         initial,
         initial_area,
@@ -633,7 +706,7 @@ fn syllable(initial: char, vowel: Vowel, last: Option<char>, stem: f64, bar: f64
             Some(tall) => TallPlace::new(tall, stem).outer + width,
             None => 0.86,
         };
-        draw_consonant(
+        let below = draw_consonant(
             &mut out,
             last,
             area(0.14, 0.0, right, 0.320),
@@ -641,8 +714,9 @@ fn syllable(initial: char, vowel: Vowel, last: Option<char>, stem: f64, bar: f64
             stem,
             bar,
         );
+        room = (room.0.min(below.0), room.1.min(below.1));
     }
-    out
+    (out, room)
 }
 
 fn lone_consonant(letter: char, stem: f64, bar: f64) -> Outline {
