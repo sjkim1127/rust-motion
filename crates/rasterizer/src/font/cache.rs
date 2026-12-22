@@ -89,7 +89,8 @@ fn warn_missing_glyph(text: &str, fonts: &[Arc<LoadedFont>]) {
         tracing::warn!(
             text = %text.chars().take(40).collect::<String>(),
             "no loaded font has some of these characters, so they render as empty boxes; \
-             the bundled font has no CJK glyphs. Pass a font chain to text_fonts/text_box \
+             the built-in fonts cover Latin, Greek, Cyrillic, Hangul and a few symbols. Pass \
+             a font chain with the missing characters to text_fonts/text_box \
              or set RUST_MOTION_FONT_PATH to a list of fallback fonts"
         );
     }
@@ -155,6 +156,33 @@ impl FontLoadError {
             security_violation: false,
         }
     }
+}
+
+/// The built-in Hangul and symbol font, drawn on first use.
+fn generated_font() -> Arc<LoadedFont> {
+    static GENERATED: OnceLock<Arc<LoadedFont>> = OnceLock::new();
+    GENERATED
+        .get_or_init(|| {
+            Arc::new(
+                LoadedFont::from_bytes(rust_motion_typeface::fallback_font())
+                    .expect("the generated font is valid"),
+            )
+        })
+        .clone()
+}
+
+/// Whether `text` has characters that only the generated font can draw.
+fn needs_generated_font(text: &str, fonts: &[Arc<LoadedFont>]) -> bool {
+    use crate::text_layout::font_resolver::grapheme_supported;
+    // Most text has no such character, so check that before looking at the fonts.
+    text.chars().any(rust_motion_typeface::covers)
+        && text.graphemes(true).any(|grapheme| {
+            grapheme.chars().any(rust_motion_typeface::covers)
+                && !crate::emoji::is_emoji_grapheme(grapheme)
+                && !fonts
+                    .iter()
+                    .any(|font| grapheme_supported(&font.raster, grapheme))
+        })
 }
 
 fn bundled_loaded_font() -> Arc<LoadedFont> {
@@ -538,7 +566,7 @@ impl FontCache {
         font_weight: u16,
         sources: &[String],
     ) -> Result<Option<RenderedText>, FontLoadError> {
-        let fonts = self.font_chain(sources)?;
+        let fonts = self.font_chain_for(text, sources)?;
         if fonts.is_empty() {
             return Ok(None);
         }
@@ -622,6 +650,25 @@ impl FontCache {
         }))
     }
 
+    /// The font chain for drawing or measuring `text`: the explicit `sources`, the default
+    /// fonts, and the generated font when `text` has characters that none of them has.
+    ///
+    /// The generated font is left out otherwise, because line metrics are taken over the whole
+    /// chain and text that does not need it must not change.
+    pub(crate) fn font_chain_for(
+        &self,
+        text: &str,
+        sources: &[String],
+    ) -> Result<Vec<Arc<LoadedFont>>, FontLoadError> {
+        let mut fonts = self.font_chain(sources)?;
+        // A cache without default fonts draws only what `sources` can draw.
+        if !self.fonts.is_empty() && needs_generated_font(text, &fonts) {
+            fonts.push(generated_font());
+        }
+        Ok(fonts)
+    }
+
+    /// The explicit `sources` followed by the default fonts.
     pub(crate) fn font_chain(
         &self,
         sources: &[String],
@@ -807,6 +854,49 @@ mod missing_glyph_tests {
 
         let bundled = FontCache::bundled();
         assert!(has_missing_glyph("한글", &bundled.font_chain(&[]).unwrap()));
+    }
+
+    #[test]
+    fn default_fonts_draw_hangul_and_symbols_without_a_font_file() {
+        let cache = FontCache::bundled();
+        for text in [
+            "안녕하세요",
+            "ㅋㅋ ㅠㅠ",
+            "Rust 모션 ✓ → ▶ ♪",
+            "\u{1112}\u{1161}\u{11AB}",
+        ] {
+            let fonts = cache.font_chain_for(text, &[]).unwrap();
+            assert_eq!(fonts.len(), 2, "{text}");
+            assert!(!has_missing_glyph(text, &fonts), "{text}");
+        }
+        // Different syllables must not all render as the same box.
+        let pixels = |text| cache.rasterize(text, 48.0, &[]).unwrap().unwrap().pixels;
+        assert_ne!(pixels("각"), pixels("힣"));
+        // Conjoining letters render as the syllable they spell.
+        assert_eq!(
+            pixels("한글"),
+            pixels("\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}")
+        );
+    }
+
+    #[test]
+    fn text_the_loaded_fonts_can_draw_keeps_its_font_chain() {
+        let cache = FontCache::bundled();
+        for text in ["", "Rust Motion 1.3", "Ελλάδα Привет", "🚀 ❤️", "日本語"]
+        {
+            assert_eq!(cache.font_chain_for(text, &[]).unwrap().len(), 1, "{text}");
+        }
+        // The user's font wins, also for decomposed syllables it has only in composed form.
+        let korean = [fixture("NotoSansKR-test.ttf")];
+        for text in ["한글", "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}"] {
+            assert_eq!(
+                cache.font_chain_for(text, &korean).unwrap().len(),
+                2,
+                "{text}"
+            );
+        }
+        // It fills only the gaps of that font.
+        assert_eq!(cache.font_chain_for("한글 뷁", &korean).unwrap().len(), 3);
     }
 
     #[test]

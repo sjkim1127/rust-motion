@@ -42,8 +42,8 @@ roadmap is issue #193 (an agent-first graphics and geometry engine).
 The crates fall into these groups:
 
 - **Rendering:** `rasterizer` (scene graph, CPU reference and GPU backends), `renderer`
-  (frame pipeline and encoding), `raster`, `vector`, `vex`, `paths`, `shapes`, `geom`, `paint`, `algo`,
-  `color`, `cms`, `noise` and `inpaint`.
+  (frame pipeline and encoding), `typeface` (built-in Hangul and symbols), `raster`, `vector`,
+  `vex`, `paths`, `shapes`, `geom`, `paint`, `algo`, `color`, `cms`, `noise` and `inpaint`.
 - **Timeline:** `animation`, `composition`, `transitions`, `captions`, `charts`, `project`,
   `doc` and `plugins`.
 - **Media:** `media`, `media-core`, `media-container`, `media-hwaccel`, `bitstream`, `h264enc`,

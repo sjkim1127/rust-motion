@@ -324,6 +324,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 | [`rust-motion-cli`](crates/cli) | `rust-motion` 바이너리: render, serve, validate, inspect, probe, doctor, migrate. Rhai 런타임 |
 | [`rust-motion-composition`](crates/composition) | `SceneEmitter`, 시퀀싱, 시간 이벤트, Taffy 레이아웃, 3D 씬 헬퍼 |
 | [`rust-motion-rasterizer`](crates/rasterizer) | Scene IR, CPU(`tiny-skia`) 및 GPU(`wgpu`) 래스터라이저, 필터, 텍스트 |
+| [`rust-motion-typeface`](crates/typeface) | 코드로 그리는 내장 서체: 폰트 파일 없이 한글과 자주 쓰는 기호 표시 |
 | [`rust-motion-animation`](crates/animation) | 보간, 스프링 물리, 이징, 색상 전환 |
 | [`rust-motion-transitions`](crates/transitions) | 페이드, 슬라이드, 와이프, 플립, 아이리스, 줌 |
 | [`rust-motion-shapes`](crates/shapes) / [`paths`](crates/paths) | 절차적 도형. SVG 경로 파싱, 길이, 대시, 모핑 |

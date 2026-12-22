@@ -3,6 +3,7 @@ area:rendering:
   - changed-files:
       - any-glob-to-any-file:
           - crates/rasterizer/**
+          - crates/typeface/**
           - crates/renderer/**
           - crates/raster/**
           - crates/paint/**

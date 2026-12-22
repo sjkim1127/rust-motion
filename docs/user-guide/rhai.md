@@ -108,7 +108,9 @@ out.text(x, y, label, 40.0, "#ffffff");
 
 ### Korean, Japanese and Chinese text
 
-The bundled default font (Noto Sans) has no CJK glyphs, so such text renders as empty boxes and a warning is logged. Supply a fallback chain, either per call (`text_fonts`, an array in `text_font`'s style map / `text_box` / `measure_text`, or the `font:` key of a style map) or for the whole render with the `RUST_MOTION_FONT_PATH` environment variable.
+Korean text needs no font file. When no loaded font has a Hangul character, Rust Motion draws it with a built-in typeface, which also covers these symbols: `← ↑ → ↓ ■ □ ▲ △ ▶ ▼ ▽ ◀ ◆ ◇ ○ ● ☆ ♪ ✓ ✔ ✕ ✗ ✘`. It has one weight and a plain geometric design; choose your own Korean font for any other look.
+
+The bundled fonts have no Japanese or Chinese characters, so such text renders as empty boxes and a warning is logged. To draw it, or to use your own Korean font, supply a fallback chain, either per call (`text_fonts`, an array in `text_font`'s style map / `text_box` / `measure_text`, or the `font:` key of a style map) or for the whole render with the `RUST_MOTION_FONT_PATH` environment variable.
 
 `RUST_MOTION_FONT_PATH` accepts one font path or a separator-separated list of fallback fonts: `:` on Unix-like systems and `;` on Windows (`:` and `;` are both accepted where a Windows drive letter is not involved). For example:
 

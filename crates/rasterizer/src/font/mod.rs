@@ -14,6 +14,9 @@
 //! The bundled font ensures that `FontCache::load()` always returns a loaded cache, eliminating
 //! the "No system font found" warning and making output deterministic across platforms.
 //!
+//! Text with Hangul or common symbols that no font in its chain has also gets the typeface drawn
+//! by `rust-motion-typeface`, as the last font of the chain (see `FontCache::font_chain_for`).
+//!
 //! The module is split by concern: [`types`] holds the layout option/result data, [`cache`] the
 //! font loading and bitmap caches, [`layout`] the text-box layout and fitting entry points,
 //! [`box_fit`] the N-line and rounded-box fitting, and [`wrap`] the wrapping and shaping helpers.

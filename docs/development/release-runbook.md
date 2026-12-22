@@ -86,6 +86,7 @@ cargo publish -p rust-motion-paths
 cargo publish -p rust-motion-animation
 
 # Low-level rasterizer & media
+cargo publish -p rust-motion-typeface
 cargo publish -p rust-motion-rasterizer
 cargo publish -p rust-motion-shapes
 cargo publish -p rust-motion-charts

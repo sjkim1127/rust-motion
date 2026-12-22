@@ -324,6 +324,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 | [`rust-motion-cli`](crates/cli) | `rust-motion` バイナリ: render、serve、validate、inspect、probe、doctor、migrate。Rhai ランタイム |
 | [`rust-motion-composition`](crates/composition) | `SceneEmitter`、シーケンス制御、タイムイベント、Taffy レイアウト、3D シーンヘルパー |
 | [`rust-motion-rasterizer`](crates/rasterizer) | Scene IR、CPU(`tiny-skia`)および GPU(`wgpu`)ラスタライザ、フィルター、テキスト |
+| [`rust-motion-typeface`](crates/typeface) | コードで描く内蔵書体: フォントファイルなしでハングルとよく使う記号を表示 |
 | [`rust-motion-animation`](crates/animation) | 補間、スプリング物理、イージング、カラートランジション |
 | [`rust-motion-transitions`](crates/transitions) | フェード、スライド、ワイプ、フリップ、アイリス、ズーム |
 | [`rust-motion-shapes`](crates/shapes) / [`paths`](crates/paths) | プロシージャルなシェイプ。SVG パスの解析、長さ、ダッシュ、モーフィング |

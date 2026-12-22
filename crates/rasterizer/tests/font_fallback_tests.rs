@@ -109,10 +109,22 @@ fn cpu_renders_latin_cjk_and_symbol_chain_per_glyph() {
         mean_abs_diff(&chained, &hangul_only) > 0.5,
         "the Latin body should still render with the first font"
     );
-    // Both scripts draw ink when mixed; the bundled font alone cannot cover Hangul.
+}
+
+/// Hangul needs no font file: each syllable gets its own glyph, not the same empty box.
+#[test]
+fn cpu_renders_hangul_with_the_default_fonts() {
+    let backend = TinySkiaBackend::new();
+    let render = |text: &str| {
+        backend
+            .render_frame(&text_scene(text, Vec::new()), &config())
+            .unwrap()
+    };
+    let text = render("가나다");
+    assert!(ink_pixels(&text) > 100, "Hangul should draw ink");
     assert!(
-        ink_pixels(&chained) > ink_pixels(&bundled_only),
-        "the fallback chain should add glyph coverage the bundled font lacks"
+        mean_abs_diff(&text, &render("몸꽃힣")) > 0.1,
+        "different syllables should look different"
     );
 }
 
