@@ -4,13 +4,12 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use symphonia::core::audio::{AudioBufferRef, Signal};
-use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 
 use crate::backend::RasterError;
 
@@ -142,7 +141,8 @@ impl AudioData {
 }
 
 /// Decodes audio file into PCM samples using Symphonia (pure Rust).
-#[allow(clippy::needless_range_loop)]
+///
+/// Encoder delay and padding are kept, so sample positions match the coded stream.
 pub fn decode_audio_file(path: &Path) -> Result<AudioData, RasterError> {
     let file = File::open(path).map_err(|e| RasterError::ImageAsset {
         path: path.display().to_string(),
@@ -159,137 +159,59 @@ pub fn decode_audio_file(path: &Path) -> Result<AudioData, RasterError> {
     let meta_opts: MetadataOptions = Default::default();
     let fmt_opts: FormatOptions = Default::default();
 
-    let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &fmt_opts, &meta_opts)
+    let mut format = symphonia::default::get_probe()
+        .probe(&hint, mss, fmt_opts, meta_opts)
         .map_err(|e| RasterError::ImageAsset {
             path: path.display().to_string(),
             reason: format!("unsupported audio format or probe failure: {e}"),
         })?;
 
-    let mut format = probed.format;
-    let track = format
-        .tracks()
-        .iter()
-        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+    let (track_id, codec_params) = format
+        .first_track_known_codec(TrackType::Audio)
+        .and_then(|t| Some((t.id, t.codec_params.as_ref()?.audio()?.clone())))
         .ok_or_else(|| RasterError::ImageAsset {
             path: path.display().to_string(),
             reason: "no supported audio track found in file".into(),
         })?;
 
-    let dec_opts: DecoderOptions = Default::default();
+    let dec_opts = AudioDecoderOptions::default().gapless(false);
     let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &dec_opts)
+        .make_audio_decoder(&codec_params, &dec_opts)
         .map_err(|e| RasterError::ImageAsset {
             path: path.display().to_string(),
             reason: format!("failed to initialize audio decoder: {e}"),
         })?;
 
-    let track_id = track.id;
     let mut sample_rate = 0;
     let mut channel_waveforms: Vec<Vec<f32>> = Vec::new();
+    let mut planes: Vec<Vec<f32>> = Vec::new();
 
     loop {
         let packet = match format.next_packet() {
-            Ok(p) => p,
-            Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                break
-            }
-            Err(SymphoniaError::ResetRequired) => break,
+            Ok(Some(p)) => p,
+            Ok(None) => break,
             Err(e) => {
                 tracing::debug!("Audio packet decode finish: {e}");
                 break;
             }
         };
 
-        if packet.track_id() != track_id {
+        if packet.track_id != track_id {
             continue;
         }
 
         match decoder.decode(&packet) {
             Ok(decoded) => {
-                let spec = *decoded.spec();
                 if sample_rate == 0 {
-                    sample_rate = spec.rate;
+                    sample_rate = decoded.spec().rate();
                 }
-                let channels = spec.channels.count();
                 if channel_waveforms.is_empty() {
-                    channel_waveforms = vec![Vec::new(); channels];
+                    channel_waveforms = vec![Vec::new(); decoded.num_planes()];
                 }
-
-                match decoded {
-                    AudioBufferRef::F32(buf) => {
-                        for ch in 0..channels {
-                            channel_waveforms[ch].extend_from_slice(buf.chan(ch));
-                        }
-                    }
-                    AudioBufferRef::U8(buf) => {
-                        for ch in 0..channels {
-                            for &s in buf.chan(ch) {
-                                channel_waveforms[ch].push((s as f32 - 128.0) / 128.0);
-                            }
-                        }
-                    }
-                    AudioBufferRef::U16(buf) => {
-                        for ch in 0..channels {
-                            for &s in buf.chan(ch) {
-                                channel_waveforms[ch].push((s as f32 - 32768.0) / 32768.0);
-                            }
-                        }
-                    }
-                    AudioBufferRef::U24(buf) => {
-                        for ch in 0..channels {
-                            for &s in buf.chan(ch) {
-                                channel_waveforms[ch].push((s.0 as f32 - 8388608.0) / 8388608.0);
-                            }
-                        }
-                    }
-                    AudioBufferRef::U32(buf) => {
-                        for ch in 0..channels {
-                            for &s in buf.chan(ch) {
-                                channel_waveforms[ch]
-                                    .push((s as f32 - 2147483648.0) / 2147483648.0);
-                            }
-                        }
-                    }
-                    AudioBufferRef::S8(buf) => {
-                        for ch in 0..channels {
-                            for &s in buf.chan(ch) {
-                                channel_waveforms[ch].push(s as f32 / 128.0);
-                            }
-                        }
-                    }
-                    AudioBufferRef::S16(buf) => {
-                        for ch in 0..channels {
-                            for &s in buf.chan(ch) {
-                                channel_waveforms[ch].push(s as f32 / 32768.0);
-                            }
-                        }
-                    }
-                    AudioBufferRef::S24(buf) => {
-                        for ch in 0..channels {
-                            for &s in buf.chan(ch) {
-                                channel_waveforms[ch].push(s.0 as f32 / 8388608.0);
-                            }
-                        }
-                    }
-                    AudioBufferRef::S32(buf) => {
-                        for ch in 0..channels {
-                            for &s in buf.chan(ch) {
-                                channel_waveforms[ch].push(s as f32 / 2147483648.0);
-                            }
-                        }
-                    }
-                    AudioBufferRef::F64(buf) => {
-                        for ch in 0..channels {
-                            for &s in buf.chan(ch) {
-                                channel_waveforms[ch].push(s as f32);
-                            }
-                        }
-                    }
+                decoded.copy_to_vecs_planar::<f32>(&mut planes);
+                for (waveform, plane) in channel_waveforms.iter_mut().zip(&planes) {
+                    waveform.extend_from_slice(plane);
                 }
-            }
-            Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                break
             }
             Err(SymphoniaError::DecodeError(e)) => {
                 tracing::debug!("Audio frame decode error: {e}");

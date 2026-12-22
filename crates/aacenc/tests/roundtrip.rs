@@ -2,9 +2,11 @@
 
 use rust_motion_aacenc::{AacEncoder, AacError, FRAME_SAMPLES, PRIMING_SAMPLES};
 use rust_motion_media_core::EncodedPacket;
-use symphonia::core::audio::{AudioBufferRef, Channels, SampleBuffer};
-use symphonia::core::codecs::{CodecParameters, DecoderOptions, CODEC_TYPE_AAC};
-use symphonia::core::formats::Packet;
+use symphonia::core::audio::layouts::{CHANNEL_LAYOUT_MONO, CHANNEL_LAYOUT_STEREO};
+use symphonia::core::codecs::audio::well_known::CODEC_ID_AAC;
+use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoderOptions};
+use symphonia::core::packet::Packet;
+use symphonia::core::units::{Duration, Timestamp};
 
 struct Lcg(u32);
 impl Lcg {
@@ -27,30 +29,32 @@ fn encode_all(enc: &mut AacEncoder, pcm: &[f32], chunk_frames: usize) -> Vec<Enc
 /// Decode raw access units; returns interleaved samples.
 fn decode(enc: &AacEncoder, packets: &[EncodedPacket]) -> Vec<f32> {
     let channels = if enc.channels() == 1 {
-        Channels::FRONT_LEFT
+        CHANNEL_LAYOUT_MONO
     } else {
-        Channels::FRONT_LEFT | Channels::FRONT_RIGHT
+        CHANNEL_LAYOUT_STEREO
     };
-    let mut params = CodecParameters::new();
+    let mut params = AudioCodecParameters::new();
     params
-        .for_codec(CODEC_TYPE_AAC)
+        .for_codec(CODEC_ID_AAC)
         .with_sample_rate(enc.sample_rate())
         .with_channels(channels)
         .with_extra_data(enc.audio_specific_config().into_boxed_slice());
     let mut decoder = symphonia::default::get_codecs()
-        .make(&params, &DecoderOptions::default())
+        .make_audio_decoder(&params, &AudioDecoderOptions::default())
         .expect("symphonia AAC decoder");
     let mut out = Vec::new();
     for p in packets {
-        let packet = Packet::new_from_slice(0, p.pts as u64, p.duration as u64, &p.data);
+        let packet = Packet::new(
+            0,
+            Timestamp::new(p.pts),
+            Duration::new(p.duration as u64),
+            p.data.clone(),
+        );
         let decoded = decoder.decode(&packet).expect("packet decodes");
         assert_eq!(decoded.frames(), FRAME_SAMPLES, "frames per packet");
-        let mut buf: SampleBuffer<f32> = match &decoded {
-            AudioBufferRef::F32(_) => SampleBuffer::new(decoded.capacity() as u64, *decoded.spec()),
-            other => SampleBuffer::new(other.capacity() as u64, *other.spec()),
-        };
-        buf.copy_interleaved_ref(decoded);
-        out.extend_from_slice(buf.samples());
+        let mut samples = Vec::<f32>::new();
+        decoded.copy_to_vec_interleaved(&mut samples);
+        out.extend_from_slice(&samples);
     }
     out
 }

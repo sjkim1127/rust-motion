@@ -381,47 +381,46 @@ fn write_stereo_sine_wav(
 
 /// RMS of all samples of the first audio track of an MP4, decoded with symphonia.
 fn decode_mp4_audio_rms(path: &Path) -> f64 {
-    use symphonia::core::audio::SampleBuffer;
-    use symphonia::core::codecs::DecoderOptions;
-    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::codecs::audio::AudioDecoderOptions;
+    use symphonia::core::formats::probe::Hint;
+    use symphonia::core::formats::{FormatOptions, TrackType};
     use symphonia::core::io::MediaSourceStream;
     use symphonia::core::meta::MetadataOptions;
-    use symphonia::core::probe::Hint;
 
     let file = std::fs::File::open(path).unwrap();
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
     hint.with_extension("mp4");
-    let probed = symphonia::default::get_probe()
-        .format(
+    let mut format = symphonia::default::get_probe()
+        .probe(
             &hint,
             stream,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
+            FormatOptions::default(),
+            MetadataOptions::default(),
         )
         .unwrap();
-    let mut format = probed.format;
     let track = format
-        .tracks()
-        .iter()
-        .find(|track| track.codec_params.codec != symphonia::core::codecs::CODEC_TYPE_NULL)
+        .first_track_known_codec(TrackType::Audio)
         .expect("audio track")
         .clone();
     let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
+        .make_audio_decoder(
+            track.codec_params.as_ref().unwrap().audio().unwrap(),
+            &AudioDecoderOptions::default().gapless(false),
+        )
         .unwrap();
     let (mut sum, mut count) = (0.0f64, 0usize);
-    while let Ok(packet) = format.next_packet() {
-        if packet.track_id() != track.id {
+    while let Some(packet) = format.next_packet().unwrap() {
+        if packet.track_id != track.id {
             continue;
         }
         let decoded = decoder.decode(&packet).unwrap();
-        let mut samples = SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec());
-        samples.copy_interleaved_ref(decoded);
-        for sample in samples.samples() {
+        let mut samples = Vec::<f32>::new();
+        decoded.copy_to_vec_interleaved(&mut samples);
+        for sample in &samples {
             sum += f64::from(*sample) * f64::from(*sample);
         }
-        count += samples.samples().len();
+        count += samples.len();
     }
     (sum / count.max(1) as f64).sqrt()
 }

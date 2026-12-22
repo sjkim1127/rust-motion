@@ -363,10 +363,10 @@ pub fn get_audio_metadata(
 }
 
 fn probe_audio_with_symphonia(path: &Path) -> Option<(u16, u32, f64)> {
+    use symphonia::core::formats::probe::Hint;
     use symphonia::core::formats::FormatOptions;
     use symphonia::core::io::MediaSourceStream;
     use symphonia::core::meta::MetadataOptions;
-    use symphonia::core::probe::Hint;
 
     let file = std::fs::File::open(path).ok()?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -374,29 +374,27 @@ fn probe_audio_with_symphonia(path: &Path) -> Option<(u16, u32, f64)> {
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
     }
-    let probed = symphonia::default::get_probe()
-        .format(
+    let format = symphonia::default::get_probe()
+        .probe(
             &hint,
             mss,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
+            FormatOptions::default(),
+            MetadataOptions::default(),
         )
         .ok()?;
-    let track = probed
-        .format
-        .tracks()
-        .iter()
-        .find(|t| t.codec_params.channels.is_some() && t.codec_params.sample_rate.is_some())?;
-    let channels = track.codec_params.channels?.count() as u16;
-    let sample_rate = track.codec_params.sample_rate?;
-    let duration_secs = match (track.codec_params.n_frames, track.codec_params.time_base) {
-        (Some(n_frames), Some(tb)) => {
-            let t = tb.calc_time(n_frames);
-            t.seconds as f64 + t.frac
-        }
-        (Some(n_frames), None) if sample_rate > 0 => n_frames as f64 / f64::from(sample_rate),
-        _ => return None,
+    let (track, channels, sample_rate) = format.tracks().iter().find_map(|t| {
+        let params = t.codec_params.as_ref()?.audio()?;
+        let sample_rate = params.sample_rate.filter(|rate| *rate > 0)?;
+        Some((t, params.channels.as_ref()?.count() as u16, sample_rate))
+    })?;
+    let playable_secs = match (track.duration, track.time_base) {
+        (Some(duration), Some(tb)) => tb.calc_duration(duration)?.as_secs_f64(),
+        _ => track.num_frames? as f64 / f64::from(sample_rate),
     };
+    // Symphonia leaves encoder delay and padding out of the track length, but
+    // `decode_audio_file` keeps those samples.
+    let extra_frames = u64::from(track.delay.unwrap_or(0)) + u64::from(track.padding.unwrap_or(0));
+    let duration_secs = playable_secs + extra_frames as f64 / f64::from(sample_rate);
     Some((channels, sample_rate, duration_secs))
 }
 
