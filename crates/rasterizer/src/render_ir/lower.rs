@@ -284,6 +284,9 @@ pub(crate) fn required_capabilities_for_nodes(nodes: &[SceneNode]) -> Capability
                 )));
             }
             SceneNode::Audio { .. } => {}
+            SceneNode::VectorShape { path, .. } if doc_path_is_gpu_compatible(path) => {
+                caps = caps.union(CapabilityFlags::RASTER_2D_MESH);
+            }
             SceneNode::FractalNoise { .. }
             | SceneNode::AnimatedStroke { .. }
             | SceneNode::VectorShape { .. }
@@ -1840,6 +1843,55 @@ pub(crate) fn lower_scene_to_graph(
 }
 
 /// Lower a [`Scene`] and validate/schedule it into an [`ExecutionPlan`].
+/// Returns `true` when a [`rust_motion_doc::Path`] can be tessellated directly
+/// on the GPU without boolean ops, inversion, or even-odd fill rules.
+pub(crate) fn doc_path_is_gpu_compatible(path: &rust_motion_doc::Path) -> bool {
+    !path.inverted
+        && path.fill_rule == rust_motion_doc::FillRule::NonZero
+        && !path.subpaths.is_empty()
+        && path.subpaths.iter().all(|sp| {
+            matches!(
+                sp.op,
+                rust_motion_doc::PathOp::Combine | rust_motion_doc::PathOp::Join
+            )
+        })
+}
+
+/// Convert a GPU-compatible [`rust_motion_doc::Path`] into a [`tiny_skia::Path`].
+pub(crate) fn doc_path_to_tiny_skia(path: &rust_motion_doc::Path) -> Option<tiny_skia::Path> {
+    if !doc_path_is_gpu_compatible(path) {
+        return None;
+    }
+    let mut pb = tiny_skia::PathBuilder::new();
+    let mut any = false;
+    for sp in &path.subpaths {
+        let segs = sp.segments();
+        if segs.is_empty() {
+            continue;
+        }
+        any = true;
+        let first = segs[0][0];
+        pb.move_to(first.x as f32, first.y as f32);
+        for [_, c1, c2, p1] in segs {
+            pb.cubic_to(
+                c1.x as f32,
+                c1.y as f32,
+                c2.x as f32,
+                c2.y as f32,
+                p1.x as f32,
+                p1.y as f32,
+            );
+        }
+        if sp.closed {
+            pb.close();
+        }
+    }
+    if !any {
+        return None;
+    }
+    pb.finish()
+}
+
 pub(crate) fn lower_scene_to_plan(
     scene: &Scene,
     config: &FrameConfig,

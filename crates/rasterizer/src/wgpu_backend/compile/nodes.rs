@@ -180,6 +180,36 @@ pub(crate) fn compile_nodes(
                 }
             }
 
+            SceneNode::VectorShape {
+                path,
+                fill,
+                stroke_color,
+                stroke_width,
+                opacity: node_opacity,
+            } => {
+                let sk_path = crate::render_ir::doc_path_to_tiny_skia(path)?;
+                let combined_opacity = opacity * node_opacity;
+                if combined_opacity > 0.0 {
+                    if let Some(fill) = fill {
+                        output.push(mesh_command(&sk_path, *fill, combined_opacity, transform)?);
+                    }
+                    if let Some(stroke) = stroke_color.filter(|_| *stroke_width > 0.0) {
+                        let stroked = sk_path.stroke(
+                            &Stroke {
+                                width: *stroke_width,
+                                ..Default::default()
+                            },
+                            transform
+                                .get_scale()
+                                .0
+                                .max(transform.get_scale().1)
+                                .max(1.0),
+                        )?;
+                        output.push(mesh_command(&stroked, stroke, combined_opacity, transform)?);
+                    }
+                }
+            }
+
             SceneNode::LinearGradient {
                 x,
                 y,

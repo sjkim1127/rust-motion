@@ -6164,3 +6164,64 @@ fn gpu_extended_and_non_separable_blend_modes_match_cpu() {
     }
     assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
 }
+
+#[test]
+fn gpu_vector_shape_matches_cpu() {
+    use rust_motion_doc::{Knot, Path as DocPath, PathOp, Subpath};
+    use rust_motion_geom::Point;
+
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping VectorShape parity test");
+        return;
+    };
+    let subpath = Subpath {
+        closed: true,
+        knots: vec![
+            Knot::smooth(
+                Point::new(20.0, 48.0),
+                Point::new(20.0, 20.0),
+                Point::new(20.0, 76.0),
+            ),
+            Knot::smooth(
+                Point::new(108.0, 48.0),
+                Point::new(108.0, 76.0),
+                Point::new(108.0, 20.0),
+            ),
+        ],
+        op: PathOp::Combine,
+    };
+    let scene = Scene {
+        nodes: vec![
+            SceneNode::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 128.0,
+                h: 96.0,
+                fill: Color::rgb(16, 24, 40),
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: 0.0,
+            },
+            SceneNode::VectorShape {
+                path: DocPath::new(vec![subpath]),
+                fill: Some(Color::rgba(80, 200, 140, 220)),
+                stroke_color: Some(Color::rgb(255, 220, 80)),
+                stroke_width: 3.0,
+                opacity: 0.9,
+            },
+        ],
+    };
+    assert!(gpu_supports_scene(&scene));
+    let config = FrameConfig::new(128, 96, 0, 30.0);
+    let cpu = TinySkiaBackend::new();
+    let gpu_img = gpu.render_frame(&scene, &config).unwrap();
+    let cpu_img = cpu.render_frame(&scene, &config).unwrap();
+    assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+
+    let interior_gpu = gpu_img.get_pixel(64, 48);
+    let interior_cpu = cpu_img.get_pixel(64, 48);
+    assert!(
+        (0..4).all(|i| interior_gpu[i].abs_diff(interior_cpu[i]) <= 2),
+        "VectorShape interior mismatch: gpu={interior_gpu:?} cpu={interior_cpu:?}"
+    );
+}
