@@ -83,6 +83,11 @@ mod bench {
     /// Benchmark corpus: name, what it exercises, builder.
     const SCENES: &[(&str, &str, SceneFn)] = &[
         ("vector_grid", "350 rounded, stroked rects", vector_grid),
+        (
+            "overdraw_stress",
+            "120 overlapping full-canvas translucent vector shapes",
+            overdraw_stress,
+        ),
         ("text_80", "80 text nodes through the glyph atlas", text_80),
         (
             "media_images",
@@ -154,6 +159,54 @@ mod bench {
                     Color::rgba((255.0 * (1.0 - hue)) as u8, (200.0 * hue) as u8, 180, 210),
                     s,
                 ));
+            }
+        }
+        Scene { nodes }
+    }
+
+    fn overdraw_stress(input: &SceneInput) -> Scene {
+        let (w, h, s) = (input.width, input.height, input.s());
+        let mut nodes = vec![SceneNode::Rect {
+            x: 0.0,
+            y: 0.0,
+            w,
+            h,
+            fill: Color::rgb(10, 12, 24),
+            stroke: None,
+            stroke_width: 0.0,
+            corner_radius: 0.0,
+        }];
+        let t = input.frame as f32 * 0.05;
+        for i in 0..120u32 {
+            let fi = i as f32;
+            let phase = t + fi * 0.17;
+            let cx = w * (0.2 + 0.6 * (0.5 + 0.5 * phase.sin()));
+            let cy = h * (0.2 + 0.6 * (0.5 + 0.5 * (phase * 1.3).cos()));
+            let rw = w * 0.35;
+            let rh = h * 0.35;
+            let r = ((i * 53) % 256) as u8;
+            let g = ((i * 97) % 256) as u8;
+            let b = ((i * 151) % 256) as u8;
+            if i % 2 == 0 {
+                nodes.push(SceneNode::Rect {
+                    x: cx - rw * 0.5,
+                    y: cy - rh * 0.5,
+                    w: rw,
+                    h: rh,
+                    fill: Color::rgba(r, g, b, 36),
+                    stroke: Some(Color::rgba(255, 255, 255, 28)),
+                    stroke_width: 2.0 * s,
+                    corner_radius: 28.0 * s,
+                });
+            } else {
+                nodes.push(SceneNode::Circle {
+                    cx,
+                    cy,
+                    r: rh * 0.5,
+                    fill: Color::rgba(r, g, b, 36),
+                    stroke: Some(Color::rgba(255, 255, 255, 28)),
+                    stroke_width: 2.0 * s,
+                });
             }
         }
         Scene { nodes }

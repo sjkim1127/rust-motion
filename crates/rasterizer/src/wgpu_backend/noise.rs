@@ -242,7 +242,7 @@ pub(crate) struct GpuNoisePipeline {
 }
 
 impl GpuNoisePipeline {
-    pub(crate) fn new(device: &wgpu::Device) -> Self {
+    pub(crate) fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fractal_noise_shader"),
             source: wgpu::ShaderSource::Wgsl(NOISE_WGSL.into()),
@@ -283,7 +283,7 @@ impl GpuNoisePipeline {
             module: &shader,
             entry_point: "cs_fractal_noise",
             compilation_options: Default::default(),
-            cache: None,
+            cache,
         });
         Self {
             bind_group_layout,
@@ -334,7 +334,10 @@ impl WgpuBackend {
             contrast: config.contrast.max(0.0),
             brightness: config.brightness,
         };
-        let noise = &self.ctx.compute.noise;
+        let noise = self
+            .ctx
+            .compute
+            .noise(&self.ctx.device, self.ctx.pipeline_cache());
         let uniforms = self
             .ctx
             .device

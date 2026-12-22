@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+mod raster2d;
+
 use image::RgbaImage;
 use metal::foreign_types::{ForeignType, ForeignTypeRef};
 use metal::{
@@ -17,7 +19,7 @@ use metal::{
     MTLPixelFormat, MTLRegion, MTLSize, MTLStorageMode, MTLTextureType, MTLTextureUsage, Texture,
     TextureDescriptor, TextureRef,
 };
-use rust_motion_media_hwaccel::{HardwarePixelBuffer, MetalTextureCache};
+use rust_motion_media_hwaccel::{HardwarePixelBuffer, HardwarePixelFormat, MetalTextureCache};
 
 use crate::backend::{
     BackendCapabilities, BackendRenderStats, FrameConfig, FrameSink, RasterError, RasterizerBackend,
@@ -67,6 +69,13 @@ struct CompositeParams {
 struct SurfaceOutParams {
     uint width;
     uint height;
+};
+
+struct YuvOutParams {
+    uint width;
+    uint height;
+    uint full_range;
+    uint _pad;
 };
 
 kernel void cs_box_blur(
@@ -161,6 +170,94 @@ kernel void cs_rgba_to_bgra_surface(
     float4 px = clamp(src_tex.read(gid), 0.0, 1.0);
     dst_bgra.write(float4(px.rgb, 1.0), gid);
 }
+
+// BT.709 RGB -> YCbCr helpers (SDR HD standard).
+static inline float rgb_to_y709(float3 rgb) {
+    return 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
+}
+
+static inline float2 rgb_to_cbcr709(float3 rgb) {
+    float y = rgb_to_y709(rgb);
+    return float2((rgb.b - y) / 1.8556, (rgb.r - y) / 1.5748);
+}
+
+kernel void cs_rgba_to_nv12_y(
+    texture2d<float, access::read> src_tex [[texture(0)]],
+    texture2d<float, access::write> dst_y [[texture(1)]],
+    constant YuvOutParams& yp [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    if (gid.x >= yp.width || gid.y >= yp.height) {
+        return;
+    }
+    float3 rgb = clamp(src_tex.read(gid).rgb, 0.0, 1.0);
+    float y = rgb_to_y709(rgb);
+    float y8 = (yp.full_range != 0u) ? (y * 255.0) : (16.0 + y * 219.0);
+    dst_y.write(float4(clamp(y8 / 255.0, 0.0, 1.0), 0.0, 0.0, 1.0), gid);
+}
+
+kernel void cs_rgba_to_nv12_uv(
+    texture2d<float, access::read> src_tex [[texture(0)]],
+    texture2d<float, access::write> dst_uv [[texture(1)]],
+    constant YuvOutParams& yp [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    uint cw = yp.width / 2u;
+    uint ch = yp.height / 2u;
+    if (gid.x >= cw || gid.y >= ch) {
+        return;
+    }
+    uint2 base = gid * 2u;
+    float3 c00 = clamp(src_tex.read(base).rgb, 0.0, 1.0);
+    float3 c10 = clamp(src_tex.read(base + uint2(1u, 0u)).rgb, 0.0, 1.0);
+    float3 c01 = clamp(src_tex.read(base + uint2(0u, 1u)).rgb, 0.0, 1.0);
+    float3 c11 = clamp(src_tex.read(base + uint2(1u, 1u)).rgb, 0.0, 1.0);
+    float3 avg_rgb = 0.25 * (c00 + c10 + c01 + c11);
+    float2 cbcr = rgb_to_cbcr709(avg_rgb);
+    float2 uv8 = (yp.full_range != 0u) ? (128.0 + cbcr * 255.0) : (128.0 + cbcr * 224.0);
+    float2 norm = clamp(uv8 / 255.0, 0.0, 1.0);
+    dst_uv.write(float4(norm.x, norm.y, 0.0, 1.0), gid);
+}
+
+// P010 stores 10-bit limited-range values in the upper 10 bits of uint16 (<< 6).
+kernel void cs_rgba_to_p010_y(
+    texture2d<float, access::read> src_tex [[texture(0)]],
+    texture2d<float, access::write> dst_y [[texture(1)]],
+    constant YuvOutParams& yp [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    if (gid.x >= yp.width || gid.y >= yp.height) {
+        return;
+    }
+    float3 rgb = clamp(src_tex.read(gid).rgb, 0.0, 1.0);
+    float y = rgb_to_y709(rgb);
+    float y10 = clamp(round(64.0 + y * 876.0), 0.0, 1023.0);
+    float norm16 = (y10 * 64.0) / 65535.0;
+    dst_y.write(float4(norm16, 0.0, 0.0, 1.0), gid);
+}
+
+kernel void cs_rgba_to_p010_uv(
+    texture2d<float, access::read> src_tex [[texture(0)]],
+    texture2d<float, access::write> dst_uv [[texture(1)]],
+    constant YuvOutParams& yp [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    uint cw = yp.width / 2u;
+    uint ch = yp.height / 2u;
+    if (gid.x >= cw || gid.y >= ch) {
+        return;
+    }
+    uint2 base = gid * 2u;
+    float3 c00 = clamp(src_tex.read(base).rgb, 0.0, 1.0);
+    float3 c10 = clamp(src_tex.read(base + uint2(1u, 0u)).rgb, 0.0, 1.0);
+    float3 c01 = clamp(src_tex.read(base + uint2(0u, 1u)).rgb, 0.0, 1.0);
+    float3 c11 = clamp(src_tex.read(base + uint2(1u, 1u)).rgb, 0.0, 1.0);
+    float3 avg_rgb = 0.25 * (c00 + c10 + c01 + c11);
+    float2 cbcr = rgb_to_cbcr709(avg_rgb);
+    float2 uv10 = clamp(round(512.0 + cbcr * 896.0), 0.0, 1023.0);
+    float2 norm16 = (uv10 * 64.0) / 65535.0;
+    dst_uv.write(float4(norm16.x, norm16.y, 0.0, 1.0), gid);
+}
 "#;
 
 #[repr(C)]
@@ -204,6 +301,15 @@ struct SurfaceOutUniforms {
     height: u32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct YuvOutUniforms {
+    width: u32,
+    height: u32,
+    full_range: u32,
+    _pad: u32,
+}
+
 struct MetalSurface {
     texture: Texture,
     width: u32,
@@ -216,15 +322,22 @@ struct MetalSurface {
 pub struct MetalComputeExecutor {
     device: Device,
     queue: CommandQueue,
+    raster2d_pipeline: raster2d::MetalRaster2dPipeline,
     box_blur_pipeline: ComputePipelineState,
     color_matrix_pipeline: ComputePipelineState,
     composite_over_pipeline: ComputePipelineState,
     surface_out_pipeline: ComputePipelineState,
+    nv12_y_pipeline: ComputePipelineState,
+    nv12_uv_pipeline: ComputePipelineState,
+    p010_y_pipeline: ComputePipelineState,
+    p010_uv_pipeline: ComputePipelineState,
     texture_cache: Mutex<MetalTextureCache>,
     cpu_ref: TinySkiaBackend,
     gpu_frames: AtomicU64,
     cpu_fallback_frames: AtomicU64,
     zero_copy_frames: AtomicU64,
+    native_raster2d_passes: AtomicU64,
+    cpu_raster2d_passes: AtomicU64,
     gpu_submit_readback_ns: AtomicU64,
 }
 
@@ -253,10 +366,15 @@ impl MetalComputeExecutor {
                 })
         };
 
+        let raster2d_pipeline = raster2d::MetalRaster2dPipeline::new(&device)?;
         let box_blur_pipeline = make_pso("cs_box_blur")?;
         let color_matrix_pipeline = make_pso("cs_color_matrix")?;
         let composite_over_pipeline = make_pso("cs_composite_over")?;
         let surface_out_pipeline = make_pso("cs_rgba_to_bgra_surface")?;
+        let nv12_y_pipeline = make_pso("cs_rgba_to_nv12_y")?;
+        let nv12_uv_pipeline = make_pso("cs_rgba_to_nv12_uv")?;
+        let p010_y_pipeline = make_pso("cs_rgba_to_p010_y")?;
+        let p010_uv_pipeline = make_pso("cs_rgba_to_p010_uv")?;
 
         let device_ptr: *mut c_void = device.as_ptr().cast();
         let texture_cache = MetalTextureCache::new(device_ptr).map_err(|e| {
@@ -266,16 +384,23 @@ impl MetalComputeExecutor {
         Ok(Self {
             device,
             queue,
+            raster2d_pipeline,
             box_blur_pipeline,
             color_matrix_pipeline,
             composite_over_pipeline,
             surface_out_pipeline,
+            nv12_y_pipeline,
+            nv12_uv_pipeline,
+            p010_y_pipeline,
+            p010_uv_pipeline,
             texture_cache: Mutex::new(texture_cache),
             // Raster passes draw text, so this needs the bundled default font.
             cpu_ref: TinySkiaBackend::new(),
             gpu_frames: AtomicU64::new(0),
             cpu_fallback_frames: AtomicU64::new(0),
             zero_copy_frames: AtomicU64::new(0),
+            native_raster2d_passes: AtomicU64::new(0),
+            cpu_raster2d_passes: AtomicU64::new(0),
             gpu_submit_readback_ns: AtomicU64::new(0),
         })
     }
@@ -298,6 +423,16 @@ impl MetalComputeExecutor {
     /// without CPU readback.
     pub fn zero_copy_frames(&self) -> u64 {
         self.zero_copy_frames.load(Ordering::Relaxed)
+    }
+
+    /// Number of `Raster2D` passes executed natively via the Metal render pipeline.
+    pub fn native_raster2d_passes(&self) -> u64 {
+        self.native_raster2d_passes.load(Ordering::Relaxed)
+    }
+
+    /// Number of `Raster2D` passes that fell back to CPU `tiny-skia` rasterization.
+    pub fn cpu_raster2d_passes(&self) -> u64 {
+        self.cpu_raster2d_passes.load(Ordering::Relaxed)
     }
 
     fn record_execution_stats(&self, report: &ExecutionReport, zero_copy: bool, elapsed: Duration) {
@@ -535,7 +670,35 @@ impl MetalComputeExecutor {
                     clear,
                     path_mask,
                 } => {
+                    let dst =
+                        surfaces
+                            .get(&dst_id)
+                            .ok_or_else(|| ExecutionError::SubmissionFailed {
+                                pass: pid,
+                                reason: "Raster2D destination missing".into(),
+                            })?;
+                    let (w, h) = (dst.width, dst.height);
+                    if path_mask.is_none() {
+                        if let Some(instances) = raster2d::try_compile_nodes(&scene.nodes) {
+                            let cmd = pending_cmd
+                                .get_or_insert_with(|| self.queue.new_command_buffer().to_owned());
+                            self.raster2d_pipeline.encode(
+                                &self.device,
+                                cmd,
+                                dst.texture.as_ref(),
+                                w,
+                                h,
+                                *clear,
+                                &instances,
+                            );
+                            self.native_raster2d_passes.fetch_add(1, Ordering::Relaxed);
+                            report.gpu_passes += 1;
+                            report.passes_executed += 1;
+                            continue;
+                        }
+                    }
                     flush_gpu(&mut pending_cmd);
+                    self.cpu_raster2d_passes.fetch_add(1, Ordering::Relaxed);
                     let mask_bytes = match path_mask {
                         Some(mid) => {
                             let ms = surfaces.get(mid).ok_or_else(|| {
@@ -552,14 +715,6 @@ impl MetalComputeExecutor {
                         }
                         None => None,
                     };
-                    let dst =
-                        surfaces
-                            .get(&dst_id)
-                            .ok_or_else(|| ExecutionError::SubmissionFailed {
-                                pass: pid,
-                                reason: "Raster2D destination missing".into(),
-                            })?;
-                    let (w, h) = (dst.width, dst.height);
                     let mut pm =
                         Pixmap::new(w, h).ok_or_else(|| ExecutionError::ResourceAllocation {
                             resource: dst_id,
@@ -1074,6 +1229,144 @@ impl MetalComputeExecutor {
 
         Ok(report)
     }
+
+    /// Lower a `Scene` and execute it directly on Apple Silicon Metal into a
+    /// bi-planar `NV12` or `P010` `IOSurface`-backed VideoToolbox [`HardwarePixelBuffer`]
+    /// with zero CPU readback.
+    pub fn render_scene_into_biplanar_pixel_buffer(
+        &self,
+        scene: &Scene,
+        config: &FrameConfig,
+        pb: &HardwarePixelBuffer,
+    ) -> Result<(), RasterError> {
+        let started = Instant::now();
+        let caps = <Self as RenderExecutor>::capabilities(self);
+        let plan = lower_scene_to_plan(
+            scene,
+            config,
+            &LowerOptions {
+                max_texture_dimension_2d: caps.max_texture_dimension_2d,
+                capabilities: caps.flags,
+                msaa_samples: 1,
+            },
+        )
+        .map_err(ExecutionError::from)?;
+        let report = self.execute_plan_into_biplanar_pixel_buffer(&plan, config, pb)?;
+        self.record_execution_stats(&report, true, started.elapsed());
+        Ok(())
+    }
+
+    /// Execute `plan` on Metal and convert the output surface into bi-planar
+    /// `NV12` (`420v`/`420f`) or 10-bit `P010` (`x420`) BT.709 planes on the GPU.
+    pub(crate) fn execute_plan_into_biplanar_pixel_buffer(
+        &self,
+        plan: &ExecutionPlan,
+        config: &FrameConfig,
+        pb: &HardwarePixelBuffer,
+    ) -> Result<ExecutionReport, ExecutionError> {
+        let (y_pipe, uv_pipe, full_range) = match pb.pixel_format() {
+            HardwarePixelFormat::Nv12VideoRange => {
+                (&self.nv12_y_pipeline, &self.nv12_uv_pipeline, 0u32)
+            }
+            HardwarePixelFormat::Nv12FullRange => {
+                (&self.nv12_y_pipeline, &self.nv12_uv_pipeline, 1u32)
+            }
+            HardwarePixelFormat::P010VideoRange => {
+                (&self.p010_y_pipeline, &self.p010_uv_pipeline, 0u32)
+            }
+            HardwarePixelFormat::Bgra8 => {
+                return Err(ExecutionError::SubmissionFailed {
+                    pass: crate::render_ir::PassId(0),
+                    reason: "biplanar output requires an NV12 or P010 HardwarePixelBuffer".into(),
+                });
+            }
+        };
+        let (surfaces, out_id, report) = self.execute_plan_to_surface(plan, config)?;
+        let out_surf = surfaces
+            .get(&out_id)
+            .ok_or_else(|| ExecutionError::ResourceAllocation {
+                resource: out_id,
+                reason: "missing Metal output surface".into(),
+            })?;
+        if out_surf.width != pb.width() || out_surf.height != pb.height() {
+            return Err(ExecutionError::SubmissionFailed {
+                pass: crate::render_ir::PassId(0),
+                reason: format!(
+                    "output surface {}x{} does not match HardwarePixelBuffer {}x{}",
+                    out_surf.width,
+                    out_surf.height,
+                    pb.width(),
+                    pb.height()
+                ),
+            });
+        }
+        if !out_surf.width.is_multiple_of(2) || !out_surf.height.is_multiple_of(2) {
+            return Err(ExecutionError::SubmissionFailed {
+                pass: crate::render_ir::PassId(0),
+                reason: format!(
+                    "4:2:0 bi-planar conversion requires even dimensions, got {}x{}",
+                    out_surf.width, out_surf.height
+                ),
+            });
+        }
+
+        let cache = self
+            .texture_cache
+            .lock()
+            .map_err(|_| ExecutionError::DeviceLost("MetalTextureCache lock poisoned".into()))?;
+        let (bound_y, bound_uv) = cache.bind_biplanar_textures(pb).map_err(|e| {
+            ExecutionError::DeviceLost(format!("CVMetalTextureCache biplanar bind failed: {e}"))
+        })?;
+        let y_ptr = bound_y.mtl_texture_ptr();
+        let uv_ptr = bound_uv.mtl_texture_ptr();
+        if y_ptr.is_null() || uv_ptr.is_null() {
+            return Err(ExecutionError::DeviceLost(
+                "bound CVMetalTexture plane returned null MTLTexture".into(),
+            ));
+        }
+        // SAFETY: `y_ptr` and `uv_ptr` are valid non-null `id<MTLTexture>` pointers retained
+        // by `bound_y`/`bound_uv` for this scope; `TextureRef::from_ptr` does not change retain counts.
+        let y_ref: &TextureRef = unsafe { TextureRef::from_ptr(y_ptr.cast()) };
+        let uv_ref: &TextureRef = unsafe { TextureRef::from_ptr(uv_ptr.cast()) };
+
+        let yp = YuvOutUniforms {
+            width: out_surf.width,
+            height: out_surf.height,
+            full_range,
+            _pad: 0,
+        };
+        // SAFETY: `YuvOutUniforms` is `#[repr(C)]` POD.
+        let yp_bytes = unsafe {
+            std::slice::from_raw_parts(
+                (&yp as *const YuvOutUniforms).cast::<u8>(),
+                std::mem::size_of::<YuvOutUniforms>(),
+            )
+        };
+        let cmd = self.queue.new_command_buffer();
+        self.dispatch_2d(
+            cmd,
+            y_pipe,
+            &[out_surf.texture.as_ref(), y_ref],
+            yp_bytes,
+            out_surf.width,
+            out_surf.height,
+        );
+        self.dispatch_2d(
+            cmd,
+            uv_pipe,
+            &[out_surf.texture.as_ref(), uv_ref],
+            yp_bytes,
+            out_surf.width / 2,
+            out_surf.height / 2,
+        );
+        cmd.commit();
+        cmd.wait_until_completed();
+        drop(bound_uv);
+        drop(bound_y);
+        cache.flush();
+
+        Ok(report)
+    }
 }
 
 impl RenderExecutor for MetalComputeExecutor {
@@ -1182,7 +1475,16 @@ impl RasterizerBackend for MetalComputeExecutor {
             let cfg = config_fn(frame);
             if let Some(pb) = sink.try_acquire_hardware_pixel_buffer()? {
                 if pb.width() == cfg.width && pb.height() == cfg.height {
-                    self.render_scene_into_pixel_buffer(&scene, &cfg, &pb)?;
+                    match pb.pixel_format() {
+                        HardwarePixelFormat::Bgra8 => {
+                            self.render_scene_into_pixel_buffer(&scene, &cfg, &pb)?;
+                        }
+                        HardwarePixelFormat::Nv12VideoRange
+                        | HardwarePixelFormat::Nv12FullRange
+                        | HardwarePixelFormat::P010VideoRange => {
+                            self.render_scene_into_biplanar_pixel_buffer(&scene, &cfg, &pb)?;
+                        }
+                    }
                     sink.consume_hardware_pixel_buffer(frame, pb)?;
                     continue;
                 }
@@ -1394,8 +1696,10 @@ mod tests {
             .map(|(a, b)| a.abs_diff(*b))
             .max()
             .unwrap_or(0);
+        // Native Metal Raster2D analytic AA + compute DAG can differ from
+        // CPU tiny-skia by up to 2 LSB across rounded edges and blur taps.
         assert!(
-            dag_diff <= 1,
+            dag_diff <= 2,
             "Metal Compute DAG diverged from CpuReferenceExecutor by {dag_diff} LSB"
         );
     }
@@ -1795,5 +2099,254 @@ mod tests {
 
         let demux = Mp4Demuxer::open(std::fs::File::open(&mp4_path).unwrap()).unwrap();
         assert_eq!(demux.video_tracks()[0].samples.len(), 5);
+    }
+
+    #[test]
+    fn metal_nv12_zero_copy_encodes_and_decodes_valid_h264_mp4() {
+        use rust_motion_media_core::{
+            ColorDescription, Rational, VideoCodecId, VideoEncodeConfig, VideoEncoder,
+        };
+        use rust_motion_media_hwaccel::{HardwareVideoDecoder, HardwareVideoEncoder};
+
+        let metal_exec = MetalComputeExecutor::new().unwrap();
+        let (w, h) = (1280u32, 720u32);
+        let mut enc = HardwareVideoEncoder::new(VideoCodecId::H264).unwrap();
+        let cfg = VideoEncodeConfig {
+            width: w,
+            height: h,
+            fps: Rational::new(30, 1),
+            codec: VideoCodecId::H264,
+            crf: 18,
+            preset: "medium".into(),
+            color: ColorDescription::bt709_limited(),
+        };
+        enc.configure(&cfg).unwrap();
+
+        let pb = HardwarePixelBuffer::new_nv12(w, h, false).unwrap();
+        assert_eq!(pb.pixel_format(), HardwarePixelFormat::Nv12VideoRange);
+        let odd_err = HardwarePixelBuffer::new_nv12(321, 240, false);
+        assert!(odd_err.is_err(), "odd NV12 dimensions must be rejected");
+
+        let mut packets = Vec::new();
+        for frame in 0..4u32 {
+            let mut s = Scene::new();
+            s.push(SceneNode::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: w as f32,
+                h: h as f32,
+                fill: Color::rgb(20, 180, 90),
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: 0.0,
+            });
+            metal_exec
+                .render_scene_into_biplanar_pixel_buffer(
+                    &s,
+                    &FrameConfig::new(w, h, frame, 30.0),
+                    &pb,
+                )
+                .unwrap();
+            packets.extend(enc.encode_pixel_buffer(&pb, frame as i64, 1).unwrap());
+        }
+        packets.extend(enc.flush().unwrap());
+        assert_eq!(packets.len(), 4);
+        assert_eq!(metal_exec.zero_copy_frames(), 4);
+
+        let codec_cfg = enc.codec_config();
+        let mut dec = HardwareVideoDecoder::new(VideoCodecId::H264, w, h, 30, &codec_cfg).unwrap();
+        let mut decoded = Vec::new();
+        for pkt in &packets {
+            decoded.extend(dec.decode(&pkt.data, pkt.pts, pkt.dts, 1).unwrap());
+        }
+        decoded.extend(dec.flush().unwrap());
+        assert_eq!(decoded.len(), 4);
+        let center_idx = ((h as usize / 2) * w as usize + (w as usize / 2)) * 4;
+        let px = &decoded[0].rgba[center_idx..center_idx + 3];
+        assert!(
+            px[0].abs_diff(20) <= 20 && px[1].abs_diff(180) <= 20 && px[2].abs_diff(90) <= 20,
+            "decoded NV12 H.264 color drifted too far: got {px:?}"
+        );
+    }
+
+    #[test]
+    fn metal_p010_zero_copy_encodes_valid_hevc_packets() {
+        use rust_motion_media_core::{
+            ColorDescription, Rational, VideoCodecId, VideoEncodeConfig, VideoEncoder,
+        };
+        use rust_motion_media_hwaccel::HardwareVideoEncoder;
+
+        let metal_exec = MetalComputeExecutor::new().unwrap();
+        let (w, h) = (320u32, 240u32);
+        let mut enc = HardwareVideoEncoder::new(VideoCodecId::Hevc).unwrap();
+        let cfg = VideoEncodeConfig {
+            width: w,
+            height: h,
+            fps: Rational::new(30, 1),
+            codec: VideoCodecId::Hevc,
+            crf: 18,
+            preset: "medium".into(),
+            color: ColorDescription::bt709_limited(),
+        };
+        enc.configure(&cfg).unwrap();
+
+        let pb = HardwarePixelBuffer::new_p010(w, h).unwrap();
+        assert_eq!(pb.pixel_format(), HardwarePixelFormat::P010VideoRange);
+
+        let mut packets = Vec::new();
+        for frame in 0..3u32 {
+            let mut s = Scene::new();
+            s.push(SceneNode::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: w as f32,
+                h: h as f32,
+                fill: Color::rgb(220, 80, 40),
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: 0.0,
+            });
+            metal_exec
+                .render_scene_into_biplanar_pixel_buffer(
+                    &s,
+                    &FrameConfig::new(w, h, frame, 30.0),
+                    &pb,
+                )
+                .unwrap();
+            packets.extend(enc.encode_pixel_buffer(&pb, frame as i64, 1).unwrap());
+        }
+        packets.extend(enc.flush().unwrap());
+        assert_eq!(packets.len(), 3);
+        assert_eq!(metal_exec.zero_copy_frames(), 3);
+        assert_eq!(metal_exec.native_raster2d_passes(), 3);
+        assert_eq!(metal_exec.cpu_raster2d_passes(), 0);
+    }
+
+    #[test]
+    fn metal_native_raster2d_matches_cpu_reference() {
+        use crate::scene::GradientStop;
+
+        let metal_exec = MetalComputeExecutor::new().unwrap();
+        let cpu = TinySkiaBackend::headless();
+        let (w, h) = (192u32, 128u32);
+        let cfg = FrameConfig::new(w, h, 0, 30.0);
+
+        let scene = Scene {
+            nodes: vec![
+                SceneNode::LinearGradient {
+                    x: 0.0,
+                    y: 0.0,
+                    w: w as f32,
+                    h: h as f32,
+                    angle_deg: 45.0,
+                    stops: vec![
+                        GradientStop {
+                            position: 0.0,
+                            color: Color::rgb(18, 28, 56),
+                        },
+                        GradientStop {
+                            position: 1.0,
+                            color: Color::rgb(42, 130, 180),
+                        },
+                    ],
+                },
+                SceneNode::Rect {
+                    x: 12.0,
+                    y: 12.0,
+                    w: 64.0,
+                    h: 48.0,
+                    fill: Color::rgba(235, 95, 45, 220),
+                    stroke: Some(Color::rgb(255, 255, 255)),
+                    stroke_width: 3.0,
+                    corner_radius: 10.0,
+                },
+                SceneNode::Circle {
+                    cx: 132.0,
+                    cy: 64.0,
+                    r: 32.0,
+                    fill: Color::rgba(60, 210, 140, 200),
+                    stroke: Some(Color::rgb(20, 40, 60)),
+                    stroke_width: 4.0,
+                },
+                SceneNode::RadialGradient {
+                    cx: 60.0,
+                    cy: 92.0,
+                    r: 28.0,
+                    stops: vec![
+                        GradientStop {
+                            position: 0.0,
+                            color: Color::rgba(255, 240, 160, 230),
+                        },
+                        GradientStop {
+                            position: 1.0,
+                            color: Color::rgba(255, 120, 40, 0),
+                        },
+                    ],
+                },
+                SceneNode::Group {
+                    transform: Transform2D::translate(10.0, 6.0),
+                    opacity: 0.75,
+                    children: vec![SceneNode::Rect {
+                        x: 100.0,
+                        y: 12.0,
+                        w: 36.0,
+                        h: 22.0,
+                        fill: Color::rgb(240, 200, 60),
+                        stroke: None,
+                        stroke_width: 0.0,
+                        corner_radius: 4.0,
+                    }],
+                },
+                SceneNode::Layer {
+                    opacity: 0.6,
+                    blend_mode: BlendMode::Normal,
+                    clip: None,
+                    mask: None,
+                    mask_mode: MaskMode::Alpha,
+                    filters: Vec::new(),
+                    shadow: None,
+                    children: vec![SceneNode::Rect {
+                        x: 146.0,
+                        y: 86.0,
+                        w: 30.0,
+                        h: 26.0,
+                        fill: Color::rgb(210, 70, 190),
+                        stroke: None,
+                        stroke_width: 0.0,
+                        corner_radius: 0.0,
+                    }],
+                },
+            ],
+        };
+
+        let metal_img = metal_exec.render_frame(&scene, &cfg).unwrap();
+        let cpu_img = cpu.render_frame(&scene, &cfg).unwrap();
+        assert_eq!(metal_exec.native_raster2d_passes(), 1);
+        assert_eq!(metal_exec.cpu_raster2d_passes(), 0);
+
+        let mut max_diff = 0u8;
+        let mut diff_over_8 = 0usize;
+        for (m, c) in metal_img.pixels().zip(cpu_img.pixels()) {
+            let d = (0..4).map(|i| m[i].abs_diff(c[i])).max().unwrap();
+            if d > max_diff {
+                max_diff = d;
+            }
+            if d > 8 {
+                diff_over_8 += 1;
+            }
+        }
+        let total = (w as usize) * (h as usize);
+        let pct = (diff_over_8 as f64) * 100.0 / (total as f64);
+        assert!(
+            pct < 2.0,
+            "native Metal Raster2D differs >8 on {diff_over_8}/{total} ({pct:.2}%) pixels (max_diff={max_diff})"
+        );
+        // Flat interior of transformed rect must match closely.
+        let interior = metal_img.get_pixel(120, 26);
+        let interior_cpu = cpu_img.get_pixel(120, 26);
+        assert!(
+            (0..4).all(|i| interior[i].abs_diff(interior_cpu[i]) <= 2),
+            "interior mismatch: metal={interior:?} cpu={interior_cpu:?}"
+        );
     }
 }

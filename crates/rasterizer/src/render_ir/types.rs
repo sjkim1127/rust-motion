@@ -14,6 +14,102 @@ pub(crate) const KERNEL_SEPARABLE_BOX_BLUR_H: &str = "separable_box_blur_h";
 pub(crate) const KERNEL_SEPARABLE_BOX_BLUR_V: &str = "separable_box_blur_v";
 /// Built-in compute kernel identifier for 3x4 premultiplied RGBA color matrix.
 pub(crate) const KERNEL_COLOR_MATRIX: &str = "color_matrix";
+/// Built-in compute kernel identifier for 3D LUT color transform.
+pub(crate) const KERNEL_LUT_3D: &str = "lut_3d";
+/// Built-in compute kernel identifier for 2D image resampling (bilinear or Catmull-Rom bicubic).
+pub(crate) const KERNEL_RESAMPLE: &str = "resample";
+
+/// Resample filter selector passed as `params[0]` for [`KERNEL_RESAMPLE`].
+pub(crate) const RESAMPLE_MODE_BILINEAR: f32 = 0.0;
+pub(crate) const RESAMPLE_MODE_BICUBIC: f32 = 1.0;
+
+/// Header length in `f32` elements for [`KERNEL_LUT_3D`] parameters.
+pub(crate) const LUT3D_HEADER_LEN: usize = 9;
+/// Maximum LUT edge dimension accepted for GPU compute lowering (65^3 * 16 B ~= 4.4 MiB).
+pub(crate) const MAX_GPU_LUT_SIZE: usize = 65;
+
+/// Validated parameter payload for [`KERNEL_LUT_3D`].
+#[derive(Debug, Clone)]
+pub(crate) struct Lut3dKernelParams {
+    pub(crate) size: usize,
+    pub(crate) amount: f32,
+    pub(crate) tetrahedral: bool,
+    pub(crate) domain_min: [f32; 3],
+    pub(crate) domain_max: [f32; 3],
+    /// Flattened RGB triplets (`size * size * size * 3`), ordered red fastest, then green, then blue.
+    pub(crate) data: Vec<[f32; 3]>,
+}
+
+/// Encode a [`crate::lut3d::Lut3d`] and blend parameters into a flat `f32` vector for [`PassOp::Compute`].
+pub(crate) fn encode_lut3d_params(
+    lut: &crate::lut3d::Lut3d,
+    amount: f32,
+    tetrahedral: bool,
+) -> Vec<f32> {
+    let mut params = Vec::with_capacity(LUT3D_HEADER_LEN + lut.data.len() * 3);
+    params.push(lut.size as f32);
+    params.push(amount.clamp(0.0, 1.0));
+    params.push(if tetrahedral { 1.0 } else { 0.0 });
+    params.extend_from_slice(&lut.domain_min);
+    params.extend_from_slice(&lut.domain_max);
+    for entry in &lut.data {
+        params.extend_from_slice(entry);
+    }
+    params
+}
+
+/// Decode and validate [`KERNEL_LUT_3D`] compute parameters.
+pub(crate) fn decode_lut3d_params(params: &[f32]) -> Result<Lut3dKernelParams, String> {
+    if params.len() < LUT3D_HEADER_LEN {
+        return Err(format!(
+            "lut_3d requires at least {LUT3D_HEADER_LEN} header floats, got {}",
+            params.len()
+        ));
+    }
+    let size_f = params[0];
+    if !size_f.is_finite() || size_f.fract() != 0.0 || size_f < 2.0 || size_f > 256.0 {
+        return Err(format!(
+            "invalid lut_3d size {size_f} (expected integer 2..=256)"
+        ));
+    }
+    let size = size_f as usize;
+    let amount = params[1];
+    if !amount.is_finite() {
+        return Err("lut_3d amount must be finite".into());
+    }
+    let tetrahedral = params[2] >= 0.5;
+    let domain_min = [params[3], params[4], params[5]];
+    let domain_max = [params[6], params[7], params[8]];
+    if domain_min.iter().chain(&domain_max).any(|v| !v.is_finite()) {
+        return Err("lut_3d domain bounds must be finite".into());
+    }
+    let entries = size
+        .checked_mul(size)
+        .and_then(|n| n.checked_mul(size))
+        .ok_or_else(|| "lut_3d size overflows".to_string())?;
+    let expected_len = entries
+        .checked_mul(3)
+        .and_then(|n| n.checked_add(LUT3D_HEADER_LEN))
+        .ok_or_else(|| "lut_3d parameter length overflows".to_string())?;
+    if params.len() != expected_len {
+        return Err(format!(
+            "lut_3d size {size} expects {expected_len} floats, got {}",
+            params.len()
+        ));
+    }
+    let mut data = Vec::with_capacity(entries);
+    for chunk in params[LUT3D_HEADER_LEN..].chunks_exact(3) {
+        data.push([chunk[0], chunk[1], chunk[2]]);
+    }
+    Ok(Lut3dKernelParams {
+        size,
+        amount: amount.clamp(0.0, 1.0),
+        tetrahedral,
+        domain_min,
+        domain_max,
+        data,
+    })
+}
 
 /// Typed handle to a logical surface/buffer resource within a [`RenderGraph`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

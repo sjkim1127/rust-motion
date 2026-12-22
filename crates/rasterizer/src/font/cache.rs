@@ -1,6 +1,8 @@
 //! Font cache: discovery, loading, glyph-run shaping data and the rasterized-bitmap caches.
 
 use super::*;
+#[cfg(feature = "gpu")]
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Platform-specific font search paths, in preference order.
@@ -36,7 +38,10 @@ pub struct FontCache {
     path: Option<String>,
     assets: Mutex<HashMap<String, Arc<LoadedFont>>>,
     pub(super) rasterized: Mutex<HashMap<TextRasterKey, Arc<RenderedText>>>,
-    atlas: Mutex<TextAtlas>,
+    /// Allocated lazily so pure vector/image backends do not pay the 4 MiB atlas cost.
+    atlas: OnceLock<Mutex<TextAtlas>>,
+    #[cfg(feature = "gpu")]
+    atlas_max_dimension: AtomicU32,
     /// Restricts which font files `font_sources` may read.
     security: MediaSecurityPolicy,
 }
@@ -292,9 +297,23 @@ impl FontCache {
             path,
             assets: Mutex::new(HashMap::new()),
             rasterized: Mutex::new(HashMap::new()),
-            atlas: Mutex::new(TextAtlas::new(2048, 2048)),
+            atlas: OnceLock::new(),
+            #[cfg(feature = "gpu")]
+            atlas_max_dimension: AtomicU32::new(2048),
             security: MediaSecurityPolicy::default(),
         }
+    }
+
+    fn atlas(&self) -> &Mutex<TextAtlas> {
+        self.atlas.get_or_init(|| {
+            #[cfg_attr(not(feature = "gpu"), allow(unused_mut))]
+            let mut atlas = TextAtlas::new(2048, 2048);
+            #[cfg(feature = "gpu")]
+            {
+                atlas.set_max_dimension(self.atlas_max_dimension.load(Ordering::Relaxed));
+            }
+            Mutex::new(atlas)
+        })
     }
 
     /// Load the fonts named by a `RUST_MOTION_FONT_PATH` value as an ordered fallback chain.
@@ -390,10 +409,9 @@ impl FontCache {
             .get_mut()
             .expect("font raster cache lock poisoned")
             .clear();
-        self.atlas
-            .get_mut()
-            .expect("text atlas lock poisoned")
-            .clear();
+        if let Some(atlas) = self.atlas.get_mut() {
+            atlas.get_mut().expect("text atlas lock poisoned").clear();
+        }
     }
 
     /// Register a font from raw bytes under a named key/family.
@@ -413,7 +431,9 @@ impl FontCache {
             .lock()
             .expect("font raster cache lock poisoned")
             .clear();
-        self.atlas.lock().expect("text atlas lock poisoned").clear();
+        if let Some(atlas) = self.atlas.get() {
+            atlas.lock().expect("text atlas lock poisoned").clear();
+        }
         Ok(())
     }
 
@@ -434,7 +454,7 @@ impl FontCache {
 
     #[allow(dead_code)]
     pub(crate) fn text_atlas_snapshot(&self) -> TextAtlasSnapshot {
-        self.atlas
+        self.atlas()
             .lock()
             .expect("text atlas lock poisoned")
             .snapshot()
@@ -442,7 +462,7 @@ impl FontCache {
 
     #[allow(dead_code)]
     pub(crate) fn take_text_atlas_snapshot(&self) -> TextAtlasSnapshot {
-        self.atlas
+        self.atlas()
             .lock()
             .expect("text atlas lock poisoned")
             .take_snapshot()
@@ -452,34 +472,43 @@ impl FontCache {
     /// reset happened; only call between frames.
     #[cfg(feature = "gpu")]
     pub(crate) fn reset_exhausted_text_atlas(&self) -> bool {
-        self.atlas
-            .lock()
-            .expect("text atlas lock poisoned")
-            .reset_if_exhausted()
+        self.atlas.get().is_some_and(|atlas| {
+            atlas
+                .lock()
+                .expect("text atlas lock poisoned")
+                .reset_if_exhausted()
+        })
     }
 
     /// Grow the text atlas if it ran out of packing space. Returns whether it
     /// grew; only call between frames.
     #[cfg(feature = "gpu")]
     pub(crate) fn grow_exhausted_text_atlas(&self) -> bool {
-        self.atlas
-            .lock()
-            .expect("text atlas lock poisoned")
-            .grow_if_exhausted()
+        self.atlas.get().is_some_and(|atlas| {
+            atlas
+                .lock()
+                .expect("text atlas lock poisoned")
+                .grow_if_exhausted()
+        })
     }
 
     /// Let the text atlas grow up to `max_dimension` pixels on a side.
     #[cfg(feature = "gpu")]
     pub(crate) fn set_text_atlas_max_dimension(&self, max_dimension: u32) {
-        self.atlas
-            .lock()
-            .expect("text atlas lock poisoned")
-            .set_max_dimension(max_dimension);
+        self.atlas_max_dimension
+            .store(max_dimension, Ordering::Relaxed);
+        if let Some(atlas) = self.atlas.get() {
+            atlas
+                .lock()
+                .expect("text atlas lock poisoned")
+                .set_max_dimension(max_dimension);
+        }
     }
 
     #[allow(dead_code)]
     pub(crate) fn text_atlas_entry(&self, key: &str) -> Option<AtlasEntry> {
         self.atlas
+            .get()?
             .lock()
             .expect("text atlas lock poisoned")
             .entry(key)
@@ -527,7 +556,7 @@ impl FontCache {
                 "{}:{}:{}:{:?}",
                 key.text, key.font_size_bits, key.font_weight, key.sources
             );
-            let mut atlas = self.atlas.lock().expect("text atlas lock poisoned");
+            let mut atlas = self.atlas().lock().expect("text atlas lock poisoned");
             if atlas.entry(&atlas_key).is_none() {
                 let _ = atlas.insert(
                     atlas_key,
@@ -545,13 +574,17 @@ impl FontCache {
                 "{}:{}:{}:{:?}",
                 key.text, key.font_size_bits, key.font_weight, key.sources
             );
-            let _ = self.atlas.lock().expect("text atlas lock poisoned").insert(
-                atlas_key,
-                &rendered.pixels,
-                rendered.width,
-                rendered.height,
-                rendered.baseline,
-            );
+            let _ = self
+                .atlas()
+                .lock()
+                .expect("text atlas lock poisoned")
+                .insert(
+                    atlas_key,
+                    &rendered.pixels,
+                    rendered.width,
+                    rendered.height,
+                    rendered.baseline,
+                );
             self.rasterized
                 .lock()
                 .expect("font raster cache lock poisoned")

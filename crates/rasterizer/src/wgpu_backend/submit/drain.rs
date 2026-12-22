@@ -154,7 +154,8 @@ impl WgpuBackend {
             .submit_plan_deferred(plan, cfg, islands)?
             .expect("the caller checked plan_uses_general_dag");
         let copy_start = self.is_profiling_enabled().then(Instant::now);
-        let slot = &res.slots[slot_idx];
+        let slot = res.slot(&self.ctx.device, slot_idx);
+        let readback = slot.readback(&self.ctx.device);
         let mut encoder = self
             .ctx
             .device
@@ -164,7 +165,7 @@ impl WgpuBackend {
         encoder.copy_texture_to_buffer(
             dag.texture.as_image_copy(),
             wgpu::ImageCopyBuffer {
-                buffer: &slot.readback,
+                buffer: readback,
                 layout: wgpu::ImageDataLayout {
                     offset: 0,
                     bytes_per_row: Some(slot.bytes_per_row),
@@ -180,7 +181,7 @@ impl WgpuBackend {
         let submission_index = self.ctx.queue.submit([encoder.finish()]);
         self.release_dag_texture(dag.width, dag.height, dag.texture, dag.view);
         let (tx, rx) = std::sync::mpsc::channel();
-        slot.readback
+        readback
             .slice(..)
             .map_async(wgpu::MapMode::Read, move |result| {
                 let _ = tx.send(result);
@@ -221,9 +222,13 @@ impl WgpuBackend {
             let PendingFrame::Gpu(in_flight) = frame else {
                 continue;
             };
-            let slot = &res.slots[in_flight.slot_idx];
-            if matches!(in_flight.rx.try_recv(), Ok(Ok(()))) {
-                slot.readback.unmap();
+            let Some(slot) = res.existing_slot(in_flight.slot_idx) else {
+                continue;
+            };
+            if let Some(readback) = slot.existing_readback() {
+                if matches!(in_flight.rx.try_recv(), Ok(Ok(()))) {
+                    readback.unmap();
+                }
             }
             if let (Some(query_rx), Some(buffer)) =
                 (in_flight.query_rx, slot.query_readback_buffer.as_ref())
@@ -259,7 +264,7 @@ impl WgpuBackend {
             .map(|t| t.elapsed().as_nanos() as u64)
             .unwrap_or(0);
 
-        let slot = &res.slots[in_flight.slot_idx];
+        let slot = res.slot(&self.ctx.device, in_flight.slot_idx);
 
         let gpu_exec_ns = if is_profiling {
             if let Some(query_rx) = in_flight.query_rx {
@@ -311,7 +316,8 @@ impl WgpuBackend {
         let bytes_per_row = slot.bytes_per_row;
         let expected_row_bytes = (width * 4) as usize;
         let total_bytes = expected_row_bytes * height as usize;
-        let slice = slot.readback.slice(..);
+        let readback = slot.readback(&self.ctx.device);
+        let slice = readback.slice(..);
         let data = slice.get_mapped_range();
 
         let encode_start = if is_profiling {
@@ -336,7 +342,7 @@ impl WgpuBackend {
             .unwrap_or(0);
 
         drop(data);
-        slot.readback.unmap();
+        readback.unmap();
 
         if is_profiling {
             let readback_total_ns = readback_start
