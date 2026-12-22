@@ -847,6 +847,84 @@ pub(crate) fn compile_nodes(
                 });
             }
 
+            SceneNode::AnimatedStroke {
+                stroke,
+                progress,
+                color,
+                opacity: node_opacity,
+            } => {
+                if !progress.is_finite() || !node_opacity.is_finite() || *node_opacity < 0.0 {
+                    return None;
+                }
+                let combined_opacity = opacity * *node_opacity;
+                if combined_opacity <= 0.0 || *progress <= 0.0 || stroke.points.is_empty() {
+                    continue;
+                }
+                let pts = crate::tiny_skia_backend::render_node::interpolate_stroke_progress(
+                    &stroke.points,
+                    *progress,
+                );
+                if pts.is_empty() {
+                    continue;
+                }
+                let mut brush = stroke.brush.clone();
+                if let Some(c) = color {
+                    brush.color = [
+                        c.r as f32 / 255.0,
+                        c.g as f32 / 255.0,
+                        c.b as f32 / 255.0,
+                        c.a as f32 / 255.0,
+                    ];
+                }
+                let mut surface =
+                    rust_motion_raster::Surface::new(rust_motion_color::PixelFormat::RGBA8);
+                let damage =
+                    rust_motion_paint::render_stroke(&mut surface, &brush, &pts, None, false, 1.0);
+                if damage.is_empty() {
+                    continue;
+                }
+                let rw = damage.width();
+                let rh = damage.height();
+                if rw == 0 || rh == 0 {
+                    continue;
+                }
+                let mut buf = vec![[0u8; 4]; rw as usize * rh as usize];
+                surface.read_rgba8_into(damage, &mut buf);
+                let mut raw = Vec::with_capacity(buf.len() * 4);
+                for px in buf {
+                    raw.extend_from_slice(&px);
+                }
+                let image = std::sync::Arc::new(image::RgbaImage::from_raw(rw, rh, raw)?);
+
+                // Deterministic FNV-1a cache key covering stroke data, progress, and color override.
+                let mut hash = 0xcbf29ce484222325u64;
+                let mut mix = |bytes: &[u8]| {
+                    for &b in bytes {
+                        hash ^= u64::from(b);
+                        hash = hash.wrapping_mul(0x100000001b3);
+                    }
+                };
+                mix(&progress.clamp(0.0, 1.0).to_bits().to_le_bytes());
+                if let Some(c) = color {
+                    mix(&[1, c.r, c.g, c.b, c.a]);
+                } else {
+                    mix(&[0]);
+                }
+                let stroke_bytes = serde_json::to_vec(stroke).ok()?;
+                mix(&stroke_bytes);
+
+                let mut instance = GpuInstance::solid(Color::WHITE, combined_opacity, transform);
+                instance.kind_data[0] = 5;
+                instance.bounds = [damage.x0 as f32, damage.y0 as f32, rw as f32, rh as f32];
+                instance.shape_bounds = instance.bounds;
+                instance.params = [0.0, 0.0, 1.0, 1.0];
+                output.push(DrawCommand::AnimatedStroke {
+                    instance,
+                    key: format!("animated-stroke:{hash:016x}:{rw}x{rh}"),
+                    image,
+                });
+            }
+
             SceneNode::Audio { .. } => {}
             SceneNode::Layer { .. } | SceneNode::Shader { .. } => return None,
             _ => return None,

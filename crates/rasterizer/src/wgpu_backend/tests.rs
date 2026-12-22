@@ -6225,3 +6225,63 @@ fn gpu_vector_shape_matches_cpu() {
         "VectorShape interior mismatch: gpu={interior_gpu:?} cpu={interior_cpu:?}"
     );
 }
+
+#[test]
+fn gpu_animated_stroke_matches_cpu() {
+    use rust_motion_paint::{BrushSettings, Stroke, StrokePoint};
+
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping AnimatedStroke parity test");
+        return;
+    };
+    let brush = BrushSettings {
+        size: 12.0,
+        color: [0.9, 0.3, 0.2, 1.0],
+        ..BrushSettings::default()
+    };
+    let stroke = Stroke {
+        brush,
+        points: vec![
+            StrokePoint::new(20.0, 48.0, 0.4),
+            StrokePoint::new(64.0, 32.0, 0.8),
+            StrokePoint::new(108.0, 56.0, 1.0),
+        ],
+    };
+    let scene = Scene {
+        nodes: vec![
+            SceneNode::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 128.0,
+                h: 96.0,
+                fill: Color::rgb(12, 18, 30),
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: 0.0,
+            },
+            SceneNode::AnimatedStroke {
+                stroke,
+                progress: 0.65,
+                color: Some(Color::rgb(240, 180, 50)),
+                opacity: 0.9,
+            },
+        ],
+    };
+    assert!(gpu_supports_scene(&scene));
+    let config = FrameConfig::new(128, 96, 0, 30.0);
+    let cpu = TinySkiaBackend::new();
+    let gpu_img = gpu.render_frame(&scene, &config).unwrap();
+    let cpu_img = cpu.render_frame(&scene, &config).unwrap();
+    assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+
+    let max_diff = gpu_img
+        .pixels()
+        .zip(cpu_img.pixels())
+        .flat_map(|(g, c)| (0..4).map(move |i| g[i].abs_diff(c[i])))
+        .max()
+        .unwrap();
+    assert!(
+        max_diff <= 4,
+        "AnimatedStroke GPU differs from CPU by {max_diff}"
+    );
+}

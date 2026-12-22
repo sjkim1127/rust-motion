@@ -98,6 +98,9 @@ impl WgpuBackend {
                 DrawCommand::AudioVisualizer { key, image, .. } => {
                     (self.gpu_pixels(key, image)?, ImageFit::Fill)
                 }
+                DrawCommand::AnimatedStroke { key, image, .. } => {
+                    (self.gpu_pixels(key, image)?, ImageFit::Fill)
+                }
                 DrawCommand::Text { entry, .. } => {
                     all_instances[index].params[0] = entry.x as f32 / atlas_snapshot.width as f32;
                     all_instances[index].params[1] = entry.y as f32 / atlas_snapshot.height as f32;
@@ -222,6 +225,7 @@ impl WgpuBackend {
                     | DrawCommand::Gif { .. }
                     | DrawCommand::Emoji { .. }
                     | DrawCommand::AudioVisualizer { .. }
+                    | DrawCommand::AnimatedStroke { .. }
                     | DrawCommand::Text { .. } => None,
                 })
                 .collect();
@@ -362,6 +366,7 @@ impl WgpuBackend {
                         | DrawCommand::Gif { .. }
                         | DrawCommand::Emoji { .. }
                         | DrawCommand::AudioVisualizer { .. }
+                        | DrawCommand::AnimatedStroke { .. }
                         | DrawCommand::Text { .. } => {
                             if matches!(commands[i], DrawCommand::Text { .. }) {
                                 let pipeline = self.ctx.blend_pipeline(

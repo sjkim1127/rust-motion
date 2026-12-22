@@ -284,11 +284,13 @@ pub(crate) fn required_capabilities_for_nodes(nodes: &[SceneNode]) -> Capability
                 )));
             }
             SceneNode::Audio { .. } => {}
+            SceneNode::AnimatedStroke { .. } => {
+                caps = caps.union(CapabilityFlags::RASTER_2D_IMAGE);
+            }
             SceneNode::VectorShape { path, .. } if doc_path_is_gpu_compatible(path) => {
                 caps = caps.union(CapabilityFlags::RASTER_2D_MESH);
             }
             SceneNode::FractalNoise { .. }
-            | SceneNode::AnimatedStroke { .. }
             | SceneNode::VectorShape { .. }
             | SceneNode::Scene3D { .. } => {
                 caps = caps.union(CapabilityFlags::RASTER_EXTENDED);
