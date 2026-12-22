@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+mod raster2d;
+
 use image::RgbaImage;
 use metal::foreign_types::{ForeignType, ForeignTypeRef};
 use metal::{
@@ -320,6 +322,7 @@ struct MetalSurface {
 pub struct MetalComputeExecutor {
     device: Device,
     queue: CommandQueue,
+    raster2d_pipeline: raster2d::MetalRaster2dPipeline,
     box_blur_pipeline: ComputePipelineState,
     color_matrix_pipeline: ComputePipelineState,
     composite_over_pipeline: ComputePipelineState,
@@ -333,6 +336,8 @@ pub struct MetalComputeExecutor {
     gpu_frames: AtomicU64,
     cpu_fallback_frames: AtomicU64,
     zero_copy_frames: AtomicU64,
+    native_raster2d_passes: AtomicU64,
+    cpu_raster2d_passes: AtomicU64,
     gpu_submit_readback_ns: AtomicU64,
 }
 
@@ -361,6 +366,7 @@ impl MetalComputeExecutor {
                 })
         };
 
+        let raster2d_pipeline = raster2d::MetalRaster2dPipeline::new(&device)?;
         let box_blur_pipeline = make_pso("cs_box_blur")?;
         let color_matrix_pipeline = make_pso("cs_color_matrix")?;
         let composite_over_pipeline = make_pso("cs_composite_over")?;
@@ -378,6 +384,7 @@ impl MetalComputeExecutor {
         Ok(Self {
             device,
             queue,
+            raster2d_pipeline,
             box_blur_pipeline,
             color_matrix_pipeline,
             composite_over_pipeline,
@@ -392,6 +399,8 @@ impl MetalComputeExecutor {
             gpu_frames: AtomicU64::new(0),
             cpu_fallback_frames: AtomicU64::new(0),
             zero_copy_frames: AtomicU64::new(0),
+            native_raster2d_passes: AtomicU64::new(0),
+            cpu_raster2d_passes: AtomicU64::new(0),
             gpu_submit_readback_ns: AtomicU64::new(0),
         })
     }
@@ -414,6 +423,16 @@ impl MetalComputeExecutor {
     /// without CPU readback.
     pub fn zero_copy_frames(&self) -> u64 {
         self.zero_copy_frames.load(Ordering::Relaxed)
+    }
+
+    /// Number of `Raster2D` passes executed natively via the Metal render pipeline.
+    pub fn native_raster2d_passes(&self) -> u64 {
+        self.native_raster2d_passes.load(Ordering::Relaxed)
+    }
+
+    /// Number of `Raster2D` passes that fell back to CPU `tiny-skia` rasterization.
+    pub fn cpu_raster2d_passes(&self) -> u64 {
+        self.cpu_raster2d_passes.load(Ordering::Relaxed)
     }
 
     fn record_execution_stats(&self, report: &ExecutionReport, zero_copy: bool, elapsed: Duration) {
@@ -651,7 +670,35 @@ impl MetalComputeExecutor {
                     clear,
                     path_mask,
                 } => {
+                    let dst =
+                        surfaces
+                            .get(&dst_id)
+                            .ok_or_else(|| ExecutionError::SubmissionFailed {
+                                pass: pid,
+                                reason: "Raster2D destination missing".into(),
+                            })?;
+                    let (w, h) = (dst.width, dst.height);
+                    if path_mask.is_none() {
+                        if let Some(instances) = raster2d::try_compile_nodes(&scene.nodes) {
+                            let cmd = pending_cmd
+                                .get_or_insert_with(|| self.queue.new_command_buffer().to_owned());
+                            self.raster2d_pipeline.encode(
+                                &self.device,
+                                cmd,
+                                dst.texture.as_ref(),
+                                w,
+                                h,
+                                *clear,
+                                &instances,
+                            );
+                            self.native_raster2d_passes.fetch_add(1, Ordering::Relaxed);
+                            report.gpu_passes += 1;
+                            report.passes_executed += 1;
+                            continue;
+                        }
+                    }
                     flush_gpu(&mut pending_cmd);
+                    self.cpu_raster2d_passes.fetch_add(1, Ordering::Relaxed);
                     let mask_bytes = match path_mask {
                         Some(mid) => {
                             let ms = surfaces.get(mid).ok_or_else(|| {
@@ -668,14 +715,6 @@ impl MetalComputeExecutor {
                         }
                         None => None,
                     };
-                    let dst =
-                        surfaces
-                            .get(&dst_id)
-                            .ok_or_else(|| ExecutionError::SubmissionFailed {
-                                pass: pid,
-                                reason: "Raster2D destination missing".into(),
-                            })?;
-                    let (w, h) = (dst.width, dst.height);
                     let mut pm =
                         Pixmap::new(w, h).ok_or_else(|| ExecutionError::ResourceAllocation {
                             resource: dst_id,
@@ -1648,8 +1687,10 @@ mod tests {
             .map(|(a, b)| a.abs_diff(*b))
             .max()
             .unwrap_or(0);
+        // Native Metal Raster2D analytic AA + compute DAG can differ from
+        // CPU tiny-skia by up to 2 LSB across rounded edges and blur taps.
         assert!(
-            dag_diff <= 1,
+            dag_diff <= 2,
             "Metal Compute DAG diverged from CpuReferenceExecutor by {dag_diff} LSB"
         );
     }
@@ -2168,5 +2209,135 @@ mod tests {
         packets.extend(enc.flush().unwrap());
         assert_eq!(packets.len(), 3);
         assert_eq!(metal_exec.zero_copy_frames(), 3);
+        assert_eq!(metal_exec.native_raster2d_passes(), 3);
+        assert_eq!(metal_exec.cpu_raster2d_passes(), 0);
+    }
+
+    #[test]
+    fn metal_native_raster2d_matches_cpu_reference() {
+        use crate::scene::GradientStop;
+
+        let metal_exec = MetalComputeExecutor::new().unwrap();
+        let cpu = TinySkiaBackend::headless();
+        let (w, h) = (192u32, 128u32);
+        let cfg = FrameConfig::new(w, h, 0, 30.0);
+
+        let scene = Scene {
+            nodes: vec![
+                SceneNode::LinearGradient {
+                    x: 0.0,
+                    y: 0.0,
+                    w: w as f32,
+                    h: h as f32,
+                    angle_deg: 45.0,
+                    stops: vec![
+                        GradientStop {
+                            position: 0.0,
+                            color: Color::rgb(18, 28, 56),
+                        },
+                        GradientStop {
+                            position: 1.0,
+                            color: Color::rgb(42, 130, 180),
+                        },
+                    ],
+                },
+                SceneNode::Rect {
+                    x: 12.0,
+                    y: 12.0,
+                    w: 64.0,
+                    h: 48.0,
+                    fill: Color::rgba(235, 95, 45, 220),
+                    stroke: Some(Color::rgb(255, 255, 255)),
+                    stroke_width: 3.0,
+                    corner_radius: 10.0,
+                },
+                SceneNode::Circle {
+                    cx: 132.0,
+                    cy: 64.0,
+                    r: 32.0,
+                    fill: Color::rgba(60, 210, 140, 200),
+                    stroke: Some(Color::rgb(20, 40, 60)),
+                    stroke_width: 4.0,
+                },
+                SceneNode::RadialGradient {
+                    cx: 60.0,
+                    cy: 92.0,
+                    r: 28.0,
+                    stops: vec![
+                        GradientStop {
+                            position: 0.0,
+                            color: Color::rgba(255, 240, 160, 230),
+                        },
+                        GradientStop {
+                            position: 1.0,
+                            color: Color::rgba(255, 120, 40, 0),
+                        },
+                    ],
+                },
+                SceneNode::Group {
+                    transform: Transform2D::translate(10.0, 6.0),
+                    opacity: 0.75,
+                    children: vec![SceneNode::Rect {
+                        x: 100.0,
+                        y: 12.0,
+                        w: 36.0,
+                        h: 22.0,
+                        fill: Color::rgb(240, 200, 60),
+                        stroke: None,
+                        stroke_width: 0.0,
+                        corner_radius: 4.0,
+                    }],
+                },
+                SceneNode::Layer {
+                    opacity: 0.6,
+                    blend_mode: BlendMode::Normal,
+                    clip: None,
+                    mask: None,
+                    mask_mode: MaskMode::Alpha,
+                    filters: Vec::new(),
+                    shadow: None,
+                    children: vec![SceneNode::Rect {
+                        x: 146.0,
+                        y: 86.0,
+                        w: 30.0,
+                        h: 26.0,
+                        fill: Color::rgb(210, 70, 190),
+                        stroke: None,
+                        stroke_width: 0.0,
+                        corner_radius: 0.0,
+                    }],
+                },
+            ],
+        };
+
+        let metal_img = metal_exec.render_frame(&scene, &cfg).unwrap();
+        let cpu_img = cpu.render_frame(&scene, &cfg).unwrap();
+        assert_eq!(metal_exec.native_raster2d_passes(), 1);
+        assert_eq!(metal_exec.cpu_raster2d_passes(), 0);
+
+        let mut max_diff = 0u8;
+        let mut diff_over_8 = 0usize;
+        for (m, c) in metal_img.pixels().zip(cpu_img.pixels()) {
+            let d = (0..4).map(|i| m[i].abs_diff(c[i])).max().unwrap();
+            if d > max_diff {
+                max_diff = d;
+            }
+            if d > 8 {
+                diff_over_8 += 1;
+            }
+        }
+        let total = (w as usize) * (h as usize);
+        let pct = (diff_over_8 as f64) * 100.0 / (total as f64);
+        assert!(
+            pct < 2.0,
+            "native Metal Raster2D differs >8 on {diff_over_8}/{total} ({pct:.2}%) pixels (max_diff={max_diff})"
+        );
+        // Flat interior of transformed rect must match closely.
+        let interior = metal_img.get_pixel(120, 26);
+        let interior_cpu = cpu_img.get_pixel(120, 26);
+        assert!(
+            (0..4).all(|i| interior[i].abs_diff(interior_cpu[i]) <= 2),
+            "interior mismatch: metal={interior:?} cpu={interior_cpu:?}"
+        );
     }
 }
