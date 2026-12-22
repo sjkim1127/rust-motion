@@ -1,0 +1,23 @@
+[package]
+name        = "rust-motion-rmlc"
+description = "Clean-room pure-Rust lossless RGBA video codec and container (RMLC v1)"
+version.workspace     = true
+edition.workspace     = true
+authors.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+readme.workspace      = true
+
+[dependencies]
+thiserror = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+proptest = { workspace = true }
+
+[[bench]]
+name = "micro"
+harness = false
+
+[lints]
+workspace = true

@@ -42,8 +42,9 @@ impl NativeRenderConfig {
 
 /// Requested output video codec.
 ///
-/// Without the optional `ffmpeg-cli` feature only [`VideoCodec::H264`] (all platforms) and
-/// [`VideoCodec::H265`] (macOS VideoToolbox) can be produced; the other codecs return an error.
+/// Without the optional `ffmpeg-cli` feature only [`VideoCodec::H264`] (all platforms),
+/// [`VideoCodec::H265`] (macOS VideoToolbox) and [`VideoCodec::Lossless`] (all platforms,
+/// pure-Rust RMLC) can be produced; the other codecs return an error.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum VideoCodec {
     #[default]
@@ -53,6 +54,8 @@ pub enum VideoCodec {
     Av1,
     ProRes,
     Gif,
+    /// Built-in lossless RGBA8 codec in the RMLC container (`.rmlc`).
+    Lossless,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

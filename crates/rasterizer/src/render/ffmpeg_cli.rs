@@ -52,7 +52,7 @@ pub fn build_pipe_ffmpeg_args(config: &PipeConfig) -> Vec<String> {
                 VideoCodec::Vp9 | VideoCodec::Av1 => "libopus",
                 VideoCodec::ProRes => "pcm_s16le",
                 VideoCodec::H264 | VideoCodec::H265 => "aac",
-                VideoCodec::Gif => unreachable!(),
+                VideoCodec::Gif | VideoCodec::Lossless => unreachable!(),
             };
             args.extend([
                 "-filter_complex".into(),
@@ -215,6 +215,9 @@ pub fn build_pipe_ffmpeg_args(config: &PipeConfig) -> Vec<String> {
             "yuv422p10le".into(),
         ]),
         VideoCodec::Gif => {}
+        VideoCodec::Lossless => unreachable!(
+            "the built-in lossless RMLC codec is never routed through the FFmpeg backend"
+        ),
     }
     args.extend([
         "-t".into(),
