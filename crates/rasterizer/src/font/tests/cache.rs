@@ -85,7 +85,7 @@ fn glyphs_are_drawn_at_em_size_matching_shaper_advances() {
 }
 
 #[test]
-fn synthetic_bold_is_cached_separately_and_adds_coverage() {
+fn bold_is_cached_separately_and_adds_coverage() {
     let cache = FontCache::bundled();
     let regular = cache
         .rasterize_with_weight("Weight", 28.0, 400, &[])
@@ -213,11 +213,71 @@ fn env_override_takes_precedence_over_bundled() {
 #[test]
 fn test_font_cache_register_font_bytes() {
     let cache = FontCache::bundled();
-    let res = cache.register_font_bytes("custom_noto", rust_motion_typeface::text_font());
+    let res = cache.register_font_bytes(
+        "custom_noto",
+        rust_motion_typeface::text_font(Default::default()),
+    );
     assert!(res.is_ok());
     assert_eq!(cache.asset_count(), 1);
 
     // Invalid font bytes should fail gracefully
     let err_res = cache.register_font_bytes("bad_font", vec![0, 1, 2, 3]);
     assert!(err_res.is_err());
+}
+
+fn fixture(name: &str) -> Vec<String> {
+    vec![format!("{}/tests/fonts/{name}", env!("CARGO_MANIFEST_DIR"))]
+}
+
+/// The built-in fonts have real weights. Smearing pixels would fill the counters of heavy Hangul.
+#[test]
+fn built_in_fonts_are_drawn_in_the_weight_of_the_text() {
+    let cache = FontCache::bundled();
+    let draw = |weight, sources: &[String]| {
+        let text = "Weight 굵은 한글";
+        let rendered = cache.rasterize_with_weight(text, 40.0, weight, sources);
+        rendered.unwrap().unwrap()
+    };
+    let ink = |text: &RenderedText| text.pixels.iter().map(|&c| u64::from(c)).sum::<u64>();
+    let (thin, regular, bold, black) = (
+        draw(100, &[]),
+        draw(400, &[]),
+        draw(700, &[]),
+        draw(900, &[]),
+    );
+    assert!(ink(&thin) < ink(&regular) && ink(&regular) < ink(&bold) && ink(&bold) < ink(&black));
+    assert_eq!((regular.width, regular.height), (bold.width, bold.height));
+
+    // A weight in the font source is the weight of the text, and wins over it.
+    let source = [built_in_font_source(Some(700), 100).unwrap()];
+    assert_eq!(draw(400, &source).pixels, bold.pixels);
+    assert_eq!(draw(100, &source).pixels, bold.pixels);
+    // A source with only a width follows the text.
+    let narrow = [built_in_font_source(None, 70).unwrap()];
+    assert!(draw(400, &narrow).width < regular.width * 3 / 4);
+    assert!(ink(&draw(400, &narrow)) < ink(&draw(700, &narrow)));
+}
+
+#[test]
+fn loaded_fonts_still_get_synthetic_bold() {
+    let cache = FontCache::bundled();
+    let latin = fixture("latin.ttf");
+    let draw = |text: &str, weight| {
+        let rendered = cache.rasterize_with_weight(text, 40.0, weight, &latin);
+        rendered.unwrap().unwrap()
+    };
+    let mut smeared = draw("Hi", 400);
+    apply_synthetic_bold(&mut smeared.pixels, smeared.width, smeared.height, 700);
+    assert_eq!(draw("Hi", 700).pixels, smeared.pixels);
+}
+
+#[test]
+fn wrong_built_in_font_parameters_are_reported() {
+    let source = ["<bundled:RustMotionSans?weight=5>".to_string()];
+    let error = FontCache::bundled().font_chain(&source).err().unwrap();
+    assert!(
+        error.reason.contains("between 100 and 900"),
+        "{}",
+        error.reason
+    );
 }

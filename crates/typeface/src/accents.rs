@@ -168,7 +168,12 @@ fn horn(pen: &mut Pen, right: f64, top: f64) {
 
 /// Draw a mark for a small letter with its middle at the given x coordinate.
 pub(crate) fn mark(notation: char, pen: &mut Pen, (x, raise): Vec2) {
-    pen.scaled(1.0, 0.85, (x, raise), |p| {
+    let share = if notation == '-' { 1.0 } else { 0.5 };
+    pen.lighter(share, |pen| draw_mark(notation, pen, (x, raise)));
+}
+
+fn draw_mark(notation: char, pen: &mut Pen, place: Vec2) {
+    pen.scaled(1.0, 0.85, place, |p| {
         let b = p.bar / 2.0;
         match notation {
             '\'' => p.slants([((-38.0, ABOVE), (42.0, 770.0))]),

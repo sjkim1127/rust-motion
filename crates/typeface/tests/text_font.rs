@@ -2,14 +2,15 @@
 
 mod common;
 
-use common::{assert_hash, assert_valid_checksum, family, glyph, shape};
+use common::{assert_hash, assert_valid_checksum, glyph, name, shape};
+use rust_motion_typeface::{text_font, Style};
 use std::collections::HashMap;
 use std::sync::OnceLock;
-use ttf_parser::Face;
+use ttf_parser::{name_id, Face};
 
 fn bytes() -> &'static [u8] {
     static FONT: OnceLock<Vec<u8>> = OnceLock::new();
-    FONT.get_or_init(rust_motion_typeface::text_font)
+    FONT.get_or_init(|| text_font(Style::REGULAR))
 }
 
 fn face() -> Face<'static> {
@@ -119,7 +120,10 @@ fn metadata_describes_the_font() {
     assert!(face.is_regular());
     assert_eq!((face.ascender(), face.descender()), (1069, -293));
     assert_eq!(face.x_height(), Some(536));
-    assert_eq!(family(&face).as_deref(), Some("Rust Motion Sans"));
+    assert_eq!(
+        name(&face, name_id::FAMILY).as_deref(),
+        Some("Rust Motion Sans")
+    );
 }
 
 #[test]

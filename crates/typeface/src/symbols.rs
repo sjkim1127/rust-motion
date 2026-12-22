@@ -13,18 +13,26 @@ pub(crate) fn covers(character: char) -> bool {
     CHARACTERS.contains(&character)
 }
 
-pub(crate) fn glyphs(stem: f64, bar: f64) -> impl Iterator<Item = Glyph> {
+pub(crate) fn glyphs(
+    stem: f64,
+    bar: f64,
+    wanted: &dyn Fn(char) -> bool,
+) -> impl Iterator<Item = Glyph> + '_ {
     let space = Glyph {
         character: ' ',
         advance: 260,
         outline: Outline::default(),
     };
-    let symbols = CHARACTERS.into_iter().map(move |character| Glyph {
+    let characters = CHARACTERS
+        .into_iter()
+        .filter(|&character| wanted(character));
+    let symbols = characters.map(move |character| Glyph {
         character,
         advance: ADVANCE as u16,
         outline: draw(character, stem, bar),
     });
-    std::iter::once(space).chain(symbols)
+    let space = wanted(space.character).then_some(space);
+    space.into_iter().chain(symbols)
 }
 
 const ADVANCE: f64 = 860.0;

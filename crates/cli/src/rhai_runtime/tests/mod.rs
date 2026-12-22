@@ -435,6 +435,60 @@ fn unknown_text_style_keys_are_rejected() {
 }
 
 #[test]
+fn text_takes_a_weight_and_a_built_in_typeface() {
+    let scene = render_first_frame(
+        r##"
+            output.text(0.0, 20.0, "a", 20.0, "#ffffff", #{ weight: 650 });
+            output.text(0.0, 20.0, "a", 20.0, "#ffffff", #{ weight: 512.4 });
+            let narrow = typeface(#{ weight: 300, width: 80 });
+            output.text(0.0, 20.0, "a", 20.0, "#ffffff", #{ font: narrow });
+            output.text_font(0.0, 20.0, "a", 20.0, "#ffffff", typeface(#{}));
+        "##,
+    )
+    .unwrap();
+    let texts: Vec<_> = scene
+        .nodes
+        .iter()
+        .map(|node| match node {
+            SceneNode::Text {
+                font_weight,
+                font_sources,
+                ..
+            } => (*font_weight, font_sources.join(",")),
+            other => panic!("expected text, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(texts[0], (650, String::new()));
+    assert_eq!(texts[1], (512, String::new()));
+    assert_eq!(
+        texts[2],
+        (400, "<bundled:RustMotionSans?weight=300&width=80>".into())
+    );
+    assert_eq!(texts[3], (400, "<bundled:RustMotionSans?width=100>".into()));
+}
+
+#[test]
+fn wrong_weights_and_typefaces_are_errors() {
+    for (style, message) in [
+        ("#{ weight: 1000 }", "between 100 and 900"),
+        ("#{ weight: 700, bold: true }", "either weight or bold"),
+        (
+            "#{ font: typeface(#{ weight: 50 }) }",
+            "between 100 and 900",
+        ),
+        ("#{ font: typeface(#{ width: 200 }) }", "between 60 and 140"),
+        (
+            "#{ font: typeface(#{ slant: 5 }) }",
+            "unknown typeface key 'slant'",
+        ),
+    ] {
+        let script = format!("output.text(0.0, 20.0, \"a\", 20.0, \"#ffffff\", {style});");
+        let error = render_first_frame(&script).unwrap_err().to_string();
+        assert!(error.contains(message), "{style}: {error}");
+    }
+}
+
+#[test]
 fn measure_text_grows_with_the_content() {
     let scene = render_first_frame(
         r##"

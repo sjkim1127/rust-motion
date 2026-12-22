@@ -70,6 +70,30 @@ pub(crate) const KERNING: [Kerning; 24] = [
 
 /// Draw one of [`CHARACTERS`] and return its advance width.
 pub(crate) fn draw(character: char, pen: &mut Pen) -> u16 {
+    pen.fitted(share(character), |pen| draw_unfitted(character, pen))
+}
+
+/// How much of the extra thickness of a heavy pen a character has room for.
+fn share(character: char) -> f64 {
+    match character {
+        '₩' => 0.35,
+        '$' | '%' | '‰' | '¢' => 0.45,
+        '@' | '#' | '÷' | '"' | '\'' | '″' | '′' | '¤' | '₿' | '¶' | '™' | '‘'..='„' => {
+            0.6
+        }
+        '«' | '»' | '‹' | '›' | 'ª' | 'º' | '¹' | '²' | '³' | '¼'..='¾' => 0.6,
+        '⁰'..='₉' | '©' | '®' | '№' => 0.6,
+        'M' | 'W' | 'm' | 'w' | 'æ' | 'œ' | 'Æ' | 'Œ' | '4' | '&' | '€' | '¥' | '₹' | '₺' | '*' => {
+            0.72
+        }
+        'A' | 'B' | 'K' | 'N' | 'Q' | 'R' | 'X' | 'a' | 'e' | 'g' | 'k' | 's' | 'x' | 'ß' | '8' => {
+            0.88
+        }
+        _ => 1.0,
+    }
+}
+
+fn draw_unfitted(character: char, pen: &mut Pen) -> u16 {
     match character {
         ' ' => 260,
         'A'..='Z' => capital(character, pen),
@@ -109,7 +133,7 @@ fn capital(character: char, p: &mut Pen) -> u16 {
     match character {
         'A' => {
             p.slants([((43.0, 0.0), (305.0, CAP)), ((596.0, 0.0), (334.0, CAP))]);
-            p.bars(120.0, 519.0, [205.0]);
+            p.middle_bars(120.0, 519.0, [205.0]);
             639
         }
         'B' => {
@@ -148,13 +172,13 @@ fn capital(character: char, p: &mut Pen) -> u16 {
         'E' => {
             p.stems([97.0], 0.0, CAP);
             p.bars(97.0, 496.0, [0.0, CAP - p.bar]);
-            p.bars(97.0, 470.0, [345.0]);
+            p.middle_bars(97.0, 470.0, [345.0]);
             556
         }
         'F' => {
             p.stems([97.0], 0.0, CAP);
             p.bars(97.0, 496.0, [CAP - p.bar]);
-            p.bars(97.0, 470.0, [325.0]);
+            p.middle_bars(97.0, 470.0, [325.0]);
             519
         }
         'G' => {
@@ -165,7 +189,7 @@ fn capital(character: char, p: &mut Pen) -> u16 {
                     .round_to_vertical(right, 190.0)
                     .line(right, 370.0),
             );
-            p.bars(400.0, 654.0, [310.0]);
+            p.middle_bars(400.0, 654.0, [310.0]);
             728
         }
         'H' => {
@@ -275,7 +299,8 @@ fn capital(character: char, p: &mut Pen) -> u16 {
         _ => {
             p.bars(45.0, 530.0, [CAP - p.bar]);
             p.bars(38.0, 533.0, [0.0]);
-            p.slants([((480.0, CAP), (88.0, 0.0))]);
+            let inset = p.grown().0 * 1.15;
+            p.slants([((480.0 - inset, CAP), (88.0 + inset, 0.0))]);
             572
         }
     }
@@ -345,7 +370,7 @@ fn a_shape(p: &mut Pen, right: f64, stem: bool) {
 
 fn e_shape(p: &mut Pen, left: f64, right: f64) {
     let (s, b) = (p.stem / 2.0, p.bar / 2.0);
-    let bottom = 235.0;
+    let bottom = 235.0 - p.grown().1;
     p.bars(left + s, right - s, [bottom]);
     let centre = ((left + right) / 2.0, X / 2.0);
     let radius = ((right - left) / 2.0 - s, X / 2.0 + OVER - b);
@@ -404,12 +429,12 @@ fn small(character: char, p: &mut Pen) -> u16 {
         }
         'i' => {
             p.stems([129.5 - s], 0.0, X);
-            p.dot(129.5, 640.0);
+            p.dot(129.5, 640.0 - p.grown().0 * 0.4);
             258
         }
         'j' => {
             j_shape(p, 129.5);
-            p.dot(129.5, 640.0);
+            p.dot(129.5, 640.0 - p.grown().0 * 0.4);
             258
         }
         'k' => {
@@ -499,7 +524,8 @@ fn small(character: char, p: &mut Pen) -> u16 {
         _ => {
             p.bars(46.0, 428.0, [X - p.bar]);
             p.bars(39.0, 431.0, [0.0]);
-            p.slants([((377.0, X), (92.0, 0.0))]);
+            let inset = p.grown().0 * 1.15;
+            p.slants([((377.0 - inset, X), (92.0 + inset, 0.0))]);
             470
         }
     }
@@ -543,7 +569,11 @@ fn digit(character: char, p: &mut Pen) {
         '0' => p.ring(49.0, under, 523.0, over),
         '1' => {
             p.stems([355.0 - p.stem], 0.0, CAP);
-            p.line(&[(112.0, 545.0), (313.0, 677.0)]);
+            let (dx, dy) = p.grown();
+            p.line(&[
+                (112.0 + dx, 545.0 - dy * 1.6),
+                (313.0 - dx, 677.0 - dy * 1.6),
+            ]);
         }
         '2' => {
             p.stroke(&p.arc([50.0, 330.0, 502.0, over], 1.62, 0.0).curve(
@@ -569,7 +599,7 @@ fn digit(character: char, p: &mut Pen) {
         }
         '4' => {
             p.stems([446.0 - p.stem], 0.0, CAP);
-            p.bars(21.0, 552.0, [160.0]);
+            p.middle_bars(21.0, 552.0, [160.0]);
             p.slants([((446.0 - p.stem * 0.585, CAP), (68.0, 160.0))]);
         }
         '5' => {
@@ -594,7 +624,7 @@ fn digit(character: char, p: &mut Pen) {
         }
         '7' => {
             p.bars(44.0, 523.0, [CAP - p.bar]);
-            p.slants([((480.0, CAP), (190.0, 0.0))]);
+            p.slants([((480.0 - p.grown().0 * 1.1, CAP), (190.0, 0.0))]);
         }
         '8' => {
             p.ring(78.0, 385.0 - b, 493.0, over);
@@ -606,8 +636,8 @@ fn digit(character: char, p: &mut Pen) {
 
 /// A comma with the middle of its top at `x`. It gets narrower, so that quotes have a direction.
 fn comma(p: &mut Pen, x: f64, top: f64) {
-    let half = p.dot_size() / 2.0;
-    let bottom = top - half * 4.4;
+    let half = p.dot_width() / 2.0;
+    let bottom = top - p.dot_size() * 2.2;
     p.out.polygon(
         &[
             (x - half, top),
@@ -664,7 +694,7 @@ fn ascii_symbol(character: char, p: &mut Pen) -> u16 {
     let s = p.stem / 2.0;
     match character {
         '!' => {
-            p.stems([134.0 - s], 205.0, CAP);
+            p.stems([134.0 - s], p.dot_size() + 97.0, CAP);
             p.dot(134.0, 0.0);
             269
         }
@@ -674,7 +704,7 @@ fn ascii_symbol(character: char, p: &mut Pen) -> u16 {
         }
         '#' => {
             p.slants([((248.0, CAP), (176.0, 0.0)), ((470.0, CAP), (398.0, 0.0))]);
-            p.bars(25.0, 620.0, [200.0, 440.0]);
+            p.middle_bars(25.0, 620.0, [200.0, 440.0]);
             646
         }
         '$' => {
@@ -738,7 +768,7 @@ fn ascii_symbol(character: char, p: &mut Pen) -> u16 {
             268
         }
         '-' | '\u{2010}' | '\u{2011}' => {
-            p.bars(40.0, 282.0, [234.0]);
+            p.middle_bars(40.0, 282.0, [234.0]);
             322
         }
         '.' => {
@@ -764,7 +794,7 @@ fn ascii_symbol(character: char, p: &mut Pen) -> u16 {
             572
         }
         '=' => {
-            p.bars(56.0, 516.0, [227.0, 417.0]);
+            p.middle_bars(56.0, 516.0, [227.0, 417.0]);
             572
         }
         '>' => {
@@ -775,7 +805,7 @@ fn ascii_symbol(character: char, p: &mut Pen) -> u16 {
             p.stroke(&p.arc([12.0, 368.0, 408.0, CAP + OVER], 1.62, 0.0).curve(
                 (408.0 - s, 410.0),
                 (190.0, 400.0),
-                (190.0, 205.0),
+                (190.0, p.dot_size() + 97.0),
             ));
             p.dot(190.0, 0.0);
             434
@@ -860,9 +890,9 @@ fn special_letter(character: char, p: &mut Pen) -> u16 {
             p.stems([422.0], 0.0, CAP);
             p.bars(422.0, 821.0, [0.0]);
             p.bars(376.0, 821.0, [CAP - p.bar]);
-            p.bars(422.0, 795.0, [345.0]);
+            p.middle_bars(422.0, 795.0, [345.0]);
             p.slants([((46.0, 0.0), (420.0, CAP))]);
-            p.bars(150.0, 430.0, [190.0]);
+            p.middle_bars(150.0, 430.0, [190.0]);
             881
         }
         'Ð' | 'Đ' => {
@@ -896,7 +926,7 @@ fn special_letter(character: char, p: &mut Pen) -> u16 {
             631
         }
         'æ' => {
-            a_shape(p, 470.0, false);
+            a_shape(p, 390.0 + p.stem, false);
             e_shape(p, 390.0, 813.0);
             864
         }
@@ -926,17 +956,17 @@ fn special_letter(character: char, p: &mut Pen) -> u16 {
         }
         'đ' => {
             small('d', p);
-            p.bars(310.0, 606.0, [600.0]);
+            p.middle_bars(310.0, 606.0, [600.0]);
             617
         }
         'Ħ' => {
             capital('H', p);
-            p.bars(5.0, 735.0, [530.0]);
+            p.middle_bars(5.0, 735.0, [530.0]);
             741
         }
         'ħ' => {
             small('h', p);
-            p.bars(9.0, 300.0, [605.0]);
+            p.middle_bars(9.0, 300.0, [605.0]);
             618
         }
         'ı' => {
@@ -1014,22 +1044,22 @@ fn special_letter(character: char, p: &mut Pen) -> u16 {
             p.ring(61.0, -OVER, 690.0, CAP + OVER);
             p.stems([469.0], 0.0, CAP);
             p.bars(400.0, 868.0, [0.0, CAP - p.bar]);
-            p.bars(469.0, 842.0, [345.0]);
+            p.middle_bars(469.0, 842.0, [345.0]);
             928
         }
         'œ' => {
-            p.ring(54.0, under, 520.0, over);
+            p.ring(54.0, under, 440.0 + p.stem, over);
             e_shape(p, 440.0, 894.0);
             946
         }
         'Ŧ' => {
             capital('T', p);
-            p.bars(110.0, 446.0, [330.0]);
+            p.middle_bars(110.0, 446.0, [330.0]);
             556
         }
         'ŧ' => {
             small('t', p);
-            p.bars(16.0, 320.0, [275.0]);
+            p.middle_bars(16.0, 320.0, [275.0]);
             361
         }
         'ſ' => {
@@ -1043,7 +1073,7 @@ fn special_letter(character: char, p: &mut Pen) -> u16 {
         }
         'Ə' => {
             p.stroke(&p.arc([61.0, -OVER, 720.0, CAP + OVER], 1.6, -2.0));
-            p.bars(61.0 + s, 720.0 - s, [325.0]);
+            p.middle_bars(61.0 + s, 720.0 - s, [325.0]);
             p.stems([61.0], 325.0, 370.0);
             781
         }
@@ -1061,7 +1091,7 @@ fn special_letter(character: char, p: &mut Pen) -> u16 {
                     .curve((215.0, -70.0), (190.0, -205.0 + b), (90.0, -205.0 + b))
                     .line(50.0, -205.0 + b),
             );
-            p.bars(110.0, 440.0, [410.0]);
+            p.middle_bars(110.0, 440.0, [410.0]);
             572
         }
     }
@@ -1111,7 +1141,7 @@ fn symbol(character: char, p: &mut Pen) -> u16 {
                     .curve((200.0, 110.0), (150.0, 70.0), (60.0, b)),
             );
             p.bars(36.0, 535.0, [0.0]);
-            p.bars(45.0, 430.0, [330.0]);
+            p.middle_bars(45.0, 430.0, [330.0]);
             572
         }
         '¤' => {
@@ -1126,7 +1156,7 @@ fn symbol(character: char, p: &mut Pen) -> u16 {
         }
         '¥' => {
             y_shape(p, [3.0, 569.0], 320.0);
-            p.bars(90.0, 482.0, [130.0, 270.0]);
+            p.middle_bars(90.0, 482.0, [130.0, 270.0]);
             572
         }
         '¦' => {
@@ -1185,7 +1215,7 @@ fn symbol(character: char, p: &mut Pen) -> u16 {
             310
         }
         '¬' => {
-            p.bars(50.0, 520.0, [318.0]);
+            p.middle_bars(50.0, 520.0, [318.0]);
             p.stems([520.0 - p.stem], 128.0, 388.0);
             572
         }
@@ -1283,7 +1313,7 @@ fn symbol(character: char, p: &mut Pen) -> u16 {
                 '–' => 500,
                 _ => 1000,
             };
-            p.bars(40.0, f64::from(advance) - 40.0, [234.0]);
+            p.middle_bars(40.0, f64::from(advance) - 40.0, [234.0]);
             advance
         }
         '‘' => {
@@ -1316,9 +1346,9 @@ fn symbol(character: char, p: &mut Pen) -> u16 {
         }
         '†' | '‡' => {
             p.stems([256.0 - s], 0.0, ASC);
-            p.bars(65.0, 447.0, [500.0]);
+            p.middle_bars(65.0, 447.0, [500.0]);
             if character == '‡' {
-                p.bars(65.0, 447.0, [190.0]);
+                p.middle_bars(65.0, 447.0, [190.0]);
             }
             512
         }
@@ -1356,13 +1386,13 @@ fn symbol(character: char, p: &mut Pen) -> u16 {
                 ]);
             });
             p.scaled(1.0, 0.85, (0.0, 0.0), |p| {
-                p.bars(10.0, 660.0, [250.0, 400.0]);
+                p.middle_bars(10.0, 660.0, [250.0, 400.0]);
             });
             670
         }
         '€' => {
             p.stroke(&p.arc([105.0, -OVER, 690.0, CAP + OVER], 0.55, 3.45));
-            p.bars(23.0, 460.0, [260.0, 390.0]);
+            p.middle_bars(23.0, 460.0, [260.0, 390.0]);
             572
         }
         '₹' => {
@@ -1391,8 +1421,8 @@ fn symbol(character: char, p: &mut Pen) -> u16 {
         '₽' => {
             p.stems([95.0], 0.0, CAP);
             p.stroke(&bowl(p, 95.0, 543.0, 300.0, CAP));
-            p.bars(10.0, 400.0, [150.0]);
-            p.bars(10.0, 120.0, [300.0]);
+            p.middle_bars(10.0, 400.0, [150.0]);
+            p.middle_bars(10.0, 120.0, [300.0]);
             582
         }
         '₿' => {
@@ -1408,7 +1438,7 @@ fn symbol(character: char, p: &mut Pen) -> u16 {
             p.scaled(0.52, 0.85, (705.0, 300.0), |p| {
                 small('o', p);
             });
-            p.bars(740.0, 985.0, [170.0]);
+            p.middle_bars(740.0, 985.0, [170.0]);
             1020
         }
         '™' => {
@@ -1436,12 +1466,12 @@ fn symbol(character: char, p: &mut Pen) -> u16 {
         }
         '≤' => {
             less(p, 80.0);
-            p.bars(56.0, 516.0, [60.0]);
+            p.middle_bars(56.0, 516.0, [60.0]);
             572
         }
         '≥' => {
             p.mirrored(286.0, |p| less(p, 80.0));
-            p.bars(56.0, 516.0, [60.0]);
+            p.middle_bars(56.0, 516.0, [60.0]);
             572
         }
         _ => ascii_symbol(character, p),

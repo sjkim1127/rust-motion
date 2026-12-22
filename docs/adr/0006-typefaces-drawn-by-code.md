@@ -33,6 +33,16 @@ These ways to fix this were considered:
   font chain only for text with a character that no font in the chain has. Other text does not pay
   for it, in time or in changed metrics.
 - Fonts chosen by the user always win.
+- A `Style` sets the weight (100 to 900) and the width (60 to 140 percent) of both fonts. The weight
+  never changes the width of a character. Measuring and line breaking therefore do not depend on
+  it, and an animated weight does not make text move. Heavy letters pay for this with tighter
+  counters than in a typeface whose bold is wider, and crowded letters and syllables take less of
+  the extra weight.
+- Text heavier or lighter than regular uses these outlines for the built-in fonts. Synthetic bold
+  remains for font files. A font source such as `<bundled:RustMotionSans?weight=700&width=90>`
+  selects a style wherever a font path is accepted.
+- The renderer builds the Hangul font with only the characters of the text, which takes well under
+  a millisecond instead of tens of milliseconds for all syllables.
 - Both fonts go through the same shaping and outline code as a font file, on both backends.
 - The outlines use only `+`, `-`, `*`, `/` and `sqrt`, which IEEE 754 rounds the same way everywhere.
   Tests pin a hash of each font.
@@ -46,9 +56,8 @@ These ways to fix this were considered:
   is no third-party font licence to track.
 - Every frame with text in the default font looks different from earlier releases. A project that
   needs the old look can pass Noto Sans as a font file.
-- The design is a plain geometric sans in one weight. It is a dependable default, not a replacement
+- The design is a plain geometric sans. It is a dependable default, not a replacement
   for a professionally drawn font.
 - Changing any outline changes rendered frames. The pinned hashes make such a change deliberate; it
   needs a changelog entry.
-- Adjustable weight and width, a TTF export and per-frame animation can be added on the same
-  outlines without a new font format.
+- `rust-motion font build` writes both fonts to one TrueType file for use in other programs.

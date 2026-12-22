@@ -216,6 +216,9 @@ pub(super) fn register_scene_api(engine: &mut Engine) {
                 as FLOAT
         },
     );
+    engine.register_fn("typeface", |style: Map| -> RhaiResult<ImmutableString> {
+        typeface(&style)
+    });
     engine.register_fn("path_bounding_box", |path: ImmutableString| -> Map {
         let mut map = Map::new();
         if let Some(bbox) = rust_motion_paths::get_bounding_box(&path) {
