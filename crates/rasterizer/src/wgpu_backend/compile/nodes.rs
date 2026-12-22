@@ -53,7 +53,14 @@ fn compile_scene_once(
                 blend_mode: crate::scene::BlendMode::Multiply
                     | crate::scene::BlendMode::Screen
                     | crate::scene::BlendMode::Darken
-                    | crate::scene::BlendMode::Lighten,
+                    | crate::scene::BlendMode::Lighten
+                    | crate::scene::BlendMode::Overlay
+                    | crate::scene::BlendMode::HardLight
+                    | crate::scene::BlendMode::ColorDodge
+                    | crate::scene::BlendMode::ColorBurn
+                    | crate::scene::BlendMode::SoftLight
+                    | crate::scene::BlendMode::Difference
+                    | crate::scene::BlendMode::Exclusion,
                 ..
             }
         )
@@ -552,6 +559,13 @@ pub(crate) fn compile_nodes(
                         | crate::scene::BlendMode::Screen
                         | crate::scene::BlendMode::Darken
                         | crate::scene::BlendMode::Lighten
+                        | crate::scene::BlendMode::Overlay
+                        | crate::scene::BlendMode::HardLight
+                        | crate::scene::BlendMode::ColorDodge
+                        | crate::scene::BlendMode::ColorBurn
+                        | crate::scene::BlendMode::SoftLight
+                        | crate::scene::BlendMode::Difference
+                        | crate::scene::BlendMode::Exclusion
                 )
                 && ((matches!(blend_mode, crate::scene::BlendMode::Normal)
                     && (*layer_opacity >= 1.0
@@ -600,6 +614,13 @@ pub(crate) fn compile_nodes(
                         crate::scene::BlendMode::Screen => 2,
                         crate::scene::BlendMode::Darken => 3,
                         crate::scene::BlendMode::Lighten => 4,
+                        crate::scene::BlendMode::Overlay => 5,
+                        crate::scene::BlendMode::HardLight => 6,
+                        crate::scene::BlendMode::ColorDodge => 7,
+                        crate::scene::BlendMode::ColorBurn => 8,
+                        crate::scene::BlendMode::SoftLight => 9,
+                        crate::scene::BlendMode::Difference => 10,
+                        crate::scene::BlendMode::Exclusion => 11,
                         _ => 0,
                     };
                     instance.brightness[0] *= brightness;

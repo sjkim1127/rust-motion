@@ -3,7 +3,8 @@ use super::pipeline::*;
 use super::types::*;
 use crate::backend::RasterError;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 const PIPELINE_CACHE_MAGIC: &[u8; 8] = b"RMPC\x01\x00\x00\x00";
 const MAX_PIPELINE_CACHE_BYTES: usize = 64 * 1024 * 1024;
@@ -148,7 +149,8 @@ pub(crate) struct GpuContext {
     screen_mesh_pipeline: OnceLock<wgpu::RenderPipeline>,
     screen_image_pipeline: OnceLock<wgpu::RenderPipeline>,
     screen_text_pipeline: OnceLock<wgpu::RenderPipeline>,
-    /// Darken and lighten: blended in the shader against a destination copy.
+    /// Separable backdrop blend modes (`3..=11`): blended in the shader
+    /// against a destination copy.
     backdrop_blend_pipeline: OnceLock<wgpu::RenderPipeline>,
     backdrop_blend_mesh_pipeline: OnceLock<wgpu::RenderPipeline>,
     backdrop_blend_image_pipeline: OnceLock<wgpu::RenderPipeline>,
@@ -161,6 +163,8 @@ pub(crate) struct GpuContext {
     pub(crate) max_texture_dimension_2d: u32,
     pub(crate) supports_timestamp_queries: bool,
     pub(crate) timestamp_period: f32,
+    device_lost: Arc<AtomicBool>,
+    device_lost_reason: Arc<Mutex<Option<String>>>,
 }
 
 impl GpuContext {
@@ -212,6 +216,30 @@ impl GpuContext {
             )
             .await
             .map_err(|e| RasterError::Init(format!("GPU device creation failed: {e}")))?;
+
+        let device_lost = Arc::new(AtomicBool::new(false));
+        let device_lost_reason = Arc::new(Mutex::new(None::<String>));
+        {
+            let lost_flag = Arc::clone(&device_lost);
+            let lost_reason = Arc::clone(&device_lost_reason);
+            device.set_device_lost_callback(move |reason, message| match reason {
+                wgpu::DeviceLostReason::Dropped | wgpu::DeviceLostReason::ReplacedCallback => {}
+                _ => {
+                    let formatted = if message.is_empty() {
+                        format!("{reason:?}")
+                    } else {
+                        format!("{reason:?}: {message}")
+                    };
+                    tracing::error!(reason = %formatted, "GPU device lost");
+                    if let Ok(mut guard) = lost_reason.lock() {
+                        if guard.is_none() {
+                            *guard = Some(formatted);
+                        }
+                    }
+                    lost_flag.store(true, Ordering::Release);
+                }
+            });
+        }
 
         let (pipeline_cache, pipeline_cache_path) = if supports_pipeline_cache {
             if let Some(key) = wgpu::util::pipeline_cache_key(&adapter.get_info()) {
@@ -277,7 +305,7 @@ impl GpuContext {
                     },
                     count: None,
                 },
-                // Destination copy read by the darken/lighten pipelines.
+                // Destination copy read by the backdrop-blended pipelines.
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -539,7 +567,30 @@ impl GpuContext {
             max_texture_dimension_2d,
             supports_timestamp_queries,
             timestamp_period,
+            device_lost,
+            device_lost_reason,
         })
+    }
+
+    pub(crate) fn is_device_lost(&self) -> bool {
+        self.device_lost.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn device_lost_reason(&self) -> Option<String> {
+        self.device_lost_reason
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
+    pub(crate) fn ensure_device_alive(&self) -> Result<(), RasterError> {
+        if self.is_device_lost() {
+            let reason = self
+                .device_lost_reason()
+                .unwrap_or_else(|| "unknown reason".to_string());
+            return Err(RasterError::Init(format!("GPU device lost ({reason})")));
+        }
+        Ok(())
     }
 
     pub(crate) fn pipeline_cache(&self) -> Option<&wgpu::PipelineCache> {
@@ -747,7 +798,7 @@ impl GpuContext {
     }
 
     /// Return the pipeline for a draw's blend code (`1`=multiply, `2`=screen,
-    /// `3|4`=darken/lighten backdrop blend, otherwise normal alpha blending).
+    /// `3..=11`=separable backdrop blend, otherwise normal alpha blending).
     pub(crate) fn blend_pipeline(
         &self,
         blend_code: u32,
@@ -770,8 +821,8 @@ impl GpuContext {
             },
             alpha: wgpu::BlendComponent::OVER,
         };
-        // Darken and lighten compute the blend in the shader from a copy of
-        // the destination and return a premultiplied source-over color.
+        // Backdrop-blended modes compute the blend in the shader from a copy
+        // of the destination and return a premultiplied source-over color.
         let backdrop_blend = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
 
         match (blend_code, slot) {
@@ -834,15 +885,17 @@ impl GpuContext {
                     screen,
                 )
             }),
-            (3 | 4, DrawPipelineSlot::Analytic) => self.backdrop_blend_pipeline.get_or_init(|| {
-                self.create_blend_pipeline(
-                    "rust_motion_backdrop_blend_pipeline",
-                    "fs_main",
-                    slot,
-                    backdrop_blend,
-                )
-            }),
-            (3 | 4, DrawPipelineSlot::Mesh) => {
+            (3..=11, DrawPipelineSlot::Analytic) => {
+                self.backdrop_blend_pipeline.get_or_init(|| {
+                    self.create_blend_pipeline(
+                        "rust_motion_backdrop_blend_pipeline",
+                        "fs_main",
+                        slot,
+                        backdrop_blend,
+                    )
+                })
+            }
+            (3..=11, DrawPipelineSlot::Mesh) => {
                 self.backdrop_blend_mesh_pipeline.get_or_init(|| {
                     self.create_blend_pipeline(
                         "rust_motion_backdrop_blend_mesh_pipeline",
@@ -852,7 +905,7 @@ impl GpuContext {
                     )
                 })
             }
-            (3 | 4, DrawPipelineSlot::Image) => {
+            (3..=11, DrawPipelineSlot::Image) => {
                 self.backdrop_blend_image_pipeline.get_or_init(|| {
                     self.create_blend_pipeline(
                         "rust_motion_backdrop_blend_image_pipeline",
@@ -862,7 +915,7 @@ impl GpuContext {
                     )
                 })
             }
-            (3 | 4, DrawPipelineSlot::Text) => {
+            (3..=11, DrawPipelineSlot::Text) => {
                 self.backdrop_blend_text_pipeline.get_or_init(|| {
                     self.create_blend_pipeline(
                         "rust_motion_backdrop_blend_text_pipeline",
@@ -903,6 +956,9 @@ impl GpuContext {
 
 impl Drop for GpuContext {
     fn drop(&mut self) {
+        if self.is_device_lost() {
+            return;
+        }
         if let (Some(cache), Some((path, key))) = (&self.pipeline_cache, &self.pipeline_cache_path)
         {
             save_pipeline_cache(path, key, cache);

@@ -7,6 +7,7 @@ impl WgpuBackend {
         &self,
         submission: FrameSubmission<'_>,
     ) -> Result<SubmittedFrame, RasterError> {
+        self.ctx.ensure_device_alive()?;
         let commands = submission.commands;
         let path_mask = submission.path_mask;
         let width = submission.width;
@@ -25,9 +26,9 @@ impl WgpuBackend {
             contents: bytemuck_cast(&globals_data),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        // Darken/lighten draws read the frame as it was before them, so the
-        // frame is split into passes and the resolved target is copied here
-        // before each run of such draws.
+        // Backdrop-blended draws (modes 3..=11) read the frame as it was
+        // before them, so the frame is split into passes and the resolved
+        // target is copied here before each run of such draws.
         let segments = backdrop_segments(commands);
         let backdrop = segments.iter().any(|(_, reads)| *reads).then(|| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -531,11 +532,11 @@ impl WgpuBackend {
 
 /// Splits the draw list into runs that do or do not read the destination
 /// copy. A reading run also ends before a draw that overlaps one already in
-/// it, so a darken layer drawn over another sees that layer's result. A frame
-/// never starts with a reading run: the copy would see the previous frame, so
-/// an empty clearing run goes first.
+/// it, so a backdrop-blended layer drawn over another sees that layer's
+/// result. A frame never starts with a reading run: the copy would see the
+/// previous frame, so an empty clearing run goes first.
 fn backdrop_segments(commands: &[DrawCommand]) -> Vec<(std::ops::Range<usize>, bool)> {
-    let reads = |command: &DrawCommand| matches!(command.instance().kind_data[2], 3 | 4);
+    let reads = |command: &DrawCommand| matches!(command.instance().kind_data[2], 3..=11);
     let mut segments: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
     let mut drawn: Vec<[f32; 4]> = Vec::new();
     for (index, command) in commands.iter().enumerate() {

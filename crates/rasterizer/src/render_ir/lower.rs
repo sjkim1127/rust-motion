@@ -234,7 +234,14 @@ pub(crate) fn required_capabilities_for_nodes(nodes: &[SceneNode]) -> Capability
                     BlendMode::Multiply
                     | BlendMode::Screen
                     | BlendMode::Darken
-                    | BlendMode::Lighten => {
+                    | BlendMode::Lighten
+                    | BlendMode::Overlay
+                    | BlendMode::HardLight
+                    | BlendMode::ColorDodge
+                    | BlendMode::ColorBurn
+                    | BlendMode::SoftLight
+                    | BlendMode::Difference
+                    | BlendMode::Exclusion => {
                         caps = caps.union(CapabilityFlags::BLEND_BASIC);
                     }
                     _ => {

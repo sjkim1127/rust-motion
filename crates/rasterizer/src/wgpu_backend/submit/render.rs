@@ -15,6 +15,7 @@ impl WgpuBackend {
     where
         F: FnOnce(&wgpu::TextureView, u32, u32),
     {
+        self.ctx.ensure_device_alive()?;
         if config.width > self.ctx.max_texture_dimension_2d
             || config.height > self.ctx.max_texture_dimension_2d
         {
@@ -102,6 +103,7 @@ impl WgpuBackend {
         C: Fn(u32) -> FrameConfig + Sync,
         F: FnMut(u32, &wgpu::TextureView, u32, u32),
     {
+        self.ctx.ensure_device_alive()?;
         if total == 0 {
             return Ok(());
         }

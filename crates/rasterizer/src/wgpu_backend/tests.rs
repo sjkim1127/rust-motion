@@ -5865,3 +5865,143 @@ fn lut3d_table_buffer_cache_reuses_gpu_buffer() {
         "identical LUT must reuse cached GPU buffer"
     );
 }
+
+#[test]
+fn gpu_separable_blend_modes_match_cpu() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping separable blend parity test");
+        return;
+    };
+    let layer =
+        |blend_mode: crate::scene::BlendMode, x: f32, fill: Color, opacity: f32| SceneNode::Layer {
+            opacity,
+            blend_mode,
+            clip: None,
+            mask: None,
+            mask_mode: crate::scene::MaskMode::Alpha,
+            filters: Vec::new(),
+            shadow: None,
+            children: vec![SceneNode::Rect {
+                x,
+                y: 4.0,
+                w: 24.0,
+                h: 24.0,
+                fill,
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: 0.0,
+            }],
+        };
+    let modes = [
+        crate::scene::BlendMode::Overlay,
+        crate::scene::BlendMode::HardLight,
+        crate::scene::BlendMode::ColorDodge,
+        crate::scene::BlendMode::ColorBurn,
+        crate::scene::BlendMode::SoftLight,
+        crate::scene::BlendMode::Difference,
+        crate::scene::BlendMode::Exclusion,
+    ];
+    let config = FrameConfig::new(48, 32, 0, 30.0);
+    let cpu = TinySkiaBackend::new();
+
+    for mode in modes {
+        // Test translucent backdrop + dark/mid/bright/extreme source channels,
+        // overlapping blended layers, and empty backdrop edge case.
+        let scenes = [
+            (
+                format!("{mode:?} on empty frame"),
+                vec![layer(mode, 4.0, Color::rgba(200, 90, 30, 180), 0.85)],
+            ),
+            (
+                format!("{mode:?} over translucent gradients/edges"),
+                vec![
+                    SceneNode::Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 16.0,
+                        h: 32.0,
+                        fill: Color::rgba(0, 0, 0, 220),
+                        stroke: None,
+                        stroke_width: 0.0,
+                        corner_radius: 0.0,
+                    },
+                    SceneNode::Rect {
+                        x: 16.0,
+                        y: 0.0,
+                        w: 16.0,
+                        h: 32.0,
+                        fill: Color::rgba(40, 160, 220, 200),
+                        stroke: None,
+                        stroke_width: 0.0,
+                        corner_radius: 0.0,
+                    },
+                    SceneNode::Rect {
+                        x: 32.0,
+                        y: 0.0,
+                        w: 16.0,
+                        h: 32.0,
+                        fill: Color::rgba(255, 255, 255, 255),
+                        stroke: None,
+                        stroke_width: 0.0,
+                        corner_radius: 0.0,
+                    },
+                    layer(mode, 4.0, Color::rgb(200, 90, 30), 0.75),
+                    layer(mode, 16.0, Color::rgb(0, 128, 255), 0.8),
+                ],
+            ),
+        ];
+        for (name, nodes) in scenes {
+            let scene = Scene { nodes };
+            assert!(gpu_supports_scene(&scene), "{name}: left the GPU path");
+            let gpu_image = gpu.render_frame(&scene, &config).unwrap();
+            let cpu_image = cpu.render_frame(&scene, &config).unwrap();
+            let max_diff = gpu_image
+                .pixels()
+                .zip(cpu_image.pixels())
+                .flat_map(|(g, c)| (0..4).map(move |i| g[i].abs_diff(c[i])))
+                .max()
+                .unwrap();
+            assert!(max_diff <= 3, "{name}: GPU differs from CPU by {max_diff}");
+        }
+    }
+    assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+}
+
+#[test]
+fn device_lost_marks_backend_and_returns_error() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping device_lost test");
+        return;
+    };
+    assert!(!gpu.is_device_lost());
+    assert!(gpu.device_lost_reason().is_none());
+
+    gpu.ctx.device.destroy();
+    gpu.ctx.device.poll(wgpu::Maintain::Wait);
+
+    assert!(
+        gpu.is_device_lost(),
+        "destroying the device must trigger the device-lost flag"
+    );
+    assert!(
+        gpu.device_lost_reason().is_some(),
+        "destroying the device must record a reason"
+    );
+
+    let scene = Scene::new();
+    let cfg = FrameConfig::new(32, 32, 0, 30.0);
+    let err = gpu
+        .render_frame(&scene, &cfg)
+        .expect_err("render_frame must fail after device loss");
+    assert!(
+        matches!(err, RasterError::Init(ref msg) if msg.contains("device lost")),
+        "unexpected error: {err:?}"
+    );
+    let gpu_err = gpu
+        .render_frame_gpu(&scene, &cfg, |_, _, _| {})
+        .expect_err("render_frame_gpu must fail after device loss");
+    assert!(
+        matches!(gpu_err, RasterError::Init(ref msg) if msg.contains("device lost")),
+        "unexpected error: {gpu_err:?}"
+    );
+}

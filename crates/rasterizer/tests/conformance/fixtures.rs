@@ -503,12 +503,32 @@ pub fn all() -> Vec<Fixture> {
                 ]),
             ])
         }),
-        fixture!("blend", "overlay", Cpu, COLOR, |f, _| blended(
+        fixture!("blend", "overlay", Native, COLOR, |f, _| blended(
             BlendMode::Overlay,
             f
         )),
-        fixture!("blend", "difference", Cpu, COLOR, |f, _| blended(
+        fixture!("blend", "hard_light", Native, COLOR, |f, _| blended(
+            BlendMode::HardLight,
+            f
+        )),
+        fixture!("blend", "color_dodge", Native, COLOR, |f, _| blended(
+            BlendMode::ColorDodge,
+            f
+        )),
+        fixture!("blend", "color_burn", Native, COLOR, |f, _| blended(
+            BlendMode::ColorBurn,
+            f
+        )),
+        fixture!("blend", "soft_light", Native, COLOR, |f, _| blended(
+            BlendMode::SoftLight,
+            f
+        )),
+        fixture!("blend", "difference", Native, COLOR, |f, _| blended(
             BlendMode::Difference,
+            f
+        )),
+        fixture!("blend", "exclusion", Native, COLOR, |f, _| blended(
+            BlendMode::Exclusion,
             f
         )),
         fixture!("color", "linear_gradient", Native, COLOR, |f, _| {

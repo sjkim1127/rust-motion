@@ -1254,6 +1254,7 @@ impl RenderExecutor for WgpuBackend {
         plan: &ExecutionPlan,
         config: &FrameConfig,
     ) -> Result<(RgbaImage, ExecutionReport), ExecutionError> {
+        self.ctx.ensure_device_alive()?;
         let caps = <Self as RenderExecutor>::capabilities(self);
         self.check_plan_capabilities(plan)?;
         // The fast paths below cover exactly the shapes this rejects.

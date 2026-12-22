@@ -171,6 +171,16 @@ impl WgpuBackend {
         &self.ctx.adapter_info
     }
 
+    /// Whether the underlying WGPU device reported a fatal device-lost event.
+    pub fn is_device_lost(&self) -> bool {
+        self.ctx.is_device_lost()
+    }
+
+    /// Formatted reason for the first fatal device-lost event, if any.
+    pub fn device_lost_reason(&self) -> Option<String> {
+        self.ctx.device_lost_reason()
+    }
+
     /// Return the number of frames rendered by WGPU and by the CPU fallback,
     /// along with texture cache hit and miss counts.
     pub fn render_stats(&self) -> WgpuRenderStats {
@@ -491,6 +501,7 @@ impl RasterizerBackend for WgpuBackend {
         config_fn: &(dyn Fn(u32) -> FrameConfig + Sync),
         sink: &mut dyn FrameSink,
     ) -> Result<(), RasterError> {
+        self.ctx.ensure_device_alive()?;
         if total == 0 {
             return Ok(());
         }

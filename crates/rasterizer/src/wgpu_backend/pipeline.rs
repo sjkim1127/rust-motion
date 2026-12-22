@@ -53,8 +53,9 @@ struct InstanceData {
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
-// The frame as it was before the current darken/lighten draws; a 1x1
-// placeholder otherwise.
+// The frame as it was before the current backdrop-blended draws
+// (darken, lighten, overlay, hard/soft light, color dodge/burn, difference,
+// exclusion); a 1x1 placeholder otherwise.
 @group(0) @binding(1) var backdrop_texture: texture_2d<f32>;
 @group(1) @binding(0) var<storage, read> instances: array<InstanceData>;
 @group(2) @binding(0) var image_texture: texture_2d<f32>;
@@ -237,6 +238,97 @@ fn apply_srgb_vignette(rgb: vec3<f32>, factor: f32) -> vec3<f32> {
     );
 }
 
+fn blend_hard_light_channel(cb: f32, cs: f32) -> f32 {
+    if cs <= 0.5 {
+        return 2.0 * cb * cs;
+    }
+    return 1.0 - 2.0 * (1.0 - cb) * (1.0 - cs);
+}
+
+fn blend_color_dodge_channel(cb: f32, cs: f32) -> f32 {
+    if cb <= 0.0 {
+        return 0.0;
+    }
+    if cs >= 1.0 {
+        return 1.0;
+    }
+    return min(1.0, cb / (1.0 - cs));
+}
+
+fn blend_color_burn_channel(cb: f32, cs: f32) -> f32 {
+    if cb >= 1.0 {
+        return 1.0;
+    }
+    if cs <= 0.0 {
+        return 0.0;
+    }
+    return 1.0 - min(1.0, (1.0 - cb) / cs);
+}
+
+// W3C Compositing Level 1 Soft Light (matches tiny-skia / Skia).
+fn blend_soft_light_channel(cb: f32, cs: f32) -> f32 {
+    if cs <= 0.5 {
+        return cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb);
+    }
+    var d: f32;
+    if cb <= 0.25 {
+        d = ((16.0 * cb - 12.0) * cb + 4.0) * cb;
+    } else {
+        d = sqrt(cb);
+    }
+    return cb + (2.0 * cs - 1.0) * (d - cb);
+}
+
+fn apply_separable_blend(mode: u32, dst_rgb: vec3<f32>, src_rgb: vec3<f32>) -> vec3<f32> {
+    switch mode {
+        case 3u: { return min(dst_rgb, src_rgb); } // Darken
+        case 4u: { return max(dst_rgb, src_rgb); } // Lighten
+        case 5u: {
+            // Overlay = HardLight(src, dst)
+            return vec3<f32>(
+                blend_hard_light_channel(src_rgb.r, dst_rgb.r),
+                blend_hard_light_channel(src_rgb.g, dst_rgb.g),
+                blend_hard_light_channel(src_rgb.b, dst_rgb.b),
+            );
+        }
+        case 6u: {
+            // HardLight
+            return vec3<f32>(
+                blend_hard_light_channel(dst_rgb.r, src_rgb.r),
+                blend_hard_light_channel(dst_rgb.g, src_rgb.g),
+                blend_hard_light_channel(dst_rgb.b, src_rgb.b),
+            );
+        }
+        case 7u: {
+            // ColorDodge
+            return vec3<f32>(
+                blend_color_dodge_channel(dst_rgb.r, src_rgb.r),
+                blend_color_dodge_channel(dst_rgb.g, src_rgb.g),
+                blend_color_dodge_channel(dst_rgb.b, src_rgb.b),
+            );
+        }
+        case 8u: {
+            // ColorBurn
+            return vec3<f32>(
+                blend_color_burn_channel(dst_rgb.r, src_rgb.r),
+                blend_color_burn_channel(dst_rgb.g, src_rgb.g),
+                blend_color_burn_channel(dst_rgb.b, src_rgb.b),
+            );
+        }
+        case 9u: {
+            // SoftLight
+            return vec3<f32>(
+                blend_soft_light_channel(dst_rgb.r, src_rgb.r),
+                blend_soft_light_channel(dst_rgb.g, src_rgb.g),
+                blend_soft_light_channel(dst_rgb.b, src_rgb.b),
+            );
+        }
+        case 10u: { return abs(dst_rgb - src_rgb); } // Difference
+        case 11u: { return dst_rgb + src_rgb - 2.0 * dst_rgb * src_rgb; } // Exclusion
+        default: { return src_rgb; }
+    }
+}
+
 fn composited_color(rgb: vec3<f32>, alpha: f32, ii: u32, frag_position: vec2<f32>) -> vec4<f32> {
     var output_rgb = rgb;
     // A frame containing fixed-function blend operations must keep every
@@ -253,22 +345,20 @@ fn composited_color(rgb: vec3<f32>, alpha: f32, ii: u32, frag_position: vec2<f32
         );
         output_is_srgb = true;
     }
-    // Darken and lighten cannot be expressed with blend factors once the
-    // source is translucent, so they read a copy of the destination taken
-    // before the draw and return the separable blend result for a
-    // premultiplied source-over blend state:
-    //   Sc * (1 - Da) + Sa * Da * B(Cs, Cd), with B = min or max.
-    if instances[ii].kind_data.z == 3u || instances[ii].kind_data.z == 4u {
+    // Separable blend modes 3..=11 cannot be expressed with fixed-function
+    // blend factors once the source is translucent, so they read a copy of
+    // the destination taken before the draw and return the blended result
+    // for a premultiplied source-over blend state:
+    //   Sc * (1 - Da) + Sa * Da * B(Cd, Cs).
+    if instances[ii].kind_data.z >= 3u && instances[ii].kind_data.z <= 11u {
         let dst = textureLoad(backdrop_texture, vec2<i32>(frag_position), 0);
         var dst_rgb = vec3<f32>(0.0);
         if dst.a > 0.0 {
             dst_rgb = clamp(dst.rgb / dst.a, vec3<f32>(0.0), vec3<f32>(1.0));
         }
-        var blended = min(output_rgb, dst_rgb);
-        if instances[ii].kind_data.z == 4u {
-            blended = max(output_rgb, dst_rgb);
-        }
-        return vec4<f32>(output_rgb * alpha * (1.0 - dst.a) + blended * alpha * dst.a, alpha);
+        let src_rgb = clamp(output_rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+        let blended = apply_separable_blend(instances[ii].kind_data.z, dst_rgb, src_rgb);
+        return vec4<f32>(src_rgb * alpha * (1.0 - dst.a) + blended * alpha * dst.a, alpha);
     }
     // Multiply/Screen blend factors require premultiplied source RGB.
     if instances[ii].kind_data.z != 0u {
