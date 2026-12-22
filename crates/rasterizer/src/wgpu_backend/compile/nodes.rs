@@ -53,7 +53,28 @@ fn compile_scene_once(
                 blend_mode: crate::scene::BlendMode::Multiply
                     | crate::scene::BlendMode::Screen
                     | crate::scene::BlendMode::Darken
-                    | crate::scene::BlendMode::Lighten,
+                    | crate::scene::BlendMode::Lighten
+                    | crate::scene::BlendMode::Overlay
+                    | crate::scene::BlendMode::HardLight
+                    | crate::scene::BlendMode::ColorDodge
+                    | crate::scene::BlendMode::ColorBurn
+                    | crate::scene::BlendMode::SoftLight
+                    | crate::scene::BlendMode::Difference
+                    | crate::scene::BlendMode::Exclusion
+                    | crate::scene::BlendMode::LinearBurn
+                    | crate::scene::BlendMode::LinearDodge
+                    | crate::scene::BlendMode::VividLight
+                    | crate::scene::BlendMode::LinearLight
+                    | crate::scene::BlendMode::PinLight
+                    | crate::scene::BlendMode::HardMix
+                    | crate::scene::BlendMode::Subtract
+                    | crate::scene::BlendMode::Divide
+                    | crate::scene::BlendMode::DarkerColor
+                    | crate::scene::BlendMode::LighterColor
+                    | crate::scene::BlendMode::Hue
+                    | crate::scene::BlendMode::Saturation
+                    | crate::scene::BlendMode::Color
+                    | crate::scene::BlendMode::Luminosity,
                 ..
             }
         )
@@ -156,6 +177,36 @@ pub(crate) fn compile_nodes(
                             .max(1.0),
                     )?;
                     output.push(mesh_command(&stroked, stroke, combined_opacity, transform)?);
+                }
+            }
+
+            SceneNode::VectorShape {
+                path,
+                fill,
+                stroke_color,
+                stroke_width,
+                opacity: node_opacity,
+            } => {
+                let sk_path = crate::render_ir::doc_path_to_tiny_skia(path)?;
+                let combined_opacity = opacity * node_opacity;
+                if combined_opacity > 0.0 {
+                    if let Some(fill) = fill {
+                        output.push(mesh_command(&sk_path, *fill, combined_opacity, transform)?);
+                    }
+                    if let Some(stroke) = stroke_color.filter(|_| *stroke_width > 0.0) {
+                        let stroked = sk_path.stroke(
+                            &Stroke {
+                                width: *stroke_width,
+                                ..Default::default()
+                            },
+                            transform
+                                .get_scale()
+                                .0
+                                .max(transform.get_scale().1)
+                                .max(1.0),
+                        )?;
+                        output.push(mesh_command(&stroked, stroke, combined_opacity, transform)?);
+                    }
                 }
             }
 
@@ -552,6 +603,27 @@ pub(crate) fn compile_nodes(
                         | crate::scene::BlendMode::Screen
                         | crate::scene::BlendMode::Darken
                         | crate::scene::BlendMode::Lighten
+                        | crate::scene::BlendMode::Overlay
+                        | crate::scene::BlendMode::HardLight
+                        | crate::scene::BlendMode::ColorDodge
+                        | crate::scene::BlendMode::ColorBurn
+                        | crate::scene::BlendMode::SoftLight
+                        | crate::scene::BlendMode::Difference
+                        | crate::scene::BlendMode::Exclusion
+                        | crate::scene::BlendMode::LinearBurn
+                        | crate::scene::BlendMode::LinearDodge
+                        | crate::scene::BlendMode::VividLight
+                        | crate::scene::BlendMode::LinearLight
+                        | crate::scene::BlendMode::PinLight
+                        | crate::scene::BlendMode::HardMix
+                        | crate::scene::BlendMode::Subtract
+                        | crate::scene::BlendMode::Divide
+                        | crate::scene::BlendMode::DarkerColor
+                        | crate::scene::BlendMode::LighterColor
+                        | crate::scene::BlendMode::Hue
+                        | crate::scene::BlendMode::Saturation
+                        | crate::scene::BlendMode::Color
+                        | crate::scene::BlendMode::Luminosity
                 )
                 && ((matches!(blend_mode, crate::scene::BlendMode::Normal)
                     && (*layer_opacity >= 1.0
@@ -600,6 +672,27 @@ pub(crate) fn compile_nodes(
                         crate::scene::BlendMode::Screen => 2,
                         crate::scene::BlendMode::Darken => 3,
                         crate::scene::BlendMode::Lighten => 4,
+                        crate::scene::BlendMode::Overlay => 5,
+                        crate::scene::BlendMode::HardLight => 6,
+                        crate::scene::BlendMode::ColorDodge => 7,
+                        crate::scene::BlendMode::ColorBurn => 8,
+                        crate::scene::BlendMode::SoftLight => 9,
+                        crate::scene::BlendMode::Difference => 10,
+                        crate::scene::BlendMode::Exclusion => 11,
+                        crate::scene::BlendMode::LinearBurn => 12,
+                        crate::scene::BlendMode::LinearDodge => 13,
+                        crate::scene::BlendMode::VividLight => 14,
+                        crate::scene::BlendMode::LinearLight => 15,
+                        crate::scene::BlendMode::PinLight => 16,
+                        crate::scene::BlendMode::HardMix => 17,
+                        crate::scene::BlendMode::Subtract => 18,
+                        crate::scene::BlendMode::Divide => 19,
+                        crate::scene::BlendMode::DarkerColor => 20,
+                        crate::scene::BlendMode::LighterColor => 21,
+                        crate::scene::BlendMode::Hue => 22,
+                        crate::scene::BlendMode::Saturation => 23,
+                        crate::scene::BlendMode::Color => 24,
+                        crate::scene::BlendMode::Luminosity => 25,
                         _ => 0,
                     };
                     instance.brightness[0] *= brightness;
@@ -750,6 +843,84 @@ pub(crate) fn compile_nodes(
                 output.push(DrawCommand::AudioVisualizer {
                     instance,
                     key: format!("audio-visualizer:{src}:{time:.9}:{target_w}x{target_h}"),
+                    image,
+                });
+            }
+
+            SceneNode::AnimatedStroke {
+                stroke,
+                progress,
+                color,
+                opacity: node_opacity,
+            } => {
+                if !progress.is_finite() || !node_opacity.is_finite() || *node_opacity < 0.0 {
+                    return None;
+                }
+                let combined_opacity = opacity * *node_opacity;
+                if combined_opacity <= 0.0 || *progress <= 0.0 || stroke.points.is_empty() {
+                    continue;
+                }
+                let pts = crate::tiny_skia_backend::render_node::interpolate_stroke_progress(
+                    &stroke.points,
+                    *progress,
+                );
+                if pts.is_empty() {
+                    continue;
+                }
+                let mut brush = stroke.brush.clone();
+                if let Some(c) = color {
+                    brush.color = [
+                        c.r as f32 / 255.0,
+                        c.g as f32 / 255.0,
+                        c.b as f32 / 255.0,
+                        c.a as f32 / 255.0,
+                    ];
+                }
+                let mut surface =
+                    rust_motion_raster::Surface::new(rust_motion_color::PixelFormat::RGBA8);
+                let damage =
+                    rust_motion_paint::render_stroke(&mut surface, &brush, &pts, None, false, 1.0);
+                if damage.is_empty() {
+                    continue;
+                }
+                let rw = damage.width();
+                let rh = damage.height();
+                if rw == 0 || rh == 0 {
+                    continue;
+                }
+                let mut buf = vec![[0u8; 4]; rw as usize * rh as usize];
+                surface.read_rgba8_into(damage, &mut buf);
+                let mut raw = Vec::with_capacity(buf.len() * 4);
+                for px in buf {
+                    raw.extend_from_slice(&px);
+                }
+                let image = std::sync::Arc::new(image::RgbaImage::from_raw(rw, rh, raw)?);
+
+                // Deterministic FNV-1a cache key covering stroke data, progress, and color override.
+                let mut hash = 0xcbf29ce484222325u64;
+                let mut mix = |bytes: &[u8]| {
+                    for &b in bytes {
+                        hash ^= u64::from(b);
+                        hash = hash.wrapping_mul(0x100000001b3);
+                    }
+                };
+                mix(&progress.clamp(0.0, 1.0).to_bits().to_le_bytes());
+                if let Some(c) = color {
+                    mix(&[1, c.r, c.g, c.b, c.a]);
+                } else {
+                    mix(&[0]);
+                }
+                let stroke_bytes = serde_json::to_vec(stroke).ok()?;
+                mix(&stroke_bytes);
+
+                let mut instance = GpuInstance::solid(Color::WHITE, combined_opacity, transform);
+                instance.kind_data[0] = 5;
+                instance.bounds = [damage.x0 as f32, damage.y0 as f32, rw as f32, rh as f32];
+                instance.shape_bounds = instance.bounds;
+                instance.params = [0.0, 0.0, 1.0, 1.0];
+                output.push(DrawCommand::AnimatedStroke {
+                    instance,
+                    key: format!("animated-stroke:{hash:016x}:{rw}x{rh}"),
                     image,
                 });
             }

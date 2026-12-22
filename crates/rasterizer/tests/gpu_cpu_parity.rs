@@ -191,19 +191,13 @@ fn gpu_scenes() -> Vec<(&'static str, fn(u32) -> Scene)> {
     ]
 }
 
-/// A scene the GPU path does not implement, so it must fall back to the CPU.
+/// A scene the GPU path cannot isolate into a bounded island, so it must fall
+/// back whole-frame to the CPU (canvas-coordinate distortion filter).
 fn unsupported_filter_scene(frame: u32) -> Scene {
     Scene {
         nodes: vec![
             background(),
-            layer(
-                vec![SceneFilter::UnsharpMask {
-                    amount: 1.0,
-                    radius: 2.0,
-                    threshold: 0.0,
-                }],
-                frame,
-            ),
+            layer(vec![SceneFilter::Twirl { angle: 45.0 }], frame),
         ],
     }
 }

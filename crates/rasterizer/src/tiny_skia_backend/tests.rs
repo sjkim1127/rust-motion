@@ -1057,3 +1057,93 @@ fn sandbox_blocks_wasm_plugin_outside_root() {
         "{error:?}"
     );
 }
+
+#[test]
+fn box_blur_sliding_window_matches_direct_reference_exactly() {
+    let reference_box_blur = |pixmap: &tiny_skia::Pixmap, radius: usize| -> Vec<u8> {
+        let w = pixmap.width() as usize;
+        let h = pixmap.height() as usize;
+        if radius == 0 {
+            return pixmap.data().to_vec();
+        }
+        let k = (radius * 2 + 1) as u32;
+        let src = pixmap.data();
+        let mut horiz = vec![0u8; src.len()];
+        for y in 0..h {
+            for x in 0..w {
+                let mut sums = [0u32; 4];
+                for sx in x.saturating_sub(radius)..=x.saturating_add(radius).min(w - 1) {
+                    let i = (y * w + sx) * 4;
+                    for c in 0..4 {
+                        sums[c] += u32::from(src[i + c]);
+                    }
+                }
+                let o = (y * w + x) * 4;
+                for c in 0..4 {
+                    horiz[o + c] = (sums[c] / k) as u8;
+                }
+            }
+        }
+        let mut out = vec![0u8; src.len()];
+        for y in 0..h {
+            for x in 0..w {
+                let mut sums = [0u32; 4];
+                for sy in y.saturating_sub(radius)..=y.saturating_add(radius).min(h - 1) {
+                    let i = (sy * w + x) * 4;
+                    for c in 0..4 {
+                        sums[c] += u32::from(horiz[i + c]);
+                    }
+                }
+                let o = (y * w + x) * 4;
+                for c in 0..4 {
+                    out[o + c] = (sums[c] / k) as u8;
+                }
+            }
+        }
+        out
+    };
+
+    for (w, h) in [(17u32, 37u32), (64, 19), (7, 5)] {
+        let mut base = tiny_skia::Pixmap::new(w, h).unwrap();
+        for (i, b) in base.data_mut().iter_mut().enumerate() {
+            *b = ((i * 73 + 19) % 256) as u8;
+        }
+        for radius in [0usize, 1, 3, 9, 25] {
+            let expected = reference_box_blur(&base, radius);
+            let mut actual = base.clone();
+            super::filters::box_blur(&mut actual, radius);
+            assert_eq!(actual.data(), expected.as_slice(), "{w}x{h} r={radius}");
+        }
+    }
+}
+
+#[test]
+fn apply_photo_filter_unsharp_cropped_matches_full_surface_exactly() {
+    use rust_motion_geom::Rect;
+    let (w, h) = (96u32, 72u32);
+    let mut pixmap = tiny_skia::Pixmap::new(w, h).unwrap();
+    for y in 20..52 {
+        for x in 24..64 {
+            let idx = (y * w + x) as usize * 4;
+            let a = if x < 34 { 180u8 } else { 255u8 };
+            let r = ((x * 5) % a as u32) as u8;
+            let g = ((y * 7) % a as u32) as u8;
+            let b = (((x + y) * 3) % a as u32) as u8;
+            pixmap.data_mut()[idx..idx + 4].copy_from_slice(&[r, g, b, a]);
+        }
+    }
+    let params = rust_motion_algo::FilterParams::UnsharpMask {
+        amount: 120.0,
+        radius: 2.5,
+        threshold: 3.0,
+    };
+    let full_rect = Rect::new(0, 0, w as i32, h as i32);
+    let full_surf = super::filters::pixmap_to_surface(&pixmap);
+    let full_out =
+        rust_motion_algo::apply_in(&full_surf, &params, full_rect, full_rect, None, full_rect);
+    let expected = super::filters::surface_to_pixmap(&full_out, w, h).unwrap();
+
+    let mut actual = pixmap;
+    super::filters::apply_photo_filter(&mut actual, &params).unwrap();
+    assert_eq!(actual.data(), expected.data());
+}

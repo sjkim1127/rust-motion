@@ -513,6 +513,8 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                         KERNEL_SEPARABLE_BOX_BLUR_H
                             | KERNEL_SEPARABLE_BOX_BLUR_V
                             | KERNEL_COLOR_MATRIX
+                            | KERNEL_LUT_3D
+                            | KERNEL_RESAMPLE
                     ) {
                         return Err(ExecutionError::UnsupportedCapability {
                             backend: caps.backend_name,
@@ -545,7 +547,9 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                         }
                     };
                     let (sw, sh, src_bytes) = src_snapshot;
-                    if sw != dst.width() || sh != dst.height() {
+                    let dw = dst.width();
+                    let dh = dst.height();
+                    if kernel != KERNEL_RESAMPLE && (sw != dw || sh != dh) {
                         return Err(ExecutionError::SubmissionFailed {
                             pass: pid,
                             reason: "Compute source and destination dimensions must match".into(),
@@ -557,53 +561,11 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                     match kernel.as_str() {
                         KERNEL_SEPARABLE_BOX_BLUR_H => {
                             let radius = params.first().copied().unwrap_or(0.0).max(0.0) as usize;
-                            if radius == 0 {
-                                out.copy_from_slice(&src_bytes);
-                            } else {
-                                let k = (radius * 2 + 1) as u32;
-                                for y in 0..h {
-                                    for x in 0..w {
-                                        let mut sums = [0u32; 4];
-                                        let x0 = x.saturating_sub(radius);
-                                        let x1 = x.saturating_add(radius).min(w - 1);
-                                        for sx in x0..=x1 {
-                                            let si = (y * w + sx) * 4;
-                                            for c in 0..4 {
-                                                sums[c] += u32::from(src_bytes[si + c]);
-                                            }
-                                        }
-                                        let di = (y * w + x) * 4;
-                                        for c in 0..4 {
-                                            out[di + c] = (sums[c] / k) as u8;
-                                        }
-                                    }
-                                }
-                            }
+                            separable_box_blur_h_cpu(&src_bytes, out, w, h, radius);
                         }
                         KERNEL_SEPARABLE_BOX_BLUR_V => {
                             let radius = params.first().copied().unwrap_or(0.0).max(0.0) as usize;
-                            if radius == 0 {
-                                out.copy_from_slice(&src_bytes);
-                            } else {
-                                let k = (radius * 2 + 1) as u32;
-                                for y in 0..h {
-                                    for x in 0..w {
-                                        let mut sums = [0u32; 4];
-                                        let y0 = y.saturating_sub(radius);
-                                        let y1 = y.saturating_add(radius).min(h - 1);
-                                        for sy in y0..=y1 {
-                                            let si = (sy * w + x) * 4;
-                                            for c in 0..4 {
-                                                sums[c] += u32::from(src_bytes[si + c]);
-                                            }
-                                        }
-                                        let di = (y * w + x) * 4;
-                                        for c in 0..4 {
-                                            out[di + c] = (sums[c] / k) as u8;
-                                        }
-                                    }
-                                }
-                            }
+                            separable_box_blur_v_cpu(&src_bytes, out, w, h, radius);
                         }
                         KERNEL_COLOR_MATRIX => {
                             if params.len() < 12 {
@@ -636,6 +598,41 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                                     as u8;
                                 dst_px[3] = src_px[3];
                             }
+                        }
+                        KERNEL_LUT_3D => {
+                            let decoded = decode_lut3d_params(params).map_err(|reason| {
+                                ExecutionError::SubmissionFailed { pass: pid, reason }
+                            })?;
+                            let lut = crate::lut3d::Lut3d {
+                                size: decoded.size,
+                                domain_min: decoded.domain_min,
+                                domain_max: decoded.domain_max,
+                                data: decoded.data,
+                                title: None,
+                            };
+                            out.copy_from_slice(&src_bytes);
+                            let mut tmp = Pixmap::from_vec(
+                                out.to_vec(),
+                                tiny_skia::IntSize::from_wh(dw, dh).ok_or_else(|| {
+                                    ExecutionError::SubmissionFailed {
+                                        pass: pid,
+                                        reason: "invalid lut_3d surface size".into(),
+                                    }
+                                })?,
+                            )
+                            .ok_or_else(|| {
+                                ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "failed to build lut_3d pixmap".into(),
+                                }
+                            })?;
+                            lut.apply_to_pixmap(&mut tmp, decoded.amount, decoded.tetrahedral);
+                            out.copy_from_slice(tmp.data());
+                        }
+                        KERNEL_RESAMPLE => {
+                            let mode = params.first().copied().unwrap_or(RESAMPLE_MODE_BILINEAR);
+                            let bicubic = mode >= 0.5;
+                            resample_rgba_cpu(&src_bytes, sw, sh, out, dw, dh, bicubic);
                         }
                         _ => {
                             return Err(ExecutionError::UnsupportedCapability {
@@ -672,5 +669,198 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
         })?;
 
         Ok((image, report))
+    }
+}
+
+fn catmull_rom_weight(d: f32) -> f32 {
+    let t = d.abs();
+    if t < 1.0 {
+        (1.5 * t - 2.5) * t * t + 1.0
+    } else if t < 2.0 {
+        ((-0.5 * t + 2.5) * t - 4.0) * t + 2.0
+    } else {
+        0.0
+    }
+}
+
+/// CPU reference implementation matching the `cs_resample` WGSL compute kernel.
+fn resample_rgba_cpu(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    dst: &mut [u8],
+    dst_w: u32,
+    dst_h: u32,
+    bicubic: bool,
+) {
+    let load_clamped = |x: i32, y: i32| -> [f32; 4] {
+        let cx = x.clamp(0, src_w as i32 - 1) as usize;
+        let cy = y.clamp(0, src_h as i32 - 1) as usize;
+        let idx = (cy * src_w as usize + cx) * 4;
+        [
+            f32::from(src[idx]),
+            f32::from(src[idx + 1]),
+            f32::from(src[idx + 2]),
+            f32::from(src[idx + 3]),
+        ]
+    };
+
+    for dy in 0..dst_h {
+        let sy = (dy as f32 + 0.5) * (src_h as f32 / dst_h as f32) - 0.5;
+        let cy = sy.clamp(0.0, (src_h - 1) as f32);
+        let y0 = cy.floor() as i32;
+        let fy = cy - y0 as f32;
+        for dx in 0..dst_w {
+            let sx = (dx as f32 + 0.5) * (src_w as f32 / dst_w as f32) - 0.5;
+            let cx = sx.clamp(0.0, (src_w - 1) as f32);
+            let x0 = cx.floor() as i32;
+            let fx = cx - x0 as f32;
+
+            let val = if bicubic {
+                let mut acc = [0.0f32; 4];
+                for j in -1..=2 {
+                    let wy = catmull_rom_weight(j as f32 - fy);
+                    for i in -1..=2 {
+                        let wx = catmull_rom_weight(i as f32 - fx);
+                        let p = load_clamped(x0 + i, y0 + j);
+                        let w = wx * wy;
+                        for c in 0..4 {
+                            acc[c] += p[c] * w;
+                        }
+                    }
+                }
+                acc
+            } else {
+                let p00 = load_clamped(x0, y0);
+                let p10 = load_clamped(x0 + 1, y0);
+                let p01 = load_clamped(x0, y0 + 1);
+                let p11 = load_clamped(x0 + 1, y0 + 1);
+                let mut out_px = [0.0f32; 4];
+                for c in 0..4 {
+                    let top = p00[c] + (p10[c] - p00[c]) * fx;
+                    let bot = p01[c] + (p11[c] - p01[c]) * fx;
+                    out_px[c] = top + (bot - top) * fy;
+                }
+                out_px
+            };
+
+            let a = val[3].clamp(0.0, 255.0).round();
+            let di = ((dy * dst_w + dx) * 4) as usize;
+            dst[di] = val[0].clamp(0.0, a).round() as u8;
+            dst[di + 1] = val[1].clamp(0.0, a).round() as u8;
+            dst[di + 2] = val[2].clamp(0.0, a).round() as u8;
+            dst[di + 3] = a as u8;
+        }
+    }
+}
+
+/// Exact unsigned division by `kernel` via multiply-shift (exact for `sum <= 255 * kernel`
+/// and `kernel <= 257`, falls back to integer division for larger radii).
+#[inline]
+fn box_blur_div(sum: u32, kernel: u32, recip: Option<u64>) -> u8 {
+    match recip {
+        Some(r) => ((u64::from(sum) * r) >> 32) as u8,
+        None => (sum / kernel) as u8,
+    }
+}
+
+/// O(W*H) horizontal separable box blur matching `KERNEL_SEPARABLE_BOX_BLUR_H`.
+fn separable_box_blur_h_cpu(src: &[u8], dst: &mut [u8], w: usize, h: usize, radius: usize) {
+    if radius == 0 || w == 0 || h == 0 {
+        dst.copy_from_slice(src);
+        return;
+    }
+    let kernel = (radius * 2 + 1) as u32;
+    let recip = (kernel <= 257).then(|| (1u64 << 32).div_ceil(u64::from(kernel)));
+    let row_bytes = w * 4;
+    for y in 0..h {
+        let src_row = &src[y * row_bytes..(y + 1) * row_bytes];
+        let dst_row = &mut dst[y * row_bytes..(y + 1) * row_bytes];
+        let mut sums = [0u32; 4];
+        for x in 0..=radius.min(w - 1) {
+            let i = x * 4;
+            sums[0] += u32::from(src_row[i]);
+            sums[1] += u32::from(src_row[i + 1]);
+            sums[2] += u32::from(src_row[i + 2]);
+            sums[3] += u32::from(src_row[i + 3]);
+        }
+        for x in 0..w {
+            let o = x * 4;
+            dst_row[o] = box_blur_div(sums[0], kernel, recip);
+            dst_row[o + 1] = box_blur_div(sums[1], kernel, recip);
+            dst_row[o + 2] = box_blur_div(sums[2], kernel, recip);
+            dst_row[o + 3] = box_blur_div(sums[3], kernel, recip);
+            if x >= radius {
+                let r = (x - radius) * 4;
+                sums[0] -= u32::from(src_row[r]);
+                sums[1] -= u32::from(src_row[r + 1]);
+                sums[2] -= u32::from(src_row[r + 2]);
+                sums[3] -= u32::from(src_row[r + 3]);
+            }
+            if x + radius + 1 < w {
+                let a = (x + radius + 1) * 4;
+                sums[0] += u32::from(src_row[a]);
+                sums[1] += u32::from(src_row[a + 1]);
+                sums[2] += u32::from(src_row[a + 2]);
+                sums[3] += u32::from(src_row[a + 3]);
+            }
+        }
+    }
+}
+
+/// O(W*H) row-major vertical separable box blur matching `KERNEL_SEPARABLE_BOX_BLUR_V`.
+fn separable_box_blur_v_cpu(src: &[u8], dst: &mut [u8], w: usize, h: usize, radius: usize) {
+    if radius == 0 || w == 0 || h == 0 {
+        dst.copy_from_slice(src);
+        return;
+    }
+    let kernel = (radius * 2 + 1) as u32;
+    let recip = (kernel <= 257).then(|| (1u64 << 32).div_ceil(u64::from(kernel)));
+    let row_bytes = w * 4;
+    let mut sums = vec![[0u32; 4]; w];
+    let init_end = radius.min(h - 1);
+    for sy in 0..=init_end {
+        let src_row = &src[sy * row_bytes..(sy + 1) * row_bytes];
+        for x in 0..w {
+            let o = x * 4;
+            sums[x][0] += u32::from(src_row[o]);
+            sums[x][1] += u32::from(src_row[o + 1]);
+            sums[x][2] += u32::from(src_row[o + 2]);
+            sums[x][3] += u32::from(src_row[o + 3]);
+        }
+    }
+    for y in 0..h {
+        let dst_row = &mut dst[y * row_bytes..(y + 1) * row_bytes];
+        for x in 0..w {
+            let o = x * 4;
+            dst_row[o] = box_blur_div(sums[x][0], kernel, recip);
+            dst_row[o + 1] = box_blur_div(sums[x][1], kernel, recip);
+            dst_row[o + 2] = box_blur_div(sums[x][2], kernel, recip);
+            dst_row[o + 3] = box_blur_div(sums[x][3], kernel, recip);
+        }
+        if y + 1 < h {
+            if y >= radius {
+                let rem_y = y - radius;
+                let rem_row = &src[rem_y * row_bytes..(rem_y + 1) * row_bytes];
+                for x in 0..w {
+                    let o = x * 4;
+                    sums[x][0] -= u32::from(rem_row[o]);
+                    sums[x][1] -= u32::from(rem_row[o + 1]);
+                    sums[x][2] -= u32::from(rem_row[o + 2]);
+                    sums[x][3] -= u32::from(rem_row[o + 3]);
+                }
+            }
+            let add_y = y + radius + 1;
+            if add_y < h {
+                let add_row = &src[add_y * row_bytes..(add_y + 1) * row_bytes];
+                for x in 0..w {
+                    let o = x * 4;
+                    sums[x][0] += u32::from(add_row[o]);
+                    sums[x][1] += u32::from(add_row[o + 1]);
+                    sums[x][2] += u32::from(add_row[o + 2]);
+                    sums[x][3] += u32::from(add_row[o + 3]);
+                }
+            }
+        }
     }
 }
