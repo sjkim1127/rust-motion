@@ -1306,7 +1306,7 @@ mod tests {
                 .unwrap();
             for frame in 1..=20 {
                 client
-                    .send(ClientMessage::Text(format!("{{\"seek\":{frame}}}")))
+                    .send(ClientMessage::Text(format!("{{\"seek\":{frame}}}").into()))
                     .await
                     .unwrap();
             }
