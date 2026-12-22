@@ -7,7 +7,10 @@
 </p>
 
 <p align="center">
-  <img src="./assets/logo.svg" alt="Rust Motion" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/logo-dark.svg" />
+    <img src="./assets/logo.svg" alt="Rust Motion" width="560" />
+  </picture>
 </p>
 
 <p align="center">

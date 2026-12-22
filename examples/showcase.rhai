@@ -97,7 +97,7 @@ fn render(ctx, props) {
     }
 
     // ---------------------------------------------------------------- logo mark
-    // The R mark from assets/logo.svg, converted to absolute path commands (the CPU
+    // The R mark from the first assets/logo.svg, converted to absolute path commands (the CPU
     // path parser only accepts absolute M/L/H/V/C/Q/A/Z).
     let ms = pop(t, 0.15, fps, 11.0, 150.0);
     if ms > 0.001 {
