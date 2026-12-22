@@ -3,12 +3,15 @@
 //! Native text rendering consumes SFNT (TrueType/OpenType) bytes through
 //! `ab_glyph` and `rustybuzz`. WOFF 1.0 files are unwrapped here with `flate2`
 //! (zlib tables rebuilt into an SFNT table directory); WOFF 2.0 files use the
-//! pure-Rust `woff2-patched` decoder. Both paths reject data larger than
-//! [`MAX_FONT_BYTES`] before or after decompression so a small compressed file
-//! cannot expand past the same safety limit as a raw font.
+//! pure-Rust `woff2-patched` decoder. That decoder neither bounds its output nor
+//! returns an error for every malformed file, so [`check_woff2`] validates the
+//! table directory and the size of the compressed stream first. A small
+//! compressed file therefore cannot expand past [`MAX_FONT_BYTES`], the same
+//! safety limit as a raw font.
 
 use super::{FontDataError, MAX_FONT_BYTES};
-use std::io::{Cursor, Read};
+use std::collections::HashSet;
+use std::io::{Cursor, Read, Write};
 
 const WOFF1_SIGNATURE: &[u8; 4] = b"wOFF";
 const WOFF2_SIGNATURE: &[u8; 4] = b"wOF2";
@@ -228,8 +231,12 @@ fn decode_woff2(bytes: &[u8]) -> Result<Vec<u8>, FontDataError> {
             limit: MAX_FONT_BYTES,
         });
     }
-    let decoded = woff2_patched::convert_woff2_to_ttf(&mut Cursor::new(bytes))
-        .map_err(|error| FontDataError::WebFont(format!("WOFF2 decode failed: {error:?}")))?;
+    check_woff2(bytes)?;
+    // The decoder still panics on some malformed `glyf` data that passes the checks above.
+    let decoded =
+        std::panic::catch_unwind(|| woff2_patched::convert_woff2_to_ttf(&mut Cursor::new(bytes)))
+            .map_err(|_| FontDataError::WebFont("WOFF2 decode failed: malformed font data".into()))?
+            .map_err(|error| FontDataError::WebFont(format!("WOFF2 decode failed: {error}")))?;
     if decoded.len() as u64 > MAX_FONT_BYTES {
         return Err(FontDataError::TooLarge {
             actual: decoded.len() as u64,
@@ -237,6 +244,105 @@ fn decode_woff2(bytes: &[u8]) -> Result<Vec<u8>, FontDataError> {
         });
     }
     Ok(decoded)
+}
+
+/// Check a WOFF2 table directory and the size its compressed stream expands to.
+///
+/// `woff2-patched` slices the decompressed stream by the lengths in the directory, and copies
+/// `loca` once for every `glyf` entry, so the lengths must match the stream and each table may
+/// appear only once.
+fn check_woff2(bytes: &[u8]) -> Result<(), FontDataError> {
+    if bytes.get(4..8) == Some(b"ttcf") {
+        return Err(FontDataError::WebFont(
+            "WOFF2 collections (TTC) are not supported".into(),
+        ));
+    }
+    let num_tables = read_u16(bytes, 12).ok_or_else(|| truncated("WOFF2 table count"))?;
+    let mut position = 48;
+    let mut tables = HashSet::new();
+    let mut stream_length = 0_u64;
+    for _ in 0..num_tables {
+        let flags = *bytes
+            .get(position)
+            .ok_or_else(|| truncated("WOFF2 table directory"))?;
+        position += 1;
+        let known_tag = flags & 0x3F;
+        let custom_tag = if known_tag == 0x3F {
+            let tag = bytes
+                .get(position..position + 4)
+                .ok_or_else(|| truncated("WOFF2 table tag"))?;
+            position += 4;
+            Some(tag)
+        } else {
+            None
+        };
+        if !tables.insert((known_tag, custom_tag)) {
+            return Err(FontDataError::WebFont("WOFF2 repeats a table".into()));
+        }
+        let is_glyf_or_loca =
+            matches!(known_tag, 10 | 11) || matches!(custom_tag, Some(b"glyf" | b"loca"));
+        let null_transform = if is_glyf_or_loca { 0xC0 } else { 0x00 };
+        let mut length = read_base_128(bytes, &mut position)?;
+        if flags & 0xC0 != null_transform {
+            length = read_base_128(bytes, &mut position)?;
+        }
+        stream_length += u64::from(length);
+        if stream_length > MAX_FONT_BYTES {
+            return Err(FontDataError::TooLarge {
+                actual: stream_length,
+                limit: MAX_FONT_BYTES,
+            });
+        }
+    }
+
+    let mut remaining = RemainingBytes(stream_length);
+    brotli::BrotliDecompress(&mut Cursor::new(&bytes[position..]), &mut remaining).map_err(
+        |error| FontDataError::WebFont(format!("WOFF2 data could not be decompressed: {error}")),
+    )?;
+    if remaining.0 != 0 {
+        return Err(FontDataError::WebFont(
+            "WOFF2 data is shorter than its table directory declares".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Read a WOFF2 `UIntBase128` value.
+fn read_base_128(bytes: &[u8], position: &mut usize) -> Result<u32, FontDataError> {
+    let mut value = 0_u32;
+    for _ in 0..5 {
+        let byte = *bytes
+            .get(*position)
+            .ok_or_else(|| truncated("WOFF2 table length"))?;
+        *position += 1;
+        if value >> 25 != 0 {
+            break;
+        }
+        value = (value << 7) | u32::from(byte & 0x7F);
+        if byte & 0x80 == 0 {
+            return Ok(value);
+        }
+    }
+    Err(FontDataError::WebFont(
+        "WOFF2 table length is invalid".into(),
+    ))
+}
+
+/// A writer that discards its input and fails once more than the expected bytes arrive.
+struct RemainingBytes(u64);
+
+impl Write for RemainingBytes {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(buffer.len() as u64)
+            .ok_or_else(|| std::io::Error::other("more data than the table directory declares"))?;
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 fn truncated(part: &str) -> FontDataError {
@@ -247,9 +353,109 @@ fn truncated(part: &str) -> FontDataError {
 mod tests {
     use super::*;
 
+    const WOFF2_FIXTURE: &[u8] =
+        include_bytes!("../../assets/fonts/test/NotoSans-woff2-test.woff2");
+    const TRUE_TYPE: [u8; 4] = [0, 1, 0, 0];
+
+    fn base_128(mut value: u32) -> Vec<u8> {
+        let mut bytes = vec![(value & 0x7F) as u8];
+        value >>= 7;
+        while value > 0 {
+            bytes.insert(0, (value & 0x7F) as u8 | 0x80);
+            value >>= 7;
+        }
+        bytes
+    }
+
+    /// Build a WOFF2 file from `(flags, declared length)` entries and the uncompressed table data.
+    fn woff2(flavor: [u8; 4], tables: &[(u8, u32)], data: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0_u8; 48];
+        bytes[..4].copy_from_slice(WOFF2_SIGNATURE);
+        bytes[4..8].copy_from_slice(&flavor);
+        bytes[12..14].copy_from_slice(&(tables.len() as u16).to_be_bytes());
+        bytes[16..20].copy_from_slice(&1024_u32.to_be_bytes());
+        for (flags, length) in tables {
+            bytes.push(*flags);
+            bytes.extend(base_128(*length));
+        }
+        let params = brotli::enc::BrotliEncoderParams {
+            quality: 1,
+            ..Default::default()
+        };
+        brotli::BrotliCompress(&mut Cursor::new(data), &mut bytes, &params).unwrap();
+        bytes
+    }
+
+    const CMAP: u8 = 0;
+    const HEAD: u8 = 1;
+    /// `glyf` and `loca` with transformation version 3, the null transform.
+    const GLYF: u8 = 0xC0 | 10;
+    const LOCA: u8 = 0xC0 | 11;
+
     #[test]
     fn truncated_woff_headers_are_rejected() {
         assert!(decode_webfont(b"wOFF".to_vec()).is_err());
         assert!(decode_webfont(b"wOF2".to_vec()).is_err());
+    }
+
+    #[test]
+    fn woff2_with_matching_table_lengths_is_accepted() {
+        let file = woff2(TRUE_TYPE, &[(HEAD, 54), (CMAP, 100)], &[0; 154]);
+        assert!(decode_webfont(file).is_ok());
+    }
+
+    #[test]
+    fn woff2_stream_that_expands_past_its_table_directory_is_rejected() {
+        let expanded = 4 << 20;
+        let file = woff2(TRUE_TYPE, &[(HEAD, 54)], &vec![0; expanded]);
+        assert!(file.len() * 100 < expanded, "{} bytes", file.len());
+        assert!(decode_webfont(file).is_err());
+    }
+
+    #[test]
+    fn woff2_table_lengths_past_the_limit_are_rejected() {
+        let half = (MAX_FONT_BYTES / 2) as u32 + 1;
+        let file = woff2(TRUE_TYPE, &[(HEAD, half), (CMAP, half)], &[0; 16]);
+        assert!(matches!(
+            decode_webfont(file),
+            Err(FontDataError::TooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn woff2_stream_shorter_than_its_table_directory_is_an_error() {
+        let file = woff2(TRUE_TYPE, &[(HEAD, 54), (CMAP, 1000)], &[0; 60]);
+        assert!(decode_webfont(file).is_err());
+    }
+
+    #[test]
+    fn woff2_repeated_tables_are_an_error() {
+        let file = woff2(
+            TRUE_TYPE,
+            &[(HEAD, 54), (GLYF, 0), (GLYF, 0), (LOCA, 1000)],
+            &[0; 1054],
+        );
+        assert!(decode_webfont(file).is_err());
+    }
+
+    #[test]
+    fn woff2_collections_are_rejected() {
+        let file = woff2(*b"ttcf", &[(HEAD, 54)], &[0; 54]);
+        let error = decode_webfont(file).unwrap_err().to_string();
+        assert!(error.contains("not supported"), "{error}");
+    }
+
+    #[test]
+    fn damaged_woff2_files_never_panic() {
+        for length in (0..WOFF2_FIXTURE.len()).step_by(97) {
+            let _ = decode_webfont(WOFF2_FIXTURE[..length].to_vec());
+        }
+        for index in (0..200).chain((200..WOFF2_FIXTURE.len()).step_by(41)) {
+            for mask in [0x01, 0x80, 0xFF] {
+                let mut bytes = WOFF2_FIXTURE.to_vec();
+                bytes[index] ^= mask;
+                let _ = decode_webfont(bytes);
+            }
+        }
     }
 }

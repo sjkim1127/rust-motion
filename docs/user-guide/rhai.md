@@ -119,7 +119,7 @@ RUST_MOTION_FONT_PATH="fonts/NotoSans-Regular.ttf:fonts/NotoSansKR-Regular.ttf" 
 
 The list is an ordered fallback chain: each grapheme is shaped with the first font in the chain that has a glyph for it, so a Latin body font and a CJK or symbols font can be combined. Per-call font arrays are prepended to the default chain (the env list, system opt-in, or the bundled font). If every `RUST_MOTION_FONT_PATH` entry fails to load, loading falls back to the system-font opt-in and then the bundled font.
 
-Font files may be `.ttf`, `.otf`, `.ttc`, `.woff` or `.woff2` up to 128 MiB (the limit applies both to the file and to decoded WOFF/WOFF2 data); a `.ttc` collection uses its first face. WOFF 1.0 tables are decompressed with `flate2` and WOFF 2.0 is decoded to SFNT before shaping. A script can read fonts only inside the sandbox, which is the script's directory by default; every file in a font chain is checked. To use a system font, copy it next to the script or allow its directory:
+Font files may be `.ttf`, `.otf`, `.ttc`, `.woff` or `.woff2` up to 128 MiB (the limit applies both to the file and to decoded WOFF/WOFF2 data); a `.ttc` collection uses its first face, and WOFF/WOFF2 collections are rejected. WOFF 1.0 tables are decompressed with `flate2` and WOFF 2.0 is decoded to SFNT before shaping. A script can read fonts only inside the sandbox, which is the script's directory by default; every file in a font chain is checked. To use a system font, copy it next to the script or allow its directory:
 
 ```bash
 rust-motion render --script captions.rhai --sandbox-root . --sandbox-root /System/Library/Fonts

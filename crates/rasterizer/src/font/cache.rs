@@ -270,7 +270,12 @@ impl FontCache {
     /// Invalid entries are logged and skipped; returns `None` when no entry could be loaded so
     /// `load()` can continue with the system-font opt-in or the bundled fallback.
     fn load_override_paths(raw: &str) -> Option<Self> {
-        let paths = split_font_path_list(raw);
+        // A single path that contains a separator character keeps working.
+        let paths = if std::path::Path::new(raw).is_file() {
+            vec![raw.to_string()]
+        } else {
+            split_font_path_list(raw)
+        };
         let mut fonts = Vec::new();
         for path in &paths {
             let result = std::fs::metadata(path)
@@ -761,6 +766,21 @@ mod missing_glyph_tests {
             vec!["C:\\fonts\\a.ttf", "D:\\fonts\\b.ttf"]
         );
         assert!(split_font_path_list("  ").is_empty());
+    }
+
+    #[test]
+    fn override_path_with_a_separator_in_its_name_is_one_font() {
+        let directory =
+            std::env::temp_dir().join(format!("rust_motion_font;path_{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let font = directory.join("font.ttf");
+        std::fs::copy(latin_fixture(), &font).unwrap();
+        let cache = FontCache::load_override_paths(font.to_str().unwrap());
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(
+            cache.expect("single font").font_chain(&[]).unwrap().len(),
+            1
+        );
     }
 
     #[test]

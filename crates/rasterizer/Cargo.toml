@@ -16,6 +16,7 @@ resvg      = { workspace = true, default-features = false }
 svgtypes   = { workspace = true }
 ab_glyph   = { workspace = true }
 woff2-patched = { workspace = true }
+brotli     = { workspace = true }
 flate2     = { workspace = true }
 rustybuzz  = { workspace = true }
 unicode-bidi = { workspace = true }
