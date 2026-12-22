@@ -46,7 +46,7 @@ fn decode(enc: &AacEncoder, packets: &[EncodedPacket]) -> Vec<f32> {
     for p in packets {
         let packet = Packet::new(
             0,
-            Timestamp::new(p.pts as i64),
+            Timestamp::new(p.pts),
             Duration::new(p.duration as u64),
             p.data.clone(),
         );
