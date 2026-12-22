@@ -462,6 +462,8 @@ pub fn validate_lir(lir: &Lir) -> Vec<Diagnostic> {
         }
 
         let mut stack_depth = 0usize;
+        let mut drawn_path_commands = 0usize;
+        let mut drawn_dash_values = 0usize;
         for (index, command) in lir.commands.iter().enumerate() {
             match *command {
                 Command::PushLayer { layer } => {
@@ -475,7 +477,8 @@ pub fn validate_lir(lir: &Lir) -> Vec<Diagnostic> {
                         ));
                     }
                     stack_depth = stack_depth.saturating_add(1);
-                    if stack_depth > MAX_DEPTH {
+                    // A shape inside the deepest allowed group opens one more scope.
+                    if stack_depth > MAX_DEPTH + 1 {
                         push(Diagnostic::new(
                             ErrorCode::ValidateLimit,
                             format!(
@@ -526,6 +529,14 @@ pub fn validate_lir(lir: &Lir) -> Vec<Diagnostic> {
                             ));
                         }
                     }
+                    if let Some(Geometry::Path(path)) = lir.geometries.get(geometry as usize) {
+                        drawn_path_commands =
+                            drawn_path_commands.saturating_add(path.commands.len());
+                    }
+                    if let Some(stroke) = stroke.and_then(|stroke| lir.strokes.get(stroke as usize))
+                    {
+                        drawn_dash_values = drawn_dash_values.saturating_add(stroke.dash.len());
+                    }
                 }
                 Command::PopLayer => {
                     if stack_depth == 0 {
@@ -543,6 +554,19 @@ pub fn validate_lir(lir: &Lir) -> Vec<Diagnostic> {
             push(Diagnostic::new(
                 ErrorCode::ValidateStructure,
                 format!("command stream ends with {stack_depth} unclosed PushLayer scope(s)"),
+            ));
+        }
+        // Frame evaluation copies the path and dashes of every draw, so repeated draws count.
+        if drawn_path_commands > MAX_PATH_COMMANDS {
+            push(Diagnostic::new(
+                ErrorCode::ValidateLimit,
+                format!("draw commands use more than {MAX_PATH_COMMANDS} path commands"),
+            ));
+        }
+        if drawn_dash_values > MAX_DASH_VALUES {
+            push(Diagnostic::new(
+                ErrorCode::ValidateLimit,
+                format!("draw commands use more than {MAX_DASH_VALUES} stroke dash values"),
             ));
         }
 

@@ -11,7 +11,7 @@ use crate::hir::{
     Geometry, GroupNode, Keyframe, KeyframeValue, LineCap, LineJoin, Node, PathCommand,
     PathGeometry, RectGeometry, Scene, ShapeNode, Stroke, Track, Transform, HIR_VERSION,
 };
-use crate::limits::MAX_SOURCE_BYTES;
+use crate::limits::{MAX_DEPTH, MAX_SOURCE_BYTES};
 use crate::validate::{validate_scene_with_spans, SourceSpans};
 use std::collections::HashSet;
 
@@ -33,6 +33,7 @@ pub fn parse(source: &str) -> Result<Scene, Vec<Diagnostic>> {
     let mut parser = Parser {
         tokens,
         pos: 0,
+        depth: 0,
         spans: SourceSpans::default(),
         seen_ids: HashSet::new(),
         seen_animations: HashSet::new(),
@@ -51,6 +52,8 @@ pub fn parse(source: &str) -> Result<Scene, Vec<Diagnostic>> {
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    /// Number of groups that enclose the current node.
+    depth: usize,
     spans: SourceSpans,
     seen_ids: HashSet<String>,
     seen_animations: HashSet<String>,
@@ -377,6 +380,14 @@ impl Parser {
             return Err(diagnostic);
         }
         let (id, id_span) = self.expect_ident_value("a node id")?;
+        // The validator checks this too, but only after the parser has recursed into every group.
+        if self.depth > MAX_DEPTH {
+            return Err(Diagnostic::new(
+                ErrorCode::ValidateLimit,
+                format!("group nesting exceeds the maximum depth of {MAX_DEPTH}"),
+            )
+            .with_span(id_span));
+        }
         if !self.seen_ids.insert(id.clone()) {
             return Err(Diagnostic::new(
                 ErrorCode::ValidateDuplicateId,
@@ -389,7 +400,12 @@ impl Parser {
         self.expect_left_brace()?;
 
         let node = match kind.as_str() {
-            "group" => Node::Group(self.parse_group_body(id, id_span)?),
+            "group" => {
+                self.depth += 1;
+                let group = self.parse_group_body(id, id_span)?;
+                self.depth -= 1;
+                Node::Group(group)
+            }
             "rect" => Node::Shape(self.parse_rect_body(id, id_span)?),
             "circle" => Node::Shape(self.parse_circle_body(id, id_span)?),
             "ellipse" => Node::Shape(self.parse_ellipse_body(id, id_span)?),

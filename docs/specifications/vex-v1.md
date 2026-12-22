@@ -651,6 +651,10 @@ All table indices must be in range; the command stream must never pop an empty s
 a layer scope, or end with unclosed scopes, and nesting must not exceed the depth limit. Decoders
 reject non-zero unused fields. Encoders write commands in compiler order.
 
+Records may share or overlap ranges of `path_commands`, `dash_values` and `keyframes`, and draws may
+repeat a geometry or stroke. The path command, dash value and keyframe limits of section 8.2 apply to
+the referenced totals, counting every reference, and not only to the size of the tables.
+
 #### `tracks` (16 bytes)
 
 | Offset | Size | Field |

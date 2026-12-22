@@ -17,8 +17,8 @@ use crate::hir::{
     KeyframeValue, LineCap, LineJoin, PathCommand, PathGeometry, RectGeometry, Stroke, Transform,
 };
 use crate::limits::{
-    MAX_BINARY_BYTES, MAX_COMMANDS, MAX_DASH_VALUES, MAX_KEYFRAMES, MAX_LAYERS, MAX_NODES,
-    MAX_PATH_COMMANDS, MAX_SOURCE_BYTES, MAX_TRACKS,
+    MAX_BINARY_BYTES, MAX_COMMANDS, MAX_DASH_VALUES, MAX_ID_LEN, MAX_KEYFRAMES, MAX_LAYERS,
+    MAX_NODES, MAX_PATH_COMMANDS, MAX_SOURCE_BYTES, MAX_TRACKS,
 };
 use crate::lir::{Command, Layer, Lir, LirTrack, TrackTarget};
 use crate::validate::validate_lir;
@@ -805,6 +805,21 @@ fn require_zero(value: u64, field: &str) -> Result<(), Diagnostic> {
     }
 }
 
+/// Take `count` records from what is left of a v1 limit.
+///
+/// Records may reference overlapping ranges of a shared table, so the total that decoding copies
+/// must be checked before copying; the size of the table itself does not bound it.
+fn take_from_limit(remaining: &mut usize, count: usize, what: &str) -> Result<(), Diagnostic> {
+    *remaining = remaining.checked_sub(count).ok_or_else(|| {
+        binary_error(
+            ErrorCode::ValidateLimit,
+            format!("records reference more {what} than the v1 limit"),
+            None,
+        )
+    })?;
+    Ok(())
+}
+
 fn payload_at<'a>(payloads: &[&'a [u8]], index: usize) -> Result<&'a [u8], Diagnostic> {
     payloads.get(index).copied().ok_or_else(|| {
         binary_error(
@@ -1147,6 +1162,13 @@ fn decode_with_info(bytes: &[u8]) -> Result<(ContainerInfo, Lir), Diagnostic> {
                 None,
             )
         })?;
+        if length > MAX_ID_LEN {
+            return Err(binary_error(
+                ErrorCode::ValidateLimit,
+                format!("string ref {index} is {length} bytes; the v1 limit is {MAX_ID_LEN} bytes"),
+                None,
+            ));
+        }
         let text = std::str::from_utf8(slice).map_err(|_| {
             binary_error(
                 ErrorCode::BinaryUtf8,
@@ -1282,6 +1304,7 @@ fn decode_with_info(bytes: &[u8]) -> Result<(ContainerInfo, Lir), Diagnostic> {
     // Geometries.
     let mut geometry_reader = Reader::new(payload_at(&payloads, 5)?);
     let mut geometries = Vec::with_capacity(count_at(&infos, 5));
+    let mut path_command_limit = MAX_PATH_COMMANDS;
     for index in 0..count_at(&infos, 5) {
         let tag = geometry_reader.u32()?;
         let path_start = geometry_reader.u32()? as usize;
@@ -1360,6 +1383,7 @@ fn decode_with_info(bytes: &[u8]) -> Result<(ContainerInfo, Lir), Diagnostic> {
                         None,
                     )
                 })?;
+                take_from_limit(&mut path_command_limit, path_count, "path commands")?;
                 Geometry::Path(PathGeometry {
                     commands: commands.to_vec(),
                 })
@@ -1414,6 +1438,7 @@ fn decode_with_info(bytes: &[u8]) -> Result<(ContainerInfo, Lir), Diagnostic> {
     // Strokes.
     let mut stroke_reader = Reader::new(payload_at(&payloads, 8)?);
     let mut strokes = Vec::with_capacity(count_at(&infos, 8));
+    let mut dash_limit = MAX_DASH_VALUES;
     for index in 0..count_at(&infos, 8) {
         let r = stroke_reader.u8()?;
         let g = stroke_reader.u8()?;
@@ -1481,15 +1506,15 @@ fn decode_with_info(bytes: &[u8]) -> Result<(ContainerInfo, Lir), Diagnostic> {
                     ),
                     None,
                 )
-            })?
-            .to_vec();
+            })?;
+        take_from_limit(&mut dash_limit, dash_count, "dash values")?;
         strokes.push(Stroke {
             color: Color::rgba(r, g, b, a),
             width,
             cap,
             join,
             miter_limit,
-            dash,
+            dash: dash.to_vec(),
             dash_offset,
         });
     }
@@ -1630,6 +1655,7 @@ fn decode_with_info(bytes: &[u8]) -> Result<(ContainerInfo, Lir), Diagnostic> {
     // Tracks.
     let mut track_reader = Reader::new(payload_at(&payloads, 11)?);
     let mut tracks = Vec::with_capacity(count_at(&infos, 11));
+    let mut keyframe_limit = MAX_KEYFRAMES;
     for index in 0..count_at(&infos, 11) {
         let kind = track_reader.u32()?;
         let target_index = track_reader.u32()?;
@@ -1659,6 +1685,7 @@ fn decode_with_info(bytes: &[u8]) -> Result<(ContainerInfo, Lir), Diagnostic> {
                 None,
             )
         })?;
+        take_from_limit(&mut keyframe_limit, count, "keyframes")?;
         let mut keyframes = Vec::with_capacity(count);
         for raw in raw_slice {
             let value = if target.is_color() {
