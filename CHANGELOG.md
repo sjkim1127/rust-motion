@@ -25,6 +25,7 @@
 
 ### Changed
 
+- Audio decoding uses Symphonia 0.6. Decoded samples are unchanged, including the MP3 encoder delay and padding. The estimated duration of raw ADTS `.aac` files is closer to the decoded length.
 - Removed dependencies that no crate used: `anyhow`, `serde`, `serde_json`, `thiserror`, `tokio`, `tracing`, `taffy` and `num-traits` from 12 crates, plus five unused internal crate dependencies (`rust-motion-ts` on composition, paths and shapes, `rust-motion-mcp` on color, `rust-motion-shapes` on animation). `num-traits` is no longer a workspace dependency. `rust-motion-bitstream` now inherits its version, edition and licence from the workspace like every other crate.
 - The GPU backend's buffer uploads use `bytemuck::Pod` instead of raw pointer casts, so a padded struct can no longer reach the GPU as uninitialized bytes; this is now checked at compile time. Rendering is unchanged.
 - `visual.yml` no longer posts a PR comment or uploads the snapshots on every run. The comment had the same fixed text every time and did not report the comparison. The golden-frame comparison is unchanged, and the frames are still uploaded when it fails.
