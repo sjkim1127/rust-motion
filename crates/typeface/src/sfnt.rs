@@ -2,11 +2,60 @@
 
 use crate::outline::{Outline, Point};
 use crate::{Glyph, UNITS_PER_EM};
+use std::collections::BTreeMap;
 
-const FAMILY: &str = "Rust Motion Hangul";
-/// Height above and below the baseline that the glyphs need.
-const ASCENT: i16 = 800;
-const DESCENT: i16 = -150;
+/// What the tables say about a font as a whole.
+pub(crate) struct Description {
+    family: &'static str,
+    /// Height above and below the baseline that lines of text need.
+    ascent: i16,
+    descent: i16,
+    x_height: i16,
+    cap_height: i16,
+    /// Unicode ranges and code pages of the OS/2 table.
+    unicode_ranges: [u32; 4],
+    code_pages: u32,
+}
+
+pub(crate) const TEXT: Description = Description {
+    family: "Rust Motion Sans",
+    // The line height of Noto Sans, the default font of earlier releases.
+    ascent: 1069,
+    descent: -293,
+    x_height: 536,
+    cap_height: 714,
+    unicode_ranges: [
+        // Basic Latin, Latin-1, Latin Extended-A and -B, combining marks, Greek, Cyrillic,
+        // Latin Extended Additional, punctuation.
+        0b1111 | 1 << 6 | 1 << 7 | 1 << 9 | 1 << 29 | 1 << 31,
+        // Superscripts and subscripts, currency, letter-like symbols, mathematics.
+        1 | 1 << 1 | 1 << 3 | 1 << 6,
+        0,
+        0,
+    ],
+    // Western, Central European, Cyrillic, Greek, Turkish, Baltic and Vietnamese.
+    code_pages: 0b1_1001_1111,
+};
+
+pub(crate) const HANGUL: Description = Description {
+    family: "Rust Motion Hangul",
+    ascent: 800,
+    descent: -150,
+    x_height: 500,
+    cap_height: 700,
+    unicode_ranges: [
+        1 << 28, // Hangul Jamo
+        // Compatibility jamo, syllables, arrows, shapes, symbols, dingbats.
+        1 << 20 | 1 << 24 | 1 << 5 | 1 << 13 | 1 << 14 | 1 << 15,
+        0,
+        0,
+    ],
+    code_pages: 1 << 19, // Korean Wansung
+};
+
+/// Characters that come first, characters that follow and the change of the distance.
+pub(crate) type Kerning = (&'static str, &'static str, i16);
+
 /// 2026-01-01, in seconds since 1904-01-01. Fixed so that the bytes never change.
 const TIMESTAMP: u64 = 3_850_070_400;
 
@@ -85,7 +134,9 @@ fn missing_glyph() -> Glyph {
 }
 
 /// Write a font with `glyphs`, which are sorted by character and in the Basic Multilingual Plane.
-pub(crate) fn write(glyphs: &[Glyph]) -> Vec<u8> {
+///
+/// For a pair of characters in more than one `kerning` entry, the first entry counts.
+pub(crate) fn write(glyphs: &[Glyph], about: &Description, kerning: &[Kerning]) -> Vec<u8> {
     let missing = missing_glyph();
     let all = || std::iter::once(&missing).chain(glyphs);
     let count = (glyphs.len() + 1) as u16;
@@ -135,8 +186,8 @@ pub(crate) fn write(glyphs: &[Glyph]) -> Vec<u8> {
 
     let mut hhea = Buffer::default();
     hhea.u32(0x0001_0000);
-    hhea.i16(ASCENT);
-    hhea.i16(DESCENT);
+    hhea.i16(about.ascent);
+    hhea.i16(about.descent);
     hhea.i16(0);
     hhea.u16(max_advance);
     hhea.i16(total.x0);
@@ -150,10 +201,10 @@ pub(crate) fn write(glyphs: &[Glyph]) -> Vec<u8> {
     maxp.u16s(&[0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
 
     let characters: Vec<u16> = glyphs.iter().map(|g| g.character as u16).collect();
-    let tables = [
+    let mut tables = vec![
         (
             b"OS/2",
-            os2(&characters, (advances / u64::from(count)) as i16),
+            os2(about, &characters, (advances / u64::from(count)) as i16),
         ),
         (b"cmap", cmap(&characters)),
         (b"glyf", glyf),
@@ -162,9 +213,14 @@ pub(crate) fn write(glyphs: &[Glyph]) -> Vec<u8> {
         (b"hmtx", hmtx),
         (b"loca", loca),
         (b"maxp", maxp),
-        (b"name", name()),
+        (b"name", name(about.family)),
         (b"post", post()),
     ];
+    if !kerning.is_empty() {
+        tables.push((b"kern", kern(&characters, kerning)));
+        // The directory is sorted by tag.
+        tables.sort_by_key(|(tag, _)| **tag);
+    }
     assemble(&tables)
 }
 
@@ -247,13 +303,40 @@ fn cmap(characters: &[u16]) -> Buffer {
     out
 }
 
-fn name() -> Buffer {
-    let postscript: String = FAMILY.split(' ').collect();
+/// Format 0 subtable: a sorted list of glyph pairs.
+fn kern(characters: &[u16], kerning: &[Kerning]) -> Buffer {
+    let glyph = |character: char| {
+        let index = characters.binary_search(&(character as u16));
+        index.map(|index| index as u16 + 1).ok()
+    };
+    let mut pairs = BTreeMap::new();
+    for (firsts, seconds, distance) in kerning {
+        for first in firsts.chars().filter_map(glyph) {
+            for second in seconds.chars().filter_map(glyph) {
+                pairs.entry((first, second)).or_insert(*distance);
+            }
+        }
+    }
+    let count = pairs.len() as u16;
+    let power = 1_u16 << count.ilog2();
+    let mut out = Buffer::default();
+    out.u16s(&[0, 1]); // Version, subtables.
+    out.u16s(&[0, 14 + 6 * count, 1]); // Version, length, horizontal kerning.
+    out.u16s(&[count, 6 * power, power.ilog2() as u16, 6 * (count - power)]);
+    for ((first, second), distance) in pairs {
+        out.u16s(&[first, second]);
+        out.i16(distance);
+    }
+    out
+}
+
+fn name(family: &str) -> Buffer {
+    let postscript: String = family.split(' ').collect();
     let records = [
-        (1_u16, FAMILY.to_string()),
+        (1_u16, family.to_string()),
         (2, "Regular".to_string()),
         (3, format!("{postscript}-Regular 1.0")),
-        (4, format!("{FAMILY} Regular")),
+        (4, format!("{family} Regular")),
         (5, "Version 1.0".to_string()),
         (6, format!("{postscript}-Regular")),
     ];
@@ -269,7 +352,7 @@ fn name() -> Buffer {
     out
 }
 
-fn os2(characters: &[u16], average_advance: i16) -> Buffer {
+fn os2(about: &Description, characters: &[u16], average_advance: i16) -> Buffer {
     let mut out = Buffer::default();
     out.u16(4);
     out.i16(average_advance);
@@ -277,28 +360,20 @@ fn os2(characters: &[u16], average_advance: i16) -> Buffer {
                             // Subscript, superscript and strikeout.
     out.u16s(&[650, 600, 0, 75, 650, 600, 0, 350, 50, 300, 0]);
     out.0.extend([0_u8; 10]); // PANOSE: any.
-    let (jamo, compatibility_jamo, syllables) = (1 << 28, 1 << (52 - 32), 1 << (56 - 32));
-    let (arrows, shapes, symbols, dingbats) = (
-        1 << (37 - 32),
-        1 << (45 - 32),
-        1 << (46 - 32),
-        1 << (47 - 32),
-    );
-    out.u32(jamo);
-    out.u32(compatibility_jamo | syllables | arrows | shapes | symbols | dingbats);
-    out.u32(0);
-    out.u32(0);
+    about.unicode_ranges.iter().for_each(|&bits| out.u32(bits));
     out.0.extend(b"RSTM");
     out.u16(0x0040);
     out.u16(characters.first().copied().unwrap_or(0));
     out.u16(characters.last().copied().unwrap_or(0));
-    out.i16(ASCENT);
-    out.i16(DESCENT);
+    out.i16(about.ascent);
+    out.i16(about.descent);
     out.i16(0);
-    out.u16s(&[ASCENT.unsigned_abs(), DESCENT.unsigned_abs()]);
-    out.u32(1 << 19); // Korean Wansung code page.
+    out.u16s(&[about.ascent.unsigned_abs(), about.descent.unsigned_abs()]);
+    out.u32(about.code_pages);
     out.u32(0);
-    out.u16s(&[500, 700, 0, 0x20, 0]);
+    out.i16(about.x_height);
+    out.i16(about.cap_height);
+    out.u16s(&[0, 0x20, 0]);
     out
 }
 

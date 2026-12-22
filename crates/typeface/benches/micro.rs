@@ -3,6 +3,9 @@
 use criterion::{criterion_group, criterion_main, Criterion};
 
 fn typeface(c: &mut Criterion) {
+    c.bench_function("typeface/text_font", |b| {
+        b.iter(rust_motion_typeface::text_font)
+    });
     c.bench_function("typeface/fallback_font", |b| {
         b.iter(rust_motion_typeface::fallback_font)
     });

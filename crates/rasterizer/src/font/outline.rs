@@ -217,7 +217,7 @@ mod tests {
             100.0,
             100.0,
             50.0,
-            &["<bundled:NotoSans-Regular>".to_string()],
+            &["<bundled:RustMotionSans>".to_string()],
             outline_width,
             &MediaSecurityPolicy::Permissive,
         )

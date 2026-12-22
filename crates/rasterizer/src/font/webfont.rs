@@ -353,8 +353,7 @@ fn truncated(part: &str) -> FontDataError {
 mod tests {
     use super::*;
 
-    const WOFF2_FIXTURE: &[u8] =
-        include_bytes!("../../assets/fonts/test/NotoSans-woff2-test.woff2");
+    const WOFF2_FIXTURE: &[u8] = include_bytes!("../../tests/fonts/latin.woff2");
     const TRUE_TYPE: [u8; 4] = [0, 1, 0, 0];
 
     fn base_128(mut value: u32) -> Vec<u8> {

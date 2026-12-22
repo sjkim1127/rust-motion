@@ -45,19 +45,39 @@ impl Outline {
         if contour.len() > 1 && contour.first() == contour.last() {
             contour.pop();
         }
-        let doubled_area: i64 = (0..contour.len())
-            .map(|i| {
-                let (a, b) = (contour[i], contour[(i + 1) % contour.len()]);
-                i64::from(a.x) * i64::from(b.y) - i64::from(b.x) * i64::from(a.y)
-            })
-            .sum();
-        if doubled_area == 0 {
+        let area = doubled_area(&contour);
+        if area == 0 {
             return;
         }
-        if (doubled_area < 0) != clockwise {
+        if (area < 0) != clockwise {
             contour.reverse();
         }
         self.contours.push(contour);
+    }
+
+    pub fn append(&mut self, other: Outline) {
+        self.contours.extend(other.contours);
+    }
+
+    /// Move every point. A mapping that mirrors the outline keeps it filled.
+    pub fn map(&self, place: impl Fn(f64, f64) -> Vec2) -> Self {
+        let mut out = Self::default();
+        for contour in &self.contours {
+            let filled = doubled_area(contour) < 0;
+            let moved = contour
+                .iter()
+                .map(|p| point(place(f64::from(p.x), f64::from(p.y)), p.on_curve))
+                .collect();
+            out.push(moved, filled);
+        }
+        out
+    }
+
+    /// Left, bottom, right and top of all points, or `None` for an empty outline.
+    pub fn bounds(&self) -> Option<[f64; 4]> {
+        let points = || self.contours.iter().flatten();
+        let (xs, ys) = (|| points().map(|p| p.x), || points().map(|p| p.y));
+        Some([xs().min()?, ys().min()?, xs().max()?, ys().max()?].map(f64::from))
     }
 
     /// Move the outline sideways so that its middle is at `x`.
@@ -117,13 +137,21 @@ impl Outline {
     /// A stroke along a smooth curve with flat ends. It is `stem` wide where the curve runs
     /// vertically and `bar` thick where it runs horizontally.
     pub fn curve(&mut self, curve: &Cubic, stem: f64, bar: f64) {
-        let samples: Vec<(Vec2, Vec2, Vec2)> = (0..=QUADS_PER_CUBIC)
-            .map(|i| {
+        self.smooth(&[*curve], stem, bar);
+    }
+
+    /// A stroke along curves that continue each other without a corner.
+    pub fn smooth(&mut self, curves: &[Cubic], stem: f64, bar: f64) {
+        let mut samples: Vec<(Vec2, Vec2, Vec2)> = Vec::new();
+        for (i, curve) in curves.iter().enumerate() {
+            // The last point of a curve is the first one of the next.
+            let first = usize::from(i > 0);
+            samples.extend((first..=QUADS_PER_CUBIC).map(|i| {
                 let t = i as f64 / QUADS_PER_CUBIC as f64;
                 let (position, tangent) = (cubic_point(curve, t), cubic_tangent(curve, t));
                 (position, tangent, stroke_offset(tangent, stem, bar))
-            })
-            .collect();
+            }));
+        }
         let edge = |side: f64| -> Vec<Point> {
             let place = |(p, _, n): &(Vec2, Vec2, Vec2)| (p.0 + side * n.0, p.1 + side * n.1);
             let mut points = vec![point(place(&samples[0]), true)];
@@ -165,6 +193,16 @@ impl Outline {
         contour.extend(edge(-1.0).into_iter().rev());
         self.push(contour, true);
     }
+}
+
+/// Twice the area of a contour, negative when it runs clockwise.
+fn doubled_area(contour: &[Point]) -> i64 {
+    (0..contour.len())
+        .map(|i| {
+            let (a, b) = (contour[i], contour[(i + 1) % contour.len()]);
+            i64::from(a.x) * i64::from(b.y) - i64::from(b.x) * i64::from(a.y)
+        })
+        .sum()
 }
 
 /// Vector from the centre line of a stroke to its left edge.
@@ -219,15 +257,6 @@ fn tangent_crossing(p: Vec2, d: Vec2, q: Vec2, e: Vec2) -> Option<Vec2> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn doubled_area(contour: &[Point]) -> i64 {
-        (0..contour.len())
-            .map(|i| {
-                let (a, b) = (contour[i], contour[(i + 1) % contour.len()]);
-                i64::from(a.x) * i64::from(b.y) - i64::from(b.x) * i64::from(a.y)
-            })
-            .sum()
-    }
 
     #[test]
     fn filled_shapes_are_clockwise_and_holes_are_not() {

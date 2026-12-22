@@ -10,30 +10,21 @@ const HEIGHT: u32 = 96;
 
 fn korean_fixture() -> String {
     format!(
-        "{}/assets/fonts/test/NotoSansKR-test.ttf",
+        "{}/tests/fonts/hangul-slanted.ttf",
         env!("CARGO_MANIFEST_DIR")
     )
 }
 
 fn latin_fixture() -> String {
-    format!(
-        "{}/assets/fonts/NotoSans-Regular.ttf",
-        env!("CARGO_MANIFEST_DIR")
-    )
+    format!("{}/tests/fonts/latin.ttf", env!("CARGO_MANIFEST_DIR"))
 }
 
 fn woff_fixture() -> String {
-    format!(
-        "{}/assets/fonts/test/NotoSans-woff-test.woff",
-        env!("CARGO_MANIFEST_DIR")
-    )
+    format!("{}/tests/fonts/latin.woff", env!("CARGO_MANIFEST_DIR"))
 }
 
 fn woff2_fixture() -> String {
-    format!(
-        "{}/assets/fonts/test/NotoSans-woff2-test.woff2",
-        env!("CARGO_MANIFEST_DIR")
-    )
+    format!("{}/tests/fonts/latin.woff2", env!("CARGO_MANIFEST_DIR"))
 }
 
 fn text_scene(content: &str, font_sources: Vec<String>) -> Scene {
@@ -103,7 +94,7 @@ fn cpu_renders_latin_cjk_and_symbol_chain_per_glyph() {
     assert!(ink_pixels(&chained) > 100, "chained text should draw ink");
     assert!(
         mean_abs_diff(&chained, &bundled_only) > 0.5,
-        "the fallback font should change the CJK/symbol glyphs compared with the bundled Latin-only font"
+        "the fallback font should draw the Hangul instead of the built-in font"
     );
     assert!(
         mean_abs_diff(&chained, &hangul_only) > 0.5,

@@ -68,7 +68,7 @@ fn glyphs_are_drawn_at_em_size_matching_shaper_advances() {
         .filter(|&x| rendered.pixels.iter().skip(x).step_by(w).any(|&p| p > 127))
         .count() as f32;
 
-    // Noto Sans: cap height 0.714 em, "H" ink width ~0.6 em. With the old line-height
+    // Built-in font: cap height 0.714 em, "H" ink width ~0.6 em. With the old line-height
     // scale the cap height came out near 0.52 em while advances stayed em-based.
     let cap_ratio = inked_rows / size;
     assert!(
@@ -154,7 +154,7 @@ fn missing_explicit_font_is_an_error() {
 #[test]
 fn font_cache_load_always_returns_a_loaded_cache() {
     // FontCache::load() must never return a headless (unloaded) cache,
-    // because the bundled NotoSans fallback is always compiled in.
+    // because the built-in typeface is always there.
     let cache = FontCache::load();
     assert!(
         cache.is_loaded(),
@@ -175,7 +175,7 @@ fn font_cache_bundled_is_always_loaded() {
     );
     assert_eq!(
         cache.font_path(),
-        Some("<bundled:NotoSans-Regular>"),
+        Some("<bundled:RustMotionSans>"),
         "font_path() should identify the bundled font"
     );
 }
@@ -213,7 +213,7 @@ fn env_override_takes_precedence_over_bundled() {
 #[test]
 fn test_font_cache_register_font_bytes() {
     let cache = FontCache::bundled();
-    let res = cache.register_font_bytes("custom_noto", BUNDLED_FONT.to_vec());
+    let res = cache.register_font_bytes("custom_noto", rust_motion_typeface::text_font());
     assert!(res.is_ok());
     assert_eq!(cache.asset_count(), 1);
 

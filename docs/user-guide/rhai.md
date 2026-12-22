@@ -108,9 +108,9 @@ out.text(x, y, label, 40.0, "#ffffff");
 
 ### Korean, Japanese and Chinese text
 
-Korean text needs no font file. When no loaded font has a Hangul character, Rust Motion draws it with a built-in typeface, which also covers these symbols: `← ↑ → ↓ ■ □ ▲ △ ▶ ▼ ▽ ◀ ◆ ◇ ○ ● ☆ ♪ ✓ ✔ ✕ ✗ ✘`. It has one weight and a plain geometric design; choose your own Korean font for any other look.
+Korean text needs no font file. Rust Motion draws its own typefaces: Rust Motion Sans, the default font, has Latin, Greek and Cyrillic letters, digits and punctuation, and Rust Motion Hangul has every Hangul syllable and letter and these symbols: `← ↑ → ↓ ■ □ ▲ △ ▶ ▼ ▽ ◀ ◆ ◇ ○ ● ☆ ♪ ✓ ✔ ✕ ✗ ✘`. The Hangul typeface steps in when no loaded font has a character. Both have one weight and a plain geometric design; choose your own fonts for any other look.
 
-The bundled fonts have no Japanese or Chinese characters, so such text renders as empty boxes and a warning is logged. To draw it, or to use your own Korean font, supply a fallback chain, either per call (`text_fonts`, an array in `text_font`'s style map / `text_box` / `measure_text`, or the `font:` key of a style map) or for the whole render with the `RUST_MOTION_FONT_PATH` environment variable.
+The built-in typefaces have no Japanese, Chinese or Arabic characters, so such text renders as empty boxes and a warning is logged. To draw it, or to use your own Korean font, supply a fallback chain, either per call (`text_fonts`, an array in `text_font`'s style map / `text_box` / `measure_text`, or the `font:` key of a style map) or for the whole render with the `RUST_MOTION_FONT_PATH` environment variable.
 
 `RUST_MOTION_FONT_PATH` accepts one font path or a separator-separated list of fallback fonts: `:` on Unix-like systems and `;` on Windows (`:` and `;` are both accepted where a Windows drive letter is not involved). For example:
 
@@ -119,7 +119,7 @@ RUST_MOTION_FONT_PATH="fonts/NotoSans-Regular.ttf:fonts/NotoSansKR-Regular.ttf" 
   rust-motion render --script captions.rhai --output captions.mp4
 ```
 
-The list is an ordered fallback chain: each grapheme is shaped with the first font in the chain that has a glyph for it, so a Latin body font and a CJK or symbols font can be combined. Per-call font arrays are prepended to the default chain (the env list, system opt-in, or the bundled font). If every `RUST_MOTION_FONT_PATH` entry fails to load, loading falls back to the system-font opt-in and then the bundled font.
+The list is an ordered fallback chain: each grapheme is shaped with the first font in the chain that has a glyph for it, so a Latin body font and a CJK or symbols font can be combined. Per-call font arrays are prepended to the default chain (the env list, system opt-in, or the built-in font). If every `RUST_MOTION_FONT_PATH` entry fails to load, loading falls back to the system-font opt-in and then the built-in font.
 
 Font files may be `.ttf`, `.otf`, `.ttc`, `.woff` or `.woff2` up to 128 MiB (the limit applies both to the file and to decoded WOFF/WOFF2 data); a `.ttc` collection uses its first face, and WOFF/WOFF2 collections are rejected. WOFF 1.0 tables are decompressed with `flate2` and WOFF 2.0 is decoded to SFNT before shaping. A script can read fonts only inside the sandbox, which is the script's directory by default; every file in a font chain is checked. To use a system font, copy it next to the script or allow its directory:
 

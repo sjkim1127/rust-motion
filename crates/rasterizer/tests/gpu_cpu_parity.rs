@@ -260,14 +260,11 @@ fn gpu_matches_cpu_for_every_frame_index() {
 /// rasterizer must resolve the same face for each grapheme and agree on pixels.
 #[test]
 fn font_fallback_chain_matches_on_cpu_and_gpu() {
-    let fixture = |name: &str| format!("{}/assets/fonts/{name}", env!("CARGO_MANIFEST_DIR"));
+    let fixture = |name: &str| format!("{}/tests/fonts/{name}", env!("CARGO_MANIFEST_DIR"));
     assert_text_parity(
         "font_fallback_chain_matches_on_cpu_and_gpu",
         "Hi 한글→★",
-        vec![
-            fixture("NotoSans-Regular.ttf"),
-            fixture("test/NotoSansKR-test.ttf"),
-        ],
+        vec![fixture("latin.ttf"), fixture("hangul-slanted.ttf")],
     );
 }
 

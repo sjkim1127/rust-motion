@@ -989,7 +989,7 @@ fn sandbox_blocks_font_source_outside_root() {
     std::fs::create_dir(&root).unwrap();
     let outside = dir.path().join("outside.ttf");
     std::fs::copy(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts/NotoSans-Regular.ttf"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fonts/latin.ttf"),
         &outside,
     )
     .unwrap();
