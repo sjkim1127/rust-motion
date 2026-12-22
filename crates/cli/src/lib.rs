@@ -1,5 +1,11 @@
 //! CLI options, validation, native composition registry, and render execution.
 
+// Compiles the Rust samples in the README and the tutorial as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+#[doc = include_str!("../../../docs/user-guide/hello-world.md")]
+struct DocumentedRustSamples;
+
 pub mod args;
 pub mod audio;
 pub mod composition;

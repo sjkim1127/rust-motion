@@ -43,7 +43,12 @@ git tag -a v1.2.0 -m "Rust Motion v1.2.0"
 git push origin v1.2.0
 ```
 
-After the release exists, update `sha256` in `packaging/homebrew/rust-motion.rb`.
+After the release exists:
+
+- Update `sha256` in `packaging/homebrew/rust-motion.rb`, then copy the file to `Formula/rust-motion.rb` in
+  [rust-motion/homebrew-tap](https://github.com/rust-motion/homebrew-tap).
+- Update or remove the "Not in ... yet" note in the Installation section of `README.md` and its
+  translations.
 
 ## If a release fails part-way
 
@@ -71,5 +76,5 @@ clippy. To upgrade: fix the new lints, then bump `channel` in `rust-toolchain.to
 - `CRATES_IO_TOKEN`: crates.io publishing. crates.io trusted publishing issues tokens that expire
   after about 30 minutes, which is shorter than publishing every crate takes, so a token stays.
 - PyPI: the publish step uses OIDC when `PYPI_API_TOKEN` is empty. To switch, register a trusted
-  publisher on PyPI for project `rust-motion` (repository `sjkim1127/rust-motion`, workflow
+  publisher on PyPI for project `rust-motion` (repository `rust-motion/rust-motion`, workflow
   `pypi.yml`), then delete the `PYPI_API_TOKEN` secret.

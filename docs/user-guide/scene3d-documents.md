@@ -4,7 +4,7 @@ A scene document describes a 3D scene by what is in it and how objects relate. T
 the transforms and the camera, then reports facts about the result. An agent writes "the cup rests on
 the table" instead of computing coordinates and projections.
 
-This is the first slice of [#249](https://github.com/sjkim1127/rust-motion/issues/249). The Rust API
+This is the first slice of [#249](https://github.com/rust-motion/rust-motion/issues/249). The Rust API
 is `rust_motion_rasterizer::scene3d::document`, and the MCP server exposes it as `scene3d_create`,
 `scene3d_apply` and `scene3d_inspect`.
 

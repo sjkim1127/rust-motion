@@ -27,6 +27,8 @@
 
 ### Changed
 
+- The repository moved to <https://github.com/rust-motion/rust-motion>, and `brew install rust-motion/tap/rust-motion` installs the CLI. Links and Git remotes that use the old address redirect.
+- The README, Quickstart and Hello World tutorial work from an installed binary without a checkout of the repository. The tutorial's Rhai script called functions that do not exist and is rewritten; tests now run the documented commands and scripts. The documented minimum Rust version is corrected from 1.80 to 1.92.
 - Audio decoding uses Symphonia 0.6. Decoded samples are unchanged, including the MP3 encoder delay and padding. The estimated duration of raw ADTS `.aac` files is closer to the decoded length.
 - Removed dependencies that no crate used: `anyhow`, `serde`, `serde_json`, `thiserror`, `tokio`, `tracing`, `taffy` and `num-traits` from 12 crates, plus five unused internal crate dependencies (`rust-motion-ts` on composition, paths and shapes, `rust-motion-mcp` on color, `rust-motion-shapes` on animation). `num-traits` is no longer a workspace dependency. `rust-motion-bitstream` now inherits its version, edition and licence from the workspace like every other crate.
 - The GPU backend's buffer uploads use `bytemuck::Pod` instead of raw pointer casts, so a padded struct can no longer reach the GPU as uninitialized bytes; this is now checked at compile time. Rendering is unchanged.

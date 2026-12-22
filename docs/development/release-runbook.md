@@ -7,11 +7,11 @@ This document defines the official, idempotent release procedures for Rust Motio
 ## 1. Prerequisites
 
 Before initiating a release, ensure you have:
-- Write access to the repository on GitHub (`sjkim1127/rust-motion`).
+- Write access to the repository on GitHub (`rust-motion/rust-motion`).
 - Crates.io publishing credentials configured via `cargo login`.
 - PyPI publishing credentials configured via `twine` / `maturin`.
 - Required tools installed:
-  - Rust 1.80+ (`rustc`, `cargo`)
+  - Rust 1.92+ (`rustc`, `cargo`)
   - `cargo-audit`
   - Python 3.10+ and `maturin >= 1.4`
   - `ffmpeg` on `$PATH` (only to run the optional `ffmpeg-cli` tests locally)
@@ -129,7 +129,7 @@ git tag -a vX.Y.Z -m "Rust Motion vX.Y.Z release"
 git push origin main --tags
 ```
 
-Create a GitHub Release on `sjkim1127/rust-motion` matching tag `vX.Y.Z` with notes from `CHANGELOG.md`.
+Create a GitHub Release on `rust-motion/rust-motion` matching tag `vX.Y.Z` with notes from `CHANGELOG.md`.
 
 ---
 

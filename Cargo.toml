@@ -62,7 +62,7 @@ edition      = "2021"
 
 authors      = ["Rust Motion Contributors"]
 license      = "MIT OR Apache-2.0"
-repository   = "https://github.com/sjkim1127/rust-motion"
+repository   = "https://github.com/rust-motion/rust-motion"
 readme       = "README.md"
 
 [workspace.dependencies]

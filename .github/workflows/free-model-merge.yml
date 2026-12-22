@@ -45,7 +45,7 @@ jobs:
   review:
     name: Guard and review
     if: >-
-      github.repository == 'sjkim1127/rust-motion' && github.ref == 'refs/heads/main'
+      github.repository == 'rust-motion/rust-motion' && github.ref == 'refs/heads/main'
       && vars.AGENT_AUTOPILOT == 'on'
     runs-on: ubuntu-24.04
     # Up to four models at 12 minutes each.
