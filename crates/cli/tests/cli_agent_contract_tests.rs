@@ -1,3 +1,5 @@
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -298,5 +300,86 @@ fn font_build_writes_a_font_that_renders() {
             .unwrap();
         assert_eq!(output.status.code(), Some(code), "{arguments:?}");
     }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn font_convert_writes_a_reduced_true_type_font() {
+    let dir = tmp_dir("font_convert");
+    let input = dir.join("input.otf");
+    fs::write(&input, common::layout_font(common::Outlines::Cff)).unwrap();
+    fs::write(dir.join("words.txt"), "\u{FEFF}가\r\nfi").unwrap();
+    let convert = |arguments: &[&str]| {
+        Command::new(cli_bin())
+            .current_dir(&dir)
+            .args(["font", "convert", "--json"])
+            .args(arguments)
+            .output()
+            .unwrap()
+    };
+    let input = input.to_str().unwrap();
+    let output = convert(&[
+        input,
+        "--text",
+        "A漢",
+        "--text-file",
+        "words.txt",
+        "-o",
+        "a.ttf",
+    ]);
+    assert!(output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    assert_eq!(report["characters"], 4);
+    assert_eq!(report["missing"], "漢");
+    assert_eq!(report["name"], "Layout Test CFF");
+    let bytes = fs::read(dir.join("a.ttf")).unwrap();
+    assert_eq!(report["bytes"], bytes.len());
+    rust_motion_rasterizer::FontCache::bundled()
+        .register_font_bytes("reduced", bytes)
+        .expect("the font loads");
+
+    for arguments in [
+        &["a.ttf", "-o", "a.ttf"][..],
+        &["words.txt", "-o", "b.ttf"],
+        &["missing.ttf", "-o", "b.ttf"],
+        &[input, "--face", "1", "-o", "b.ttf"],
+        &[input, "--text", "", "-o", "b.ttf"],
+    ] {
+        let output = convert(arguments);
+        assert_eq!(output.status.code(), Some(1), "{arguments:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+        assert_eq!(report["ok"], false, "{arguments:?}");
+        assert!(!dir.join("b.ttf").exists(), "{arguments:?}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn skill_install_keeps_a_changed_skill_unless_forced() {
+    let dir = tmp_dir("skill_install");
+    let skill = |arguments: &[&str]| {
+        Command::new(cli_bin())
+            .current_dir(&dir)
+            .arg("skill")
+            .args(arguments)
+            .output()
+            .unwrap()
+    };
+    let shown = skill(&["show"]).stdout;
+    assert!(shown.starts_with(b"---\nname: rust-motion\n"));
+
+    let path = dir.join(".claude/skills/rust-motion/SKILL.md");
+    assert!(skill(&["install"]).status.success());
+    assert_eq!(fs::read(&path).unwrap(), shown);
+    assert!(skill(&["install"]).status.success());
+
+    fs::write(&path, "my notes").unwrap();
+    assert_eq!(skill(&["install"]).status.code(), Some(1));
+    assert_eq!(fs::read(&path).unwrap(), b"my notes");
+    assert!(skill(&["install", "--force"]).status.success());
+    assert_eq!(fs::read(&path).unwrap(), shown);
+
+    assert!(skill(&["install", "--dir", "agents"]).status.success());
+    assert!(dir.join("agents/rust-motion/SKILL.md").exists());
     fs::remove_dir_all(dir).unwrap();
 }
