@@ -38,6 +38,7 @@ members = [
     "crates/tablet",
     "crates/doc",
     "crates/vector",
+    "crates/vex",
     "crates/affinity",
     "crates/algo",
     "crates/plugins",
@@ -158,6 +159,7 @@ rust-motion-paint       = { version = "1.3.0", path = "crates/paint" }
 rust-motion-tablet      = { version = "1.3.0", path = "crates/tablet" }
 rust-motion-doc         = { version = "1.3.0", path = "crates/doc" }
 rust-motion-vector      = { version = "1.3.0", path = "crates/vector" }
+rust-motion-vex         = { version = "1.3.0", path = "crates/vex" }
 rust-motion-affinity    = { version = "1.3.0", path = "crates/affinity" }
 rust-motion-algo        = { version = "1.3.0", path = "crates/algo" }
 rust-motion-plugins     = { version = "1.3.0", path = "crates/plugins" }

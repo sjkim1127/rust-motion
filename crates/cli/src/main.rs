@@ -131,6 +131,13 @@ async fn main() -> anyhow::Result<()> {
                 return Err(error);
             }
         }
+        Commands::Vector { command } => {
+            let json_mode = cli.json || std::env::var_os("RUST_MOTION_JSON").is_some();
+            if let Err(failure) = rust_motion_cli::vector::run(command, json_mode) {
+                failure.emit(json_mode);
+                std::process::exit(failure.exit_code);
+            }
+        }
         Commands::Remotion { node, command } => {
             let json_mode = cli.json || std::env::var_os("RUST_MOTION_JSON").is_some();
             match rust_motion_cli::remotion::execute_remotion(node, command) {

@@ -371,6 +371,12 @@ pub enum Commands {
         command: RemotionCommands,
     },
 
+    /// Validate, inspect, format, and compile VEX vector graphics and motion IR sources.
+    Vector {
+        #[command(subcommand)]
+        command: VectorCommands,
+    },
+
     /// List compositions available to the native registry.
     ListCompositions,
 
@@ -553,6 +559,42 @@ pub enum Commands {
         /// Path to an optional project file or script to load on start.
         #[arg(long, short)]
         project: Option<PathBuf>,
+    },
+}
+
+/// Subcommands of `rust-motion vector` for the experimental VEX IR.
+#[derive(Subcommand, Debug, Clone, PartialEq)]
+pub enum VectorCommands {
+    /// Parse and validate a VEX DSL, JSON HIR, or compiled binary without writing output.
+    Check {
+        /// Path to a `.vext` DSL file, `.vex.json` HIR file, or `.vex` binary.
+        input: PathBuf,
+    },
+
+    /// Compile a VEX DSL or JSON HIR source file to the VEX v1 binary format.
+    Compile {
+        /// Path to a `.vext` DSL file or `.vex.json` HIR file.
+        input: PathBuf,
+
+        /// Output binary path. Defaults to the input path with extension `.vex`.
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
+
+    /// Inspect a VEX source or compiled `.vex` binary's scene, tables, timeline, and sections.
+    Inspect {
+        /// Path to a `.vext` DSL file, `.vex.json` HIR file, or `.vex` binary.
+        input: PathBuf,
+    },
+
+    /// Format VEX DSL source into the canonical v1 layout.
+    Fmt {
+        /// Path to a `.vext` DSL file (or `.vex.json` HIR source).
+        input: PathBuf,
+
+        /// Rewrite a DSL file in place instead of printing formatted source.
+        #[arg(long)]
+        write: bool,
     },
 }
 

@@ -1,0 +1,2 @@
+# The canonical VEX text form uses LF, and tests compare it byte for byte.
+*.vext text eol=lf
