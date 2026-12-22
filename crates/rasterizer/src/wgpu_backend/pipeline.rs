@@ -279,6 +279,102 @@ fn blend_soft_light_channel(cb: f32, cs: f32) -> f32 {
     return cb + (2.0 * cs - 1.0) * (d - cb);
 }
 
+fn blend_vivid_light_channel(cb: f32, cs: f32) -> f32 {
+    if cs <= 0.0 {
+        return 0.0;
+    }
+    if cs >= 1.0 {
+        return 1.0;
+    }
+    if cs <= 0.5 {
+        return blend_color_burn_channel(cb, 2.0 * cs);
+    }
+    return blend_color_dodge_channel(cb, 2.0 * (cs - 0.5));
+}
+
+fn blend_hard_mix_channel(cb: f32, cs: f32) -> f32 {
+    let edge = 0.0001;
+    var v = 0.0;
+    if cs <= 0.5 {
+        if cb >= 1.0 - edge {
+            v = 1.0;
+        } else if cs <= 0.0 {
+            v = 0.0;
+        } else {
+            v = 1.0 - min(1.0, (1.0 - cb) / (2.0 * cs));
+        }
+    } else if cb <= edge {
+        v = 0.0;
+    } else if cs >= 1.0 {
+        v = 1.0;
+    } else {
+        v = min(1.0, cb / (2.0 * (1.0 - cs)));
+    }
+    return select(0.0, 1.0, v >= 0.5 - 0.000001);
+}
+
+fn blend_pin_light_channel(cb: f32, cs: f32) -> f32 {
+    if cs <= 0.5 {
+        return min(cb, 2.0 * cs);
+    }
+    return max(cb, 2.0 * cs - 1.0);
+}
+
+fn blend_divide_channel(cb: f32, cs: f32) -> f32 {
+    if cs <= 0.0 {
+        return select(1.0, 0.0, cb <= 0.0);
+    }
+    return min(1.0, cb / cs);
+}
+
+fn blend_lum(c: vec3<f32>) -> f32 {
+    return 0.3 * c.r + 0.59 * c.g + 0.11 * c.b;
+}
+
+fn blend_clip_color(c: vec3<f32>) -> vec3<f32> {
+    let l = blend_lum(c);
+    let n = min(c.r, min(c.g, c.b));
+    let x = max(c.r, max(c.g, c.b));
+    var out = c;
+    if n < 0.0 {
+        let d = l - n;
+        if l > 0.0 && d > 0.0 {
+            out = vec3<f32>(l) + (out - vec3<f32>(l)) * (l / d);
+        } else {
+            out = vec3<f32>(l);
+        }
+    }
+    if x > 1.0 {
+        let d = x - l;
+        if l < 1.0 && d > 0.0 {
+            out = vec3<f32>(l) + (out - vec3<f32>(l)) * ((1.0 - l) / d);
+        } else {
+            out = vec3<f32>(l);
+        }
+    }
+    return out;
+}
+
+fn blend_set_lum(c: vec3<f32>, l: f32) -> vec3<f32> {
+    let d = l - blend_lum(c);
+    return blend_clip_color(c + vec3<f32>(d));
+}
+
+fn blend_sat(c: vec3<f32>) -> f32 {
+    return max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+}
+
+fn blend_set_sat(c: vec3<f32>, s: f32) -> vec3<f32> {
+    let cmin = min(c.r, min(c.g, c.b));
+    let cmax = max(c.r, max(c.g, c.b));
+    if cmax <= cmin {
+        return vec3<f32>(0.0);
+    }
+    let scale = s / (cmax - cmin);
+    // Preserve exact channel ordering by scaling each relative to min.
+    return (c - vec3<f32>(cmin)) * scale;
+}
+
 fn apply_separable_blend(mode: u32, dst_rgb: vec3<f32>, src_rgb: vec3<f32>) -> vec3<f32> {
     switch mode {
         case 3u: { return min(dst_rgb, src_rgb); } // Darken
@@ -325,6 +421,44 @@ fn apply_separable_blend(mode: u32, dst_rgb: vec3<f32>, src_rgb: vec3<f32>) -> v
         }
         case 10u: { return abs(dst_rgb - src_rgb); } // Difference
         case 11u: { return dst_rgb + src_rgb - 2.0 * dst_rgb * src_rgb; } // Exclusion
+        case 12u: { return max(dst_rgb + src_rgb - vec3<f32>(1.0), vec3<f32>(0.0)); } // LinearBurn
+        case 13u: { return min(dst_rgb + src_rgb, vec3<f32>(1.0)); } // LinearDodge (Add)
+        case 14u: {
+            return vec3<f32>(
+                blend_vivid_light_channel(dst_rgb.r, src_rgb.r),
+                blend_vivid_light_channel(dst_rgb.g, src_rgb.g),
+                blend_vivid_light_channel(dst_rgb.b, src_rgb.b),
+            );
+        }
+        case 15u: { return clamp(dst_rgb + 2.0 * src_rgb - vec3<f32>(1.0), vec3<f32>(0.0), vec3<f32>(1.0)); } // LinearLight
+        case 16u: {
+            return vec3<f32>(
+                blend_pin_light_channel(dst_rgb.r, src_rgb.r),
+                blend_pin_light_channel(dst_rgb.g, src_rgb.g),
+                blend_pin_light_channel(dst_rgb.b, src_rgb.b),
+            );
+        }
+        case 17u: {
+            return vec3<f32>(
+                blend_hard_mix_channel(dst_rgb.r, src_rgb.r),
+                blend_hard_mix_channel(dst_rgb.g, src_rgb.g),
+                blend_hard_mix_channel(dst_rgb.b, src_rgb.b),
+            );
+        }
+        case 18u: { return max(dst_rgb - src_rgb, vec3<f32>(0.0)); } // Subtract
+        case 19u: {
+            return vec3<f32>(
+                blend_divide_channel(dst_rgb.r, src_rgb.r),
+                blend_divide_channel(dst_rgb.g, src_rgb.g),
+                blend_divide_channel(dst_rgb.b, src_rgb.b),
+            );
+        }
+        case 20u: { return select(dst_rgb, src_rgb, blend_lum(src_rgb) < blend_lum(dst_rgb)); } // DarkerColor
+        case 21u: { return select(dst_rgb, src_rgb, blend_lum(src_rgb) > blend_lum(dst_rgb)); } // LighterColor
+        case 22u: { return blend_set_lum(blend_set_sat(src_rgb, blend_sat(dst_rgb)), blend_lum(dst_rgb)); } // Hue
+        case 23u: { return blend_set_lum(blend_set_sat(dst_rgb, blend_sat(src_rgb)), blend_lum(dst_rgb)); } // Saturation
+        case 24u: { return blend_set_lum(src_rgb, blend_lum(dst_rgb)); } // Color
+        case 25u: { return blend_set_lum(dst_rgb, blend_lum(src_rgb)); } // Luminosity
         default: { return src_rgb; }
     }
 }
@@ -345,12 +479,11 @@ fn composited_color(rgb: vec3<f32>, alpha: f32, ii: u32, frag_position: vec2<f32
         );
         output_is_srgb = true;
     }
-    // Separable blend modes 3..=11 cannot be expressed with fixed-function
-    // blend factors once the source is translucent, so they read a copy of
-    // the destination taken before the draw and return the blended result
-    // for a premultiplied source-over blend state:
+    // Backdrop-blended modes 3..=25 (all standard W3C/PSD separable and
+    // non-separable blend modes) read a copy of the destination taken before
+    // the draw and return the blended result for premultiplied source-over:
     //   Sc * (1 - Da) + Sa * Da * B(Cd, Cs).
-    if instances[ii].kind_data.z >= 3u && instances[ii].kind_data.z <= 11u {
+    if instances[ii].kind_data.z >= 3u && instances[ii].kind_data.z <= 25u {
         let dst = textureLoad(backdrop_texture, vec2<i32>(frag_position), 0);
         var dst_rgb = vec3<f32>(0.0);
         if dst.a > 0.0 {

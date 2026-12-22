@@ -241,7 +241,21 @@ pub(crate) fn required_capabilities_for_nodes(nodes: &[SceneNode]) -> Capability
                     | BlendMode::ColorBurn
                     | BlendMode::SoftLight
                     | BlendMode::Difference
-                    | BlendMode::Exclusion => {
+                    | BlendMode::Exclusion
+                    | BlendMode::LinearBurn
+                    | BlendMode::LinearDodge
+                    | BlendMode::VividLight
+                    | BlendMode::LinearLight
+                    | BlendMode::PinLight
+                    | BlendMode::HardMix
+                    | BlendMode::Subtract
+                    | BlendMode::Divide
+                    | BlendMode::DarkerColor
+                    | BlendMode::LighterColor
+                    | BlendMode::Hue
+                    | BlendMode::Saturation
+                    | BlendMode::Color
+                    | BlendMode::Luminosity => {
                         caps = caps.union(CapabilityFlags::BLEND_BASIC);
                     }
                     _ => {

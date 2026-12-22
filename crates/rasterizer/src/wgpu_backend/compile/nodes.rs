@@ -60,7 +60,21 @@ fn compile_scene_once(
                     | crate::scene::BlendMode::ColorBurn
                     | crate::scene::BlendMode::SoftLight
                     | crate::scene::BlendMode::Difference
-                    | crate::scene::BlendMode::Exclusion,
+                    | crate::scene::BlendMode::Exclusion
+                    | crate::scene::BlendMode::LinearBurn
+                    | crate::scene::BlendMode::LinearDodge
+                    | crate::scene::BlendMode::VividLight
+                    | crate::scene::BlendMode::LinearLight
+                    | crate::scene::BlendMode::PinLight
+                    | crate::scene::BlendMode::HardMix
+                    | crate::scene::BlendMode::Subtract
+                    | crate::scene::BlendMode::Divide
+                    | crate::scene::BlendMode::DarkerColor
+                    | crate::scene::BlendMode::LighterColor
+                    | crate::scene::BlendMode::Hue
+                    | crate::scene::BlendMode::Saturation
+                    | crate::scene::BlendMode::Color
+                    | crate::scene::BlendMode::Luminosity,
                 ..
             }
         )
@@ -566,6 +580,20 @@ pub(crate) fn compile_nodes(
                         | crate::scene::BlendMode::SoftLight
                         | crate::scene::BlendMode::Difference
                         | crate::scene::BlendMode::Exclusion
+                        | crate::scene::BlendMode::LinearBurn
+                        | crate::scene::BlendMode::LinearDodge
+                        | crate::scene::BlendMode::VividLight
+                        | crate::scene::BlendMode::LinearLight
+                        | crate::scene::BlendMode::PinLight
+                        | crate::scene::BlendMode::HardMix
+                        | crate::scene::BlendMode::Subtract
+                        | crate::scene::BlendMode::Divide
+                        | crate::scene::BlendMode::DarkerColor
+                        | crate::scene::BlendMode::LighterColor
+                        | crate::scene::BlendMode::Hue
+                        | crate::scene::BlendMode::Saturation
+                        | crate::scene::BlendMode::Color
+                        | crate::scene::BlendMode::Luminosity
                 )
                 && ((matches!(blend_mode, crate::scene::BlendMode::Normal)
                     && (*layer_opacity >= 1.0
@@ -621,6 +649,20 @@ pub(crate) fn compile_nodes(
                         crate::scene::BlendMode::SoftLight => 9,
                         crate::scene::BlendMode::Difference => 10,
                         crate::scene::BlendMode::Exclusion => 11,
+                        crate::scene::BlendMode::LinearBurn => 12,
+                        crate::scene::BlendMode::LinearDodge => 13,
+                        crate::scene::BlendMode::VividLight => 14,
+                        crate::scene::BlendMode::LinearLight => 15,
+                        crate::scene::BlendMode::PinLight => 16,
+                        crate::scene::BlendMode::HardMix => 17,
+                        crate::scene::BlendMode::Subtract => 18,
+                        crate::scene::BlendMode::Divide => 19,
+                        crate::scene::BlendMode::DarkerColor => 20,
+                        crate::scene::BlendMode::LighterColor => 21,
+                        crate::scene::BlendMode::Hue => 22,
+                        crate::scene::BlendMode::Saturation => 23,
+                        crate::scene::BlendMode::Color => 24,
+                        crate::scene::BlendMode::Luminosity => 25,
                         _ => 0,
                     };
                     instance.brightness[0] *= brightness;

@@ -885,7 +885,7 @@ impl GpuContext {
                     screen,
                 )
             }),
-            (3..=11, DrawPipelineSlot::Analytic) => {
+            (3..=25, DrawPipelineSlot::Analytic) => {
                 self.backdrop_blend_pipeline.get_or_init(|| {
                     self.create_blend_pipeline(
                         "rust_motion_backdrop_blend_pipeline",
@@ -895,7 +895,7 @@ impl GpuContext {
                     )
                 })
             }
-            (3..=11, DrawPipelineSlot::Mesh) => {
+            (3..=25, DrawPipelineSlot::Mesh) => {
                 self.backdrop_blend_mesh_pipeline.get_or_init(|| {
                     self.create_blend_pipeline(
                         "rust_motion_backdrop_blend_mesh_pipeline",
@@ -905,7 +905,7 @@ impl GpuContext {
                     )
                 })
             }
-            (3..=11, DrawPipelineSlot::Image) => {
+            (3..=25, DrawPipelineSlot::Image) => {
                 self.backdrop_blend_image_pipeline.get_or_init(|| {
                     self.create_blend_pipeline(
                         "rust_motion_backdrop_blend_image_pipeline",
@@ -915,7 +915,7 @@ impl GpuContext {
                     )
                 })
             }
-            (3..=11, DrawPipelineSlot::Text) => {
+            (3..=25, DrawPipelineSlot::Text) => {
                 self.backdrop_blend_text_pipeline.get_or_init(|| {
                     self.create_blend_pipeline(
                         "rust_motion_backdrop_blend_text_pipeline",

@@ -6075,3 +6075,92 @@ fn dag_texture_pool_enforces_byte_budget() {
     gpu.invalidate_plan_cache();
     assert_eq!(gpu.dag_texture_pool_bytes(), 0);
 }
+
+#[test]
+fn gpu_extended_and_non_separable_blend_modes_match_cpu() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping extended blend parity test");
+        return;
+    };
+    let layer =
+        |blend_mode: crate::scene::BlendMode, x: f32, fill: Color, opacity: f32| SceneNode::Layer {
+            opacity,
+            blend_mode,
+            clip: None,
+            mask: None,
+            mask_mode: crate::scene::MaskMode::Alpha,
+            filters: Vec::new(),
+            shadow: None,
+            children: vec![SceneNode::Rect {
+                x,
+                y: 4.0,
+                w: 24.0,
+                h: 24.0,
+                fill,
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: 0.0,
+            }],
+        };
+    let modes = [
+        crate::scene::BlendMode::LinearBurn,
+        crate::scene::BlendMode::LinearDodge,
+        crate::scene::BlendMode::VividLight,
+        crate::scene::BlendMode::LinearLight,
+        crate::scene::BlendMode::PinLight,
+        crate::scene::BlendMode::HardMix,
+        crate::scene::BlendMode::Subtract,
+        crate::scene::BlendMode::Divide,
+        crate::scene::BlendMode::DarkerColor,
+        crate::scene::BlendMode::LighterColor,
+        crate::scene::BlendMode::Hue,
+        crate::scene::BlendMode::Saturation,
+        crate::scene::BlendMode::Color,
+        crate::scene::BlendMode::Luminosity,
+    ];
+    let config = FrameConfig::new(48, 32, 0, 30.0);
+    let cpu = TinySkiaBackend::new();
+
+    for mode in modes {
+        let scene = Scene {
+            nodes: vec![
+                SceneNode::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 24.0,
+                    h: 32.0,
+                    fill: Color::rgba(40, 160, 220, 220),
+                    stroke: None,
+                    stroke_width: 0.0,
+                    corner_radius: 0.0,
+                },
+                SceneNode::Rect {
+                    x: 24.0,
+                    y: 0.0,
+                    w: 24.0,
+                    h: 32.0,
+                    fill: Color::rgba(190, 80, 140, 255),
+                    stroke: None,
+                    stroke_width: 0.0,
+                    corner_radius: 0.0,
+                },
+                layer(mode, 6.0, Color::rgb(200, 90, 30), 0.75),
+                layer(mode, 20.0, Color::rgb(50, 210, 110), 0.8),
+            ],
+        };
+        assert!(gpu_supports_scene(&scene), "{mode:?}: left the GPU path");
+        let gpu_image = gpu.render_frame(&scene, &config).unwrap();
+        let cpu_image = cpu.render_frame(&scene, &config).unwrap();
+        let max_diff = gpu_image
+            .pixels()
+            .zip(cpu_image.pixels())
+            .flat_map(|(g, c)| (0..4).map(move |i| g[i].abs_diff(c[i])))
+            .max()
+            .unwrap();
+        assert!(
+            max_diff <= 4,
+            "{mode:?}: GPU differs from CPU by {max_diff}"
+        );
+    }
+    assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+}

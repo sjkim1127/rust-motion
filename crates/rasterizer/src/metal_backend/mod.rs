@@ -1475,7 +1475,16 @@ impl RasterizerBackend for MetalComputeExecutor {
             let cfg = config_fn(frame);
             if let Some(pb) = sink.try_acquire_hardware_pixel_buffer()? {
                 if pb.width() == cfg.width && pb.height() == cfg.height {
-                    self.render_scene_into_pixel_buffer(&scene, &cfg, &pb)?;
+                    match pb.pixel_format() {
+                        HardwarePixelFormat::Bgra8 => {
+                            self.render_scene_into_pixel_buffer(&scene, &cfg, &pb)?;
+                        }
+                        HardwarePixelFormat::Nv12VideoRange
+                        | HardwarePixelFormat::Nv12FullRange
+                        | HardwarePixelFormat::P010VideoRange => {
+                            self.render_scene_into_biplanar_pixel_buffer(&scene, &cfg, &pb)?;
+                        }
+                    }
                     sink.consume_hardware_pixel_buffer(frame, pb)?;
                     continue;
                 }
