@@ -174,7 +174,7 @@ fragment float4 fs_raster2d(
         fill_col = sample_gradient(inst, t);
     }
 
-    float aa = max(fwidth(d), 1e-4);
+    float aa = max(length(float2(dfdx(d), dfdy(d))), 1e-4);
     float fill_cov = clamp(0.5 - d / aa, 0.0, 1.0);
     float4 out_pm = premul(float4(fill_col.rgb, fill_col.a * opacity * fill_cov));
 
@@ -388,7 +388,7 @@ fn compile_recursive(
                 if !(*group_opacity).is_finite() {
                     return None;
                 }
-                let next_t = transform.pre_concat(t.to_tiny_skia());
+                let next_t = transform.post_concat(t.to_tiny_skia());
                 compile_recursive(
                     children,
                     next_t,

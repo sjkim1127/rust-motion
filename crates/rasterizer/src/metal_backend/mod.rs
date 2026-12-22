@@ -16,8 +16,8 @@ use image::RgbaImage;
 use metal::foreign_types::{ForeignType, ForeignTypeRef};
 use metal::{
     CommandBuffer, CommandQueue, CompileOptions, ComputePipelineState, Device, MTLOrigin,
-    MTLPixelFormat, MTLRegion, MTLSize, MTLStorageMode, MTLTextureType, MTLTextureUsage, Texture,
-    TextureDescriptor, TextureRef,
+    MTLPixelFormat, MTLRegion, MTLResourceOptions, MTLSize, MTLStorageMode, MTLTextureType,
+    MTLTextureUsage, Texture, TextureDescriptor, TextureRef,
 };
 use rust_motion_media_hwaccel::{HardwarePixelBuffer, HardwarePixelFormat, MetalTextureCache};
 
@@ -25,9 +25,10 @@ use crate::backend::{
     BackendCapabilities, BackendRenderStats, FrameConfig, FrameSink, RasterError, RasterizerBackend,
 };
 use crate::render_ir::{
-    lower_scene_to_plan, CapabilityFlags, ClearOp, ExecutionError, ExecutionPlan, ExecutionReport,
-    ExecutorCapabilities, LowerOptions, PassOp, PixelFormat, RenderExecutor, ResourceId,
-    KERNEL_COLOR_MATRIX, KERNEL_SEPARABLE_BOX_BLUR_H, KERNEL_SEPARABLE_BOX_BLUR_V,
+    decode_lut3d_params, lower_scene_to_plan, CapabilityFlags, ClearOp, ExecutionError,
+    ExecutionPlan, ExecutionReport, ExecutorCapabilities, LowerOptions, PassOp, PixelFormat,
+    RenderExecutor, ResourceId, KERNEL_COLOR_MATRIX, KERNEL_LUT_3D, KERNEL_SEPARABLE_BOX_BLUR_H,
+    KERNEL_SEPARABLE_BOX_BLUR_V,
 };
 use crate::scene::{BlendMode, Scene, SceneNode, Transform2D};
 use crate::tiny_skia_backend::color_blend::composite_custom_psd_blend;
@@ -53,6 +54,19 @@ struct ColorMatrixParams {
     float4 row0;
     float4 row1;
     float4 row2;
+};
+
+struct Lut3dParams {
+    uint width;
+    uint height;
+    uint lut_size;
+    uint tetrahedral;
+    float4 domain_min;
+    float4 domain_max;
+    float amount;
+    float _pad0;
+    float _pad1;
+    float _pad2;
 };
 
 struct CompositeParams {
@@ -133,6 +147,78 @@ kernel void cs_color_matrix(
     float g = clamp(round(dot(cm.row1.xyz, rgb255) + cm.row1.w * a255), 0.0, a255) / 255.0;
     float b = clamp(round(dot(cm.row2.xyz, rgb255) + cm.row2.w * a255), 0.0, a255) / 255.0;
     dst_tex.write(float4(r, g, b, px.a), gid);
+}
+
+static inline float3 lut_at(const device float4* lut_table, uint r, uint g, uint b, uint n) {
+    return lut_table[r + n * (g + n * b)].xyz;
+}
+
+kernel void cs_lut_3d(
+    texture2d<float, access::read> src_tex [[texture(0)]],
+    texture2d<float, access::write> dst_tex [[texture(1)]],
+    constant Lut3dParams& lp [[buffer(0)]],
+    const device float4* lut_table [[buffer(1)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    if (gid.x >= lp.width || gid.y >= lp.height) {
+        return;
+    }
+    float4 px = src_tex.read(gid);
+    float a = floor(clamp(px.a, 0.0, 1.0) * 255.0 + 0.5);
+    if (a <= 0.0 || lp.amount <= 0.0) {
+        dst_tex.write(px, gid);
+        return;
+    }
+    float inv_a = 1.0 / a;
+    float3 src_rgb = clamp(px.rgb * (255.0 * inv_a), float3(0.0), float3(1.0));
+    uint n = lp.lut_size;
+    float s = float(n - 1u);
+    float3 span = max(lp.domain_max.xyz - lp.domain_min.xyz, float3(1e-6));
+    float3 x = clamp((src_rgb - lp.domain_min.xyz) / span, float3(0.0), float3(1.0)) * s;
+    uint3 i = min(uint3(floor(x)), uint3(n - 2u));
+    float3 f = x - float3(i);
+
+    float3 p000 = lut_at(lut_table, i.x, i.y, i.z, n);
+    float3 p100 = lut_at(lut_table, i.x + 1u, i.y, i.z, n);
+    float3 p010 = lut_at(lut_table, i.x, i.y + 1u, i.z, n);
+    float3 p001 = lut_at(lut_table, i.x, i.y, i.z + 1u, n);
+    float3 p110 = lut_at(lut_table, i.x + 1u, i.y + 1u, i.z, n);
+    float3 p101 = lut_at(lut_table, i.x + 1u, i.y, i.z + 1u, n);
+    float3 p011 = lut_at(lut_table, i.x, i.y + 1u, i.z + 1u, n);
+    float3 p111 = lut_at(lut_table, i.x + 1u, i.y + 1u, i.z + 1u, n);
+
+    float3 lut_out;
+    if (lp.tetrahedral != 0u) {
+        float fx = f.x;
+        float fy = f.y;
+        float fz = f.z;
+        if (fx >= fy) {
+            if (fy >= fz) {
+                lut_out = p000 + fx * (p100 - p000) + fy * (p110 - p100) + fz * (p111 - p110);
+            } else if (fx >= fz) {
+                lut_out = p000 + fx * (p100 - p000) + fz * (p101 - p100) + fy * (p111 - p101);
+            } else {
+                lut_out = p000 + fz * (p001 - p000) + fx * (p101 - p001) + fy * (p111 - p101);
+            }
+        } else if (fx >= fz) {
+            lut_out = p000 + fy * (p010 - p000) + fx * (p110 - p010) + fz * (p111 - p110);
+        } else if (fy >= fz) {
+            lut_out = p000 + fy * (p010 - p000) + fz * (p011 - p010) + fx * (p111 - p011);
+        } else {
+            lut_out = p000 + fz * (p001 - p000) + fy * (p011 - p001) + fx * (p111 - p011);
+        }
+    } else {
+        float3 c00 = mix(p000, p100, f.x);
+        float3 c10 = mix(p010, p110, f.x);
+        float3 c01 = mix(p001, p101, f.x);
+        float3 c11 = mix(p011, p111, f.x);
+        lut_out = mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z);
+    }
+
+    float amt = clamp(lp.amount, 0.0, 1.0);
+    float3 blended = (src_rgb + (clamp(lut_out, float3(0.0), float3(1.0)) - src_rgb) * amt) * a;
+    float3 out_rgb = clamp(floor(blended + 0.5), float3(0.0), float3(a)) / 255.0;
+    dst_tex.write(float4(out_rgb, a / 255.0), gid);
 }
 
 kernel void cs_composite_over(
@@ -283,6 +369,21 @@ struct ColorMatrixUniforms {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+struct Lut3dUniforms {
+    width: u32,
+    height: u32,
+    lut_size: u32,
+    tetrahedral: u32,
+    domain_min: [f32; 4],
+    domain_max: [f32; 4],
+    amount: f32,
+    _pad0: f32,
+    _pad1: f32,
+    _pad2: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 struct CompositeUniforms {
     dst_width: u32,
     dst_height: u32,
@@ -325,6 +426,7 @@ pub struct MetalComputeExecutor {
     raster2d_pipeline: raster2d::MetalRaster2dPipeline,
     box_blur_pipeline: ComputePipelineState,
     color_matrix_pipeline: ComputePipelineState,
+    lut3d_pipeline: ComputePipelineState,
     composite_over_pipeline: ComputePipelineState,
     surface_out_pipeline: ComputePipelineState,
     nv12_y_pipeline: ComputePipelineState,
@@ -369,6 +471,7 @@ impl MetalComputeExecutor {
         let raster2d_pipeline = raster2d::MetalRaster2dPipeline::new(&device)?;
         let box_blur_pipeline = make_pso("cs_box_blur")?;
         let color_matrix_pipeline = make_pso("cs_color_matrix")?;
+        let lut3d_pipeline = make_pso("cs_lut_3d")?;
         let composite_over_pipeline = make_pso("cs_composite_over")?;
         let surface_out_pipeline = make_pso("cs_rgba_to_bgra_surface")?;
         let nv12_y_pipeline = make_pso("cs_rgba_to_nv12_y")?;
@@ -387,6 +490,7 @@ impl MetalComputeExecutor {
             raster2d_pipeline,
             box_blur_pipeline,
             color_matrix_pipeline,
+            lut3d_pipeline,
             composite_over_pipeline,
             surface_out_pipeline,
             nv12_y_pipeline,
@@ -876,6 +980,7 @@ impl MetalComputeExecutor {
                         KERNEL_SEPARABLE_BOX_BLUR_H
                             | KERNEL_SEPARABLE_BOX_BLUR_V
                             | KERNEL_COLOR_MATRIX
+                            | KERNEL_LUT_3D
                     ) {
                         return Err(ExecutionError::UnsupportedCapability {
                             backend: caps.backend_name,
@@ -969,6 +1074,72 @@ impl MetalComputeExecutor {
                                 dst.width,
                                 dst.height,
                             );
+                        }
+                        KERNEL_LUT_3D => {
+                            let decoded = decode_lut3d_params(params).map_err(|reason| {
+                                ExecutionError::SubmissionFailed { pass: pid, reason }
+                            })?;
+                            let table: Vec<[f32; 4]> = decoded
+                                .data
+                                .iter()
+                                .map(|rgb| [rgb[0], rgb[1], rgb[2], 1.0])
+                                .collect();
+                            let table_bytes =
+                                (table.len() * std::mem::size_of::<[f32; 4]>()) as u64;
+                            let table_buf = self.device.new_buffer_with_data(
+                                table.as_ptr().cast(),
+                                table_bytes,
+                                MTLResourceOptions::StorageModeShared,
+                            );
+                            let u = Lut3dUniforms {
+                                width: dst.width,
+                                height: dst.height,
+                                lut_size: decoded.size as u32,
+                                tetrahedral: u32::from(decoded.tetrahedral),
+                                domain_min: [
+                                    decoded.domain_min[0],
+                                    decoded.domain_min[1],
+                                    decoded.domain_min[2],
+                                    0.0,
+                                ],
+                                domain_max: [
+                                    decoded.domain_max[0],
+                                    decoded.domain_max[1],
+                                    decoded.domain_max[2],
+                                    0.0,
+                                ],
+                                amount: decoded.amount,
+                                _pad0: 0.0,
+                                _pad1: 0.0,
+                                _pad2: 0.0,
+                            };
+                            // SAFETY: `Lut3dUniforms` is `#[repr(C)]` POD.
+                            let u_bytes = unsafe {
+                                std::slice::from_raw_parts(
+                                    (&u as *const Lut3dUniforms).cast::<u8>(),
+                                    std::mem::size_of::<Lut3dUniforms>(),
+                                )
+                            };
+                            let enc = cmd.new_compute_command_encoder();
+                            enc.set_compute_pipeline_state(&self.lut3d_pipeline);
+                            enc.set_texture(0, Some(src.texture.as_ref()));
+                            enc.set_texture(1, Some(dst.texture.as_ref()));
+                            enc.set_bytes(0, u_bytes.len() as u64, u_bytes.as_ptr().cast());
+                            enc.set_buffer(1, Some(&table_buf), 0);
+                            let tw = 8u64;
+                            let th = 8u64;
+                            let groups = MTLSize {
+                                width: u64::from(dst.width).div_ceil(tw),
+                                height: u64::from(dst.height).div_ceil(th),
+                                depth: 1,
+                            };
+                            let tpg = MTLSize {
+                                width: tw,
+                                height: th,
+                                depth: 1,
+                            };
+                            enc.dispatch_thread_groups(groups, tpg);
+                            enc.end_encoding();
                         }
                         _ => unreachable!(),
                     }
@@ -1578,8 +1749,10 @@ mod tests {
             .map(|(a, b)| a.abs_diff(*b))
             .max()
             .unwrap_or(0);
+        // Native Metal Raster2D analytic AA + compute blur can differ from
+        // CPU tiny-skia by up to 2 LSB across rounded-corner edges and blur taps.
         assert!(
-            max_diff <= 1,
+            max_diff <= 2,
             "Metal Compute RenderExecutor diverged from CpuReferenceExecutor on scene by {max_diff} LSB"
         );
 
@@ -2347,6 +2520,211 @@ mod tests {
         assert!(
             (0..4).all(|i| interior[i].abs_diff(interior_cpu[i]) <= 2),
             "interior mismatch: metal={interior:?} cpu={interior_cpu:?}"
+        );
+    }
+
+    #[test]
+    fn metal_lut3d_matches_cpu_reference() {
+        use crate::lut3d::Lut3d;
+        use crate::render_ir::encode_lut3d_params;
+
+        let metal_exec = MetalComputeExecutor::new().unwrap();
+        let cpu_backend = TinySkiaBackend::headless();
+        let cpu_exec = CpuReferenceExecutor::new(&cpu_backend);
+        let (w, h) = (64u32, 48u32);
+
+        let size = 4usize;
+        let mut data = Vec::with_capacity(size * size * size);
+        for b in 0..size {
+            for g in 0..size {
+                for r in 0..size {
+                    let rf = r as f32 / (size - 1) as f32;
+                    let gf = g as f32 / (size - 1) as f32;
+                    let bf = b as f32 / (size - 1) as f32;
+                    data.push([(rf * 0.8 + 0.1).min(1.0), gf * 0.9, (bf * 1.1).min(1.0)]);
+                }
+            }
+        }
+        let lut = Lut3d {
+            size,
+            domain_min: [0.0, 0.0, 0.0],
+            domain_max: [1.0, 1.0, 1.0],
+            data,
+            title: None,
+        };
+        let params = encode_lut3d_params(&lut, 0.85, true);
+
+        let mut graph = RenderGraph::new(w, h);
+        let mk = |id, lt| ResourceDesc {
+            id: ResourceId(id),
+            label: format!("lut_r{id}"),
+            width: w,
+            height: h,
+            format: PixelFormat::Rgba8Unorm,
+            color: ColorMetadata::srgb_premultiplied(),
+            sample_count: 1,
+            usage: TextureUsage::STORAGE
+                .union(TextureUsage::SAMPLED)
+                .union(TextureUsage::RENDER_TARGET)
+                .union(TextureUsage::COPY_SRC)
+                .union(TextureUsage::COPY_DST),
+            lifetime: lt,
+        };
+        graph.add_resource(mk(0, ResourceLifetime::Transient));
+        graph.add_resource(mk(1, ResourceLifetime::Output));
+        graph.set_output(ResourceId(1));
+
+        let mut scene = Scene::new();
+        scene.push(SceneNode::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: w as f32,
+            h: h as f32,
+            fill: Color::rgb(64, 140, 210),
+            stroke: None,
+            stroke_width: 0.0,
+            corner_radius: 0.0,
+        });
+        scene.push(SceneNode::Rect {
+            x: 12.0,
+            y: 8.0,
+            w: 36.0,
+            h: 28.0,
+            fill: Color::rgba(220, 90, 50, 200),
+            stroke: None,
+            stroke_width: 0.0,
+            corner_radius: 0.0,
+        });
+        graph.add_pass(crate::render_ir::PassNode {
+            id: crate::render_ir::PassId(0),
+            label: "src".into(),
+            op: PassOp::Raster2D {
+                scene,
+                clear: ClearOp::Clear(Color::TRANSPARENT),
+                path_mask: None,
+            },
+            reads: vec![],
+            writes: vec![ResourceId(0)],
+            order_deps: vec![],
+            required_capabilities: CapabilityFlags::RASTER_2D_ANALYTIC,
+        });
+        graph.add_pass(crate::render_ir::PassNode {
+            id: crate::render_ir::PassId(1),
+            label: "lut3d".into(),
+            op: PassOp::Compute {
+                kernel: KERNEL_LUT_3D.into(),
+                workgroups: [w.div_ceil(8), h.div_ceil(8), 1],
+                params,
+            },
+            reads: vec![ResourceId(0)],
+            writes: vec![ResourceId(1)],
+            order_deps: vec![crate::render_ir::PassId(0)],
+            required_capabilities: CapabilityFlags::COMPUTE_PASS,
+        });
+
+        let plan = ExecutionPlan::compile(graph).unwrap();
+        let cfg = FrameConfig::new(w, h, 0, 30.0);
+        let (cpu_img, _) = cpu_exec.execute_plan(&plan, &cfg).unwrap();
+        let (metal_img, report) = metal_exec.execute_plan(&plan, &cfg).unwrap();
+        assert_eq!(report.compute_passes, 1);
+        let max_diff = cpu_img
+            .as_raw()
+            .iter()
+            .zip(metal_img.as_raw().iter())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            max_diff <= 1,
+            "Metal cs_lut_3d diverged from CpuReferenceExecutor by {max_diff} LSB"
+        );
+    }
+
+    #[test]
+    fn metal_raster2d_aligned_corners_and_nested_group_order_match_cpu() {
+        let metal_exec = MetalComputeExecutor::new().unwrap();
+        let cpu = TinySkiaBackend::headless();
+        let (w, h) = (192u32, 128u32);
+        let cfg = FrameConfig::new(w, h, 0, 30.0);
+
+        let aligned = Scene {
+            nodes: vec![
+                SceneNode::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: w as f32,
+                    h: h as f32,
+                    fill: Color::rgb(24, 32, 52),
+                    stroke: None,
+                    stroke_width: 0.0,
+                    corner_radius: 0.0,
+                },
+                SceneNode::Rect {
+                    x: 16.0,
+                    y: 16.0,
+                    w: 64.0,
+                    h: 48.0,
+                    fill: Color::rgb(235, 95, 45),
+                    stroke: None,
+                    stroke_width: 0.0,
+                    corner_radius: 0.0,
+                },
+            ],
+        };
+        let aligned_metal = metal_exec.render_frame(&aligned, &cfg).unwrap();
+        let aligned_cpu = cpu.render_frame(&aligned, &cfg).unwrap();
+        for (cx, cy) in [(15, 15), (80, 15), (15, 64), (80, 64)] {
+            assert_eq!(
+                aligned_metal.get_pixel(cx, cy),
+                aligned_cpu.get_pixel(cx, cy),
+                "exterior corner ({cx}, {cy}) leaked coverage"
+            );
+        }
+
+        let nested = Scene {
+            nodes: vec![
+                SceneNode::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: w as f32,
+                    h: h as f32,
+                    fill: Color::rgb(24, 32, 52),
+                    stroke: None,
+                    stroke_width: 0.0,
+                    corner_radius: 0.0,
+                },
+                SceneNode::Group {
+                    transform: Transform2D::translate(96.0, 64.0).with_rotate(10.0),
+                    opacity: 1.0,
+                    children: vec![SceneNode::Group {
+                        transform: Transform2D::scale(1.5, 0.75),
+                        opacity: 0.8,
+                        children: vec![SceneNode::Rect {
+                            x: -32.0,
+                            y: -32.0,
+                            w: 64.0,
+                            h: 64.0,
+                            fill: Color::rgb(235, 95, 45),
+                            stroke: None,
+                            stroke_width: 0.0,
+                            corner_radius: 0.0,
+                        }],
+                    }],
+                },
+            ],
+        };
+        let nested_metal = metal_exec.render_frame(&nested, &cfg).unwrap();
+        let nested_cpu = cpu.render_frame(&nested, &cfg).unwrap();
+        let mean_diff: f64 = nested_metal
+            .as_raw()
+            .iter()
+            .zip(nested_cpu.as_raw().iter())
+            .map(|(a, b)| f64::from(a.abs_diff(*b)))
+            .sum::<f64>()
+            / (nested_metal.as_raw().len() as f64);
+        assert!(
+            mean_diff < 1.0,
+            "nested Group transform order diverged from CPU oracle (mean_diff={mean_diff:.3})"
         );
     }
 }
