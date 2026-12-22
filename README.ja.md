@@ -75,7 +75,7 @@ Rust Motion は [SemVer 1.x](docs/specifications/stability.md) に従います�
 
 ## インストール
 
-FFmpeg や FFprobe は不要です。H.264 動画(AAC 音声を含む)は組み込みコードでエンコードされ、H.264 および HEVC の MP4 ファイルも組み込みコードでデコードされます(progressive 8-bit 4:2:0 H.264; 制限事項は[コーデックとコンテナのサポート](docs/user-guide/media-support.md)を参照)。VP9、AV1、ProRes、GIF、WebM/MKV および macOS 以外での H.265 出力には、オプションの `ffmpeg-cli` 機能を有効にしたビルドと `PATH` 上の FFmpeg が必要で、無効な場合はその旨を示すエラーで失敗します。[コーデックとコンテナのサポート](docs/user-guide/media-support.md)を参照し、`rust-motion doctor` で環境を確認してください。
+FFmpeg や FFprobe は不要です。H.264 動画(AAC 音声を含む)は組み込みコードでエンコードされ、H.264 および HEVC の MP4 ファイルも組み込みコードでデコードされます(progressive 8-bit 4:2:0 H.264; 制限事項は[コーデックとコンテナのサポート](docs/user-guide/media-support.md)を参照)。ロスレス RGBA8 の RMLC 出力(`--codec lossless`、`.rmlc`)も組み込まれていますが、外部プレーヤーではまだ再生できません。再生は [RMLC v1 仕様](docs/specifications/rmlc-v1.md)に基づくアップストリームの FFmpeg デマルチプレクサ/デコーダーで計画しています。VP9、AV1、ProRes、GIF、WebM/MKV および macOS 以外での H.265 出力には、オプションの `ffmpeg-cli` 機能を有効にしたビルドと `PATH` 上の FFmpeg が必要で、無効な場合はその旨を示すエラーで失敗します。[コーデックとコンテナのサポート](docs/user-guide/media-support.md)を参照し、`rust-motion doctor` で環境を確認してください。
 
 ### CLI
 
@@ -119,7 +119,7 @@ rust-motion list-compositions
 rust-motion render --composition HelloWorld --output video.mp4 --duration 150
 ```
 
-主なフラグ: `--codec`(`h264`、`h265`、`vp9`、`av1`、`prores`、`gif`、`png`、`jpeg`、`webp`)、`--crf`、`--preset`、`--hw-accel`(デフォルトは `auto`)、`--concurrency`、`--frame-start` / `--frame-end`、`--audio <PATH>`(複数指定可)、そしてメディアアセットを読み込めるディレクトリを制限する `--sandbox-root <DIR>`。完全なリファレンスは [docs/user-guide/cli.md](docs/user-guide/cli.md) にあります。手順に沿った解説は [Quickstart](docs/user-guide/quickstart.md) と [Hello World tutorial](docs/user-guide/hello-world.md) を参照してください。
+主なフラグ: `--codec`(`h264`、`h265`、`vp9`、`av1`、`prores`、`gif`、`lossless`、`png`、`jpeg`、`webp`)、`--crf`、`--preset`、`--hw-accel`(デフォルトは `auto`)、`--concurrency`、`--frame-start` / `--frame-end`、`--audio <PATH>`(複数指定可)、そしてメディアアセットを読み込めるディレクトリを制限する `--sandbox-root <DIR>`。完全なリファレンスは [docs/user-guide/cli.md](docs/user-guide/cli.md) にあります。手順に沿った解説は [Quickstart](docs/user-guide/quickstart.md) と [Hello World tutorial](docs/user-guide/hello-world.md) を参照してください。
 
 ---
 

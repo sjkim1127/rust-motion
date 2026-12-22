@@ -86,6 +86,8 @@ pub enum RenderCodec {
     #[value(name = "prores", alias = "pro-res")]
     ProRes,
     Gif,
+    #[value(name = "lossless", alias = "rmlc")]
+    Lossless,
     Png,
     Jpeg,
     Webp,
@@ -109,6 +111,7 @@ impl RenderCodec {
             Self::Av1 => Some(rust_motion_rasterizer::VideoCodec::Av1),
             Self::ProRes => Some(rust_motion_rasterizer::VideoCodec::ProRes),
             Self::Gif => Some(rust_motion_rasterizer::VideoCodec::Gif),
+            Self::Lossless => Some(rust_motion_rasterizer::VideoCodec::Lossless),
             Self::Png | Self::Jpeg | Self::Webp => None,
         }
     }
@@ -119,6 +122,7 @@ impl RenderCodec {
             Self::Vp9 | Self::Av1 => &["webm"],
             Self::ProRes => &["mov"],
             Self::Gif => &["gif"],
+            Self::Lossless => &["rmlc"],
             Self::Png => &["png"],
             Self::Jpeg => &["jpg", "jpeg"],
             Self::Webp => &["webp"],
@@ -821,6 +825,29 @@ mod tests {
         assert_eq!(request(None).effective_concurrency(4), 4);
         assert_eq!(request(Some(3)).effective_concurrency(8), 3);
         assert_eq!(request(Some(0)).effective_concurrency(8), 1);
+    }
+
+    #[test]
+    fn render_cli_parses_lossless_codec_and_alias() {
+        for codec in ["lossless", "rmlc"] {
+            let cli = Cli::try_parse_from([
+                "rust-motion",
+                "render",
+                "--composition",
+                "HelloWorld",
+                "--output",
+                "out.rmlc",
+                "--codec",
+                codec,
+            ])
+            .unwrap();
+            match cli.command {
+                Commands::Render { codec: parsed, .. } => {
+                    assert_eq!(parsed, RenderCodec::Lossless);
+                }
+                other => panic!("unexpected command: {other:?}"),
+            }
+        }
     }
 
     #[test]

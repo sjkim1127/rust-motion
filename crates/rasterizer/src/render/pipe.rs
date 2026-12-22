@@ -168,42 +168,39 @@ where
             output_preexisted,
         )
     };
-    match config.encoder_backend {
-        EncoderBackend::Native => render_native()?,
-        EncoderBackend::Ffmpeg => {
-            #[cfg(feature = "ffmpeg-cli")]
-            {
-                let ffmpeg = spawn_ffmpeg(config).map_err(|e| {
-                    RasterError::Init(format!("Failed to spawn FFmpeg: {e}\nIs ffmpeg installed?"))
-                })?;
-                render_with_ffmpeg(
-                    ffmpeg,
-                    backend,
-                    config,
-                    &scene_fn,
-                    concurrency,
-                    width,
-                    height,
-                    output_width,
-                    output_height,
-                    fps,
-                    total,
-                    started,
-                    output_preexisted,
-                )?;
-            }
-            #[cfg(not(feature = "ffmpeg-cli"))]
+    if config.codec == VideoCodec::Lossless {
+        if matches!(config.encoder_backend, EncoderBackend::Ffmpeg) {
             return Err(RasterError::Init(
-                "the FFmpeg encoder backend is not available: this build of rust-motion was \
-                 compiled without the optional `ffmpeg-cli` feature. Use the built-in encoder \
-                 (`--encoder native`) or rebuild with `--features ffmpeg-cli`."
+                "the built-in lossless RMLC codec cannot use the FFmpeg encoder backend; \
+                 use the native backend"
                     .into(),
             ));
         }
-        EncoderBackend::Auto => {
-            #[cfg(feature = "ffmpeg-cli")]
-            match spawn_ffmpeg(config) {
-                Ok(ffmpeg) => {
+        render_with_native_rmlc(
+            backend,
+            config,
+            &scene_fn,
+            concurrency,
+            width,
+            height,
+            output_width,
+            output_height,
+            fps,
+            total,
+            started,
+            output_preexisted,
+        )?;
+    } else {
+        match config.encoder_backend {
+            EncoderBackend::Native => render_native()?,
+            EncoderBackend::Ffmpeg => {
+                #[cfg(feature = "ffmpeg-cli")]
+                {
+                    let ffmpeg = spawn_ffmpeg(config).map_err(|e| {
+                        RasterError::Init(format!(
+                            "Failed to spawn FFmpeg: {e}\nIs ffmpeg installed?"
+                        ))
+                    })?;
                     render_with_ffmpeg(
                         ffmpeg,
                         backend,
@@ -220,21 +217,50 @@ where
                         output_preexisted,
                     )?;
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    tracing::info!(
-                        codec = ?config.codec,
-                        "FFmpeg not found; using the built-in native encoder"
-                    );
-                    render_native()?;
-                }
-                Err(e) => {
-                    return Err(RasterError::Init(format!(
-                        "Failed to spawn FFmpeg: {e}\nIs ffmpeg installed?"
-                    )));
-                }
+                #[cfg(not(feature = "ffmpeg-cli"))]
+                return Err(RasterError::Init(
+                    "the FFmpeg encoder backend is not available: this build of rust-motion was \
+                 compiled without the optional `ffmpeg-cli` feature. Use the built-in encoder \
+                 (`--encoder native`) or rebuild with `--features ffmpeg-cli`."
+                        .into(),
+                ));
             }
-            #[cfg(not(feature = "ffmpeg-cli"))]
-            render_native()?;
+            EncoderBackend::Auto => {
+                #[cfg(feature = "ffmpeg-cli")]
+                match spawn_ffmpeg(config) {
+                    Ok(ffmpeg) => {
+                        render_with_ffmpeg(
+                            ffmpeg,
+                            backend,
+                            config,
+                            &scene_fn,
+                            concurrency,
+                            width,
+                            height,
+                            output_width,
+                            output_height,
+                            fps,
+                            total,
+                            started,
+                            output_preexisted,
+                        )?;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        tracing::info!(
+                            codec = ?config.codec,
+                            "FFmpeg not found; using the built-in native encoder"
+                        );
+                        render_native()?;
+                    }
+                    Err(e) => {
+                        return Err(RasterError::Init(format!(
+                            "Failed to spawn FFmpeg: {e}\nIs ffmpeg installed?"
+                        )));
+                    }
+                }
+                #[cfg(not(feature = "ffmpeg-cli"))]
+                render_native()?;
+            }
         }
     }
 
@@ -364,6 +390,51 @@ where
     E: std::fmt::Display + Send,
 {
     let mut sink = NativeH264FrameSink::new(config, output_width, output_height, started)?;
+    let render_result = render_frames_into_sink(
+        backend,
+        config,
+        scene_fn,
+        concurrency,
+        width,
+        height,
+        fps,
+        total,
+        started,
+        &mut sink,
+    );
+    if let Err(error) = render_result {
+        drop(sink);
+        remove_failed_output(&config.output, output_preexisted);
+        return Err(error);
+    }
+    if let Err(error) = sink.finish() {
+        remove_failed_output(&config.output, output_preexisted);
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_with_native_rmlc<F, B, E>(
+    backend: &B,
+    config: &PipeConfig,
+    scene_fn: &F,
+    concurrency: usize,
+    width: u32,
+    height: u32,
+    output_width: u32,
+    output_height: u32,
+    fps: f64,
+    total: u32,
+    started: Instant,
+    output_preexisted: bool,
+) -> Result<(), RasterError>
+where
+    B: RasterizerBackend + Send + Sync,
+    F: Fn(u32) -> Result<Scene, E> + Send + Sync,
+    E: std::fmt::Display + Send,
+{
+    let mut sink = NativeLosslessFrameSink::new(config, output_width, output_height, started)?;
     let render_result = render_frames_into_sink(
         backend,
         config,

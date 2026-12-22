@@ -110,6 +110,7 @@ pub fn run_doctor() -> DoctorReport {
     let mut native_encoders = vec![
         "h264 (pure-rust)".into(),
         "mp4 (streaming)".into(),
+        "rmlc (lossless)".into(),
         "png".into(),
         "jpeg".into(),
         "webp".into(),
@@ -126,8 +127,13 @@ pub fn run_doctor() -> DoctorReport {
         native_encoders.push("metal (apple-silicon zero-copy)".into());
     }
 
-    let mut supported_codecs: Vec<String> =
-        vec!["h264".into(), "png".into(), "jpeg".into(), "webp".into()];
+    let mut supported_codecs: Vec<String> = vec![
+        "h264".into(),
+        "lossless".into(),
+        "png".into(),
+        "jpeg".into(),
+        "webp".into(),
+    ];
     if vt_available || ffmpeg_avail {
         supported_codecs.push("h265".into());
     }
