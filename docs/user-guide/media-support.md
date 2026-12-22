@@ -16,14 +16,22 @@ capability, it is never replaced silently by another codec.
 | H.265 / HEVC in MP4 | macOS only, through VideoToolbox | FFmpeg (`libx265`, NVENC, VideoToolbox) on every platform |
 | VP9, AV1, ProRes | Error | FFmpeg (`libvpx-vp9`, `libsvtav1`/`libaom-av1`, `prores_ks`) |
 | GIF, WebM, MKV | Error | FFmpeg |
+| Lossless RGBA8 in RMLC (`.rmlc`) | Built-in pure-Rust encoder (`rust-motion-rmlc`), every platform | Same |
 | AAC audio muxed into MP4 | macOS AudioToolbox, or the built-in pure-Rust AAC-LC encoder | Same, or FFmpeg `aac` |
 | Opus / PCM audio (VP9, AV1, ProRes outputs) | Error | FFmpeg |
 | PNG, JPEG, WebP stills | Built in | Built in |
 
 Notes on the built-in encoders:
 
-- The built-in encoder only writes MP4. An output path that does not end in `.mp4`, `.m4v` or `.mov` is
-  rejected.
+- The built-in lossy video encoder only writes MP4. An output path that does not end in `.mp4`, `.m4v`
+  or `.mov` is rejected.
+- `--codec lossless` (alias `rmlc`) writes the RMLC v1 container (`.rmlc`) and preserves every RGBA8
+  byte, including alpha. It accepts odd dimensions, fails if `--audio` or the scene supplies an audio
+  track, and always uses the built-in encoder (FFmpeg is never invoked for it). The format is specified in
+  [RMLC v1](../specifications/rmlc-v1.md) and described in ADR 0004. External players cannot open
+  `.rmlc` files yet: an FFmpeg libavformat demuxer and libavcodec decoder patch is prepared in
+  [`contrib/ffmpeg/`](../../contrib/ffmpeg/README.md) and has not been upstreamed, so until then `.rmlc`
+  is a lossless intermediate or archive format.
 - The mixed audio track is stereo, 48 kHz, 192 kbit/s AAC-LC. The pure-Rust AAC encoder uses long blocks only
   (no TNS, PNS, LTP, SBR or psychoacoustic model). Its output carries the usual AAC priming delay of 1024
   samples and no edit list, so a player may start the audio about 21 ms late. The AudioToolbox encoder on
@@ -42,6 +50,7 @@ Notes on the built-in encoders:
 | H.264 in MP4/MOV | Built-in pure-Rust decoder (`rust-motion-h264dec`), every platform; VideoToolbox is tried first on macOS | FFmpeg for streams the built-in decoder rejects |
 | VP9, AV1, ProRes, MPEG-4 Part 2, other codecs in MP4/MOV | Error | FFmpeg |
 | WebM, MKV, AVI, GIF-as-video and other containers | Error | FFmpeg |
+| RMLC (`.rmlc`) | Library API only (`rust-motion-rmlc`); not wired into CLI input, probing or scene video | Same |
 | Probing metadata | Built-in ISO-BMFF (MP4/MOV) probe | `ffprobe` for other containers |
 | Audio files (WAV, MP3, AAC, MP4/M4A) | Built-in | Same |
 | Still images, animated GIF and Lottie as scene images | Built in (not video decoding) | Built in |

@@ -75,6 +75,73 @@ async fn still_formats_render_the_selected_frame_end_to_end() {
 }
 
 #[tokio::test]
+async fn lossless_rmlc_renders_odd_dimensions_end_to_end() {
+    let temp = unique_temp_dir();
+    std::fs::create_dir_all(&temp).unwrap();
+    let output = temp.join("clip.rmlc");
+    let mut lossless = request(&output, RenderCodec::Lossless);
+    lossless.width = 33;
+    lossless.height = 17;
+    lossless.duration = 3;
+    lossless.frame_start = 0;
+    lossless.frame_end = Some(2);
+    execute_render_command(&lossless).await.unwrap();
+    let bytes = std::fs::read(&output).expect("lossless output must exist");
+    let mut reader =
+        rust_motion_rmlc::LosslessReader::new(std::io::Cursor::new(bytes.clone())).unwrap();
+    let header = reader.header();
+    assert_eq!((header.width, header.height), (33, 17));
+    assert_eq!(header.frame_count, 3);
+    let mut frames = 0;
+    while let Some(frame) = reader.read_frame().unwrap() {
+        assert_eq!(frame.rgba.len(), 33 * 17 * 4);
+        assert_eq!(frame.crc32, rust_motion_rmlc::crc32(&frame.rgba));
+        frames += 1;
+    }
+    assert_eq!(frames, 3);
+    // A second encode of the same request is deterministic.
+    let second = temp.join("clip2.rmlc");
+    lossless.output = second.clone();
+    execute_render_command(&lossless).await.unwrap();
+    assert_eq!(std::fs::read(&second).unwrap(), bytes);
+    std::fs::remove_dir_all(temp).unwrap();
+}
+
+#[tokio::test]
+async fn lossless_rmlc_rejects_scene_audio_that_starts_after_the_first_frame() {
+    let temp = unique_temp_dir();
+    std::fs::create_dir_all(&temp).unwrap();
+    let script = temp.join("late_audio.rhai");
+    std::fs::write(
+        &script,
+        r#"
+            fn render(ctx, props) {
+                let output = scene();
+                if ctx.frame >= 2 {
+                    output.audio("late.wav", 0.0, 0.0, 0.0, 1.0, 1.0, false);
+                }
+                output
+            }
+        "#,
+    )
+    .unwrap();
+    let output = temp.join("clip.rmlc");
+    let mut lossless = request(&output, RenderCodec::Lossless);
+    lossless.composition = None;
+    lossless.script = Some(script);
+    lossless.duration = 4;
+    lossless.frame_start = 0;
+
+    let error = execute_render_command(&lossless).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("does not support audio tracks"),
+        "{error:#}"
+    );
+    assert!(!output.exists());
+    std::fs::remove_dir_all(temp).unwrap();
+}
+
+#[tokio::test]
 async fn invalid_range_extension_timeout_and_audio_fail_before_rendering() {
     let temp = unique_temp_dir();
     std::fs::create_dir_all(&temp).unwrap();
@@ -106,6 +173,23 @@ async fn invalid_range_extension_timeout_and_audio_fail_before_rendering() {
     let mut gif_audio = request(&temp.join("audio.gif"), RenderCodec::Gif);
     gif_audio.audio.push(temp.join("missing.wav"));
     let error = execute_render_command(&gif_audio).await.unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<ValidationError>(),
+        Some(ValidationError::AudioNotSupported(_))
+    ));
+
+    let wrong_lossless_extension = request(&temp.join("wrong.mp4"), RenderCodec::Lossless);
+    let error = execute_render_command(&wrong_lossless_extension)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<ValidationError>(),
+        Some(ValidationError::InvalidOutputExtension { .. })
+    ));
+
+    let mut lossless_audio = request(&temp.join("audio.rmlc"), RenderCodec::Lossless);
+    lossless_audio.audio.push(temp.join("missing.wav"));
+    let error = execute_render_command(&lossless_audio).await.unwrap_err();
     assert!(matches!(
         error.downcast_ref::<ValidationError>(),
         Some(ValidationError::AudioNotSupported(_))

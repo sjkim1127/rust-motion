@@ -120,7 +120,7 @@ rust-motion render [OPTIONS]
   - `--props <PATH>`: JSON props file.
 - **Output**:
   - `-o, --output <PATH>`: Output media path (default: `out.mp4`).
-  - `--codec <CODEC>`: `h264`, `hevc`, `vp9`, `av1`, `prores`, `gif`, `png`, `jpeg`, `webp`.
+  - `--codec <CODEC>`: `h264`, `hevc`, `vp9`, `av1`, `prores`, `gif`, `lossless` (alias `rmlc`, writes `.rmlc`), `png`, `jpeg`, `webp`.
   - `--backend <BACKEND>`: `native` (default), `gpu`, `browser`.
 - **Dimensions & Timing**:
   - `--width <U32>` (default: 1920)

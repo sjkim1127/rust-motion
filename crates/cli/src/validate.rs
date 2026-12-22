@@ -281,6 +281,7 @@ pub(crate) fn validate_render_options(
         RenderCodec::Vp9 | RenderCodec::Av1 => Some(63),
         RenderCodec::ProRes
         | RenderCodec::Gif
+        | RenderCodec::Lossless
         | RenderCodec::Png
         | RenderCodec::Jpeg
         | RenderCodec::Webp => None,
@@ -324,7 +325,8 @@ pub(crate) fn validate_render_options(
         });
     }
     if !request.audio.is_empty()
-        && (request.codec.still_format().is_some() || request.codec == RenderCodec::Gif)
+        && (request.codec.still_format().is_some()
+            || matches!(request.codec, RenderCodec::Gif | RenderCodec::Lossless))
     {
         return Err(ValidationError::AudioNotSupported(format!(
             "{:?}",

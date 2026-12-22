@@ -36,6 +36,7 @@ roadmap is issue #193 (an agent-first graphics and geometry engine).
 | `benchmarks/` | Older benchmark harnesses and results, including the Remotion comparisons; not run in CI |
 | `scripts/ci/`, `scripts/release/` | CI helpers and the release preparation script |
 | `packaging/` | Homebrew formula and other packaging |
+| `contrib/` | Integrations for other projects, such as the FFmpeg patch for RMLC |
 | `docs/` | `user-guide/`, `specifications/`, `architecture/`, `adr/` (decision records), `performance/` and `development/`; [docs/README.md](docs/README.md) is the index |
 
 The crates fall into these groups:
@@ -46,7 +47,7 @@ The crates fall into these groups:
 - **Timeline:** `animation`, `composition`, `transitions`, `captions`, `charts`, `project`,
   `doc` and `plugins`.
 - **Media:** `media`, `media-core`, `media-container`, `media-hwaccel`, `bitstream`, `h264enc`,
-  `h264dec`, `hevc`, `apv`, `aacenc`, `mxf` and `audio-dsp`.
+  `h264dec`, `hevc`, `rmlc`, `apv`, `aacenc`, `mxf` and `audio-dsp`.
 - **File formats:** `psd`, `cfb`, `dng`, `affinity` and `lensdb`.
 - **Front ends:** `cli` (the `rust-motion` binary), `mcp`, `python`, `wasm`, `ts` and `tablet`.
 

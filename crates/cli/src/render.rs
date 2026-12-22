@@ -352,6 +352,8 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
         {
             // FFmpeg's input layout is fixed before frame rendering starts, so
             // legacy scene-derived audio must be collected across the timeline.
+            // Lossless output has no audio track, so any collected track makes it
+            // fail with an error instead of dropping the audio silently.
             // Implementing audio_tracks() avoids this extra render pass.
             collect_scene_audio_tracks(
                 prepared.as_ref(),
