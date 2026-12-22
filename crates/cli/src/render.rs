@@ -563,6 +563,7 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
                     render_still_fallible_scaled, render_to_video_fallible, PipeConfig, WgpuBackend,
                 };
 
+                #[cfg_attr(not(all(target_os = "macos", feature = "metal")), allow(unused_mut))]
                 let mut handled_by_metal = false;
                 #[cfg(all(target_os = "macos", feature = "metal"))]
                 if request.codec.still_format().is_none() && !control.strict_gpu() {

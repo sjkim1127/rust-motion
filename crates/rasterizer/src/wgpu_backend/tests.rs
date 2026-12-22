@@ -6047,10 +6047,8 @@ fn plan_cache_handles_sequential_reverse_and_random_access() {
     assert_eq!(gpu.plan_cache_stats().hits, 6);
     assert_eq!(gpu.plan_cache_stats().misses, 3);
 
-    // ForceCpu override produces equivalent output without disturbing cache.
-    let cpu_forced = WgpuBackend::new()
-        .unwrap()
-        .with_execution_policy(ExecutionPolicy::ForceCpu);
+    // ForceCpu override produces equivalent output without creating a second GPU device.
+    let cpu_forced = gpu.with_execution_policy(ExecutionPolicy::ForceCpu);
     let img = cpu_forced.render_frame(&scenes[1], &cfg).unwrap();
     assert_eq!(img.as_raw(), sequential[1].as_raw());
 }
