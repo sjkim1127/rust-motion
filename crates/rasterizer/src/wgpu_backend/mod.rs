@@ -18,6 +18,9 @@ mod sandbox_tests;
 #[cfg(test)]
 mod tests;
 
+pub use crate::render_ir::cache::{
+    ExecutionPolicy, PlanCacheStats, SelectedBackend, WorkloadSignature,
+};
 pub use adapter::{probe_gpu_adapter, GpuAdapterInfo};
 pub(crate) use compile::*;
 pub(crate) use context::*;
@@ -65,10 +68,15 @@ pub struct WgpuBackend {
     /// A fresh buffer per frame costs an allocation and page faults on first
     /// touch, which at 8K (132 MB a frame) took longer than the copy itself.
     readback_staging: Mutex<Option<(u64, wgpu::Buffer)>>,
-    /// Color textures of the general multi-pass path, kept between frames by
-    /// size. Allocating them per frame cost an 8K blur several 132 MB
-    /// allocations a frame.
-    dag_textures: Mutex<HashMap<(u32, u32), Vec<(wgpu::Texture, wgpu::TextureView)>>>,
+    /// Color textures of the general multi-pass path, kept between frames in a
+    /// byte-budgeted LRU pool. Allocating them per frame cost an 8K blur
+    /// several 132 MB allocations a frame.
+    dag_textures: Mutex<DagTexturePool>,
+    /// Temporal LRU cache mapping complete canonical scene keys to lowered
+    /// Render IR execution plans.
+    plan_cache: Mutex<crate::render_ir::PlanCache>,
+    /// Measured cost tracker and deterministic override for CPU vs GPU routing.
+    scheduler: Mutex<crate::render_ir::AdaptiveScheduler>,
     fallback: TinySkiaBackend,
     /// Decoded image ownership for the future GPU texture cache. Keeping this
     /// separate from the CPU backend prevents a GPU render from depending on
@@ -127,7 +135,11 @@ impl WgpuBackend {
             frame_resources: Mutex::new(HashMap::new()),
             layer_resources: Mutex::new(HashMap::new()),
             readback_staging: Mutex::new(None),
-            dag_textures: Mutex::new(HashMap::new()),
+            dag_textures: Mutex::new(DagTexturePool::new(
+                crate::render_ir::DEFAULT_DAG_TEXTURE_POOL_MAX_BYTES,
+            )),
+            plan_cache: Mutex::new(crate::render_ir::PlanCache::default()),
+            scheduler: Mutex::new(crate::render_ir::AdaptiveScheduler::new()),
             fallback,
             image_cache: ImageCache::default(),
             video_cache: VideoFrameCache::default(),
@@ -179,6 +191,73 @@ impl WgpuBackend {
     /// Formatted reason for the first fatal device-lost event, if any.
     pub fn device_lost_reason(&self) -> Option<String> {
         self.ctx.device_lost_reason()
+    }
+
+    /// Snapshot of the temporal Render IR plan cache counters.
+    pub fn plan_cache_stats(&self) -> PlanCacheStats {
+        self.plan_cache
+            .lock()
+            .map(|cache| cache.stats())
+            .unwrap_or_default()
+    }
+
+    /// Configure the Render IR plan cache entry and byte budgets.
+    pub fn with_plan_cache_budget(self, max_entries: usize, max_bytes: usize) -> Self {
+        if let Ok(mut cache) = self.plan_cache.lock() {
+            cache.set_limits(max_entries, max_bytes);
+        }
+        self
+    }
+
+    /// Configure the byte budget for pooled multi-pass DAG intermediate textures.
+    pub fn with_dag_texture_budget_bytes(self, max_bytes: u64) -> Self {
+        if let Ok(mut pool) = self.dag_textures.lock() {
+            pool.set_max_bytes(max_bytes);
+        }
+        self
+    }
+
+    /// Current bytes held inside the pooled DAG intermediate texture cache.
+    pub fn dag_texture_pool_bytes(&self) -> u64 {
+        self.dag_textures
+            .lock()
+            .map(|pool| pool.bytes())
+            .unwrap_or(0)
+    }
+
+    /// Cumulative eviction count from the pooled DAG intermediate texture cache.
+    pub fn dag_texture_pool_evictions(&self) -> u64 {
+        self.dag_textures
+            .lock()
+            .map(|pool| pool.evictions())
+            .unwrap_or(0)
+    }
+
+    /// Set a deterministic override or auto mode for CPU vs GPU execution.
+    pub fn with_execution_policy(self, policy: ExecutionPolicy) -> Self {
+        if let Ok(mut sched) = self.scheduler.lock() {
+            sched.set_policy(policy);
+        }
+        self
+    }
+
+    /// Opt in to adaptive CPU/GPU switching based on measured end-to-end timings.
+    pub fn with_adaptive_scheduling(self, enabled: bool) -> Self {
+        if let Ok(mut sched) = self.scheduler.lock() {
+            sched.set_adaptive_enabled(enabled);
+        }
+        self
+    }
+
+    /// Clear cached plans and pooled GPU intermediates, advancing the device
+    /// generation (called after edits or fatal device loss).
+    pub fn invalidate_plan_cache(&self) {
+        if let Ok(mut cache) = self.plan_cache.lock() {
+            cache.invalidate_and_advance_generation();
+        }
+        if let Ok(mut pool) = self.dag_textures.lock() {
+            pool.clear();
+        }
     }
 
     /// Return the number of frames rendered by WGPU and by the CPU fallback,
@@ -484,8 +563,46 @@ impl RasterizerBackend for WgpuBackend {
     }
 
     fn render_frame(&self, scene: &Scene, config: &FrameConfig) -> Result<RgbaImage, RasterError> {
-        let plan = self.compile_render_plan(scene, config)?;
+        if self.ctx.is_device_lost() {
+            self.invalidate_plan_cache();
+        }
+        self.ctx.ensure_device_alive()?;
+        let policy = self
+            .scheduler
+            .lock()
+            .map(|s| s.policy())
+            .unwrap_or(ExecutionPolicy::Auto);
+        if policy == ExecutionPolicy::ForceCpu {
+            return self.fallback.render_frame(scene, config);
+        }
+        let plan = self.compile_render_plan_cached(scene, config)?;
+        let sig = WorkloadSignature::from_plan(&plan);
+        let adaptive_rec = self
+            .scheduler
+            .lock()
+            .map(|s| s.recommend(sig))
+            .unwrap_or(SelectedBackend::Gpu);
+        if adaptive_rec == SelectedBackend::Cpu && !self.is_strict_gpu() {
+            let started = Instant::now();
+            let img = self.fallback.render_frame(scene, config)?;
+            if let Ok(mut sched) = self.scheduler.lock() {
+                sched.record_sample(
+                    sig,
+                    SelectedBackend::Cpu,
+                    started.elapsed().as_nanos() as u64,
+                );
+            }
+            return Ok(img);
+        }
+        let started = Instant::now();
         let (image, _report) = crate::render_ir::RenderExecutor::execute_plan(self, &plan, config)?;
+        if let Ok(mut sched) = self.scheduler.lock() {
+            sched.record_sample(
+                sig,
+                SelectedBackend::Gpu,
+                started.elapsed().as_nanos() as u64,
+            );
+        }
         Ok(image)
     }
 

@@ -346,3 +346,118 @@ impl GpuImageCacheState {
         }
     }
 }
+
+/// Byte-budgeted LRU pool for general multi-pass DAG intermediate textures.
+pub(crate) struct DagTexturePool {
+    entries: HashMap<(u32, u32), Vec<(wgpu::Texture, wgpu::TextureView)>>,
+    lru: std::collections::VecDeque<(u32, u32)>,
+    bytes: u64,
+    max_bytes: u64,
+    evictions: u64,
+}
+
+impl DagTexturePool {
+    const MAX_POOLED_PER_SIZE: usize = 8;
+
+    pub(crate) fn new(max_bytes: u64) -> Self {
+        Self {
+            entries: HashMap::new(),
+            lru: std::collections::VecDeque::new(),
+            bytes: 0,
+            max_bytes: max_bytes.max(1),
+            evictions: 0,
+        }
+    }
+
+    pub(crate) fn set_max_bytes(&mut self, max_bytes: u64) {
+        self.max_bytes = max_bytes.max(1);
+        self.trim_to_budget();
+    }
+
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    pub(crate) fn evictions(&self) -> u64 {
+        self.evictions
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.lru.clear();
+        self.bytes = 0;
+    }
+
+    fn texture_bytes(width: u32, height: u32) -> u64 {
+        u64::from(width) * u64::from(height) * 4
+    }
+
+    pub(crate) fn pop(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Option<(wgpu::Texture, wgpu::TextureView)> {
+        let key = (width, height);
+        let tex = self.entries.get_mut(&key).and_then(Vec::pop)?;
+        let size = Self::texture_bytes(width, height);
+        self.bytes = self.bytes.saturating_sub(size);
+        if self.entries.get(&key).is_some_and(Vec::is_empty) {
+            self.entries.remove(&key);
+            self.lru.retain(|k| k != &key);
+        } else {
+            self.touch(key);
+        }
+        Some(tex)
+    }
+
+    pub(crate) fn push(
+        &mut self,
+        width: u32,
+        height: u32,
+        texture: wgpu::Texture,
+        view: wgpu::TextureView,
+    ) {
+        let size = Self::texture_bytes(width, height);
+        if size > self.max_bytes {
+            return;
+        }
+        let key = (width, height);
+        let list = self.entries.entry(key).or_default();
+        if list.len() >= Self::MAX_POOLED_PER_SIZE {
+            return;
+        }
+        list.push((texture, view));
+        self.bytes = self.bytes.saturating_add(size);
+        self.touch(key);
+        self.trim_to_budget();
+    }
+
+    fn touch(&mut self, key: (u32, u32)) {
+        if self.lru.back() == Some(&key) {
+            return;
+        }
+        if let Some(pos) = self.lru.iter().position(|k| k == &key) {
+            self.lru.remove(pos);
+        }
+        self.lru.push_back(key);
+    }
+
+    fn trim_to_budget(&mut self) {
+        while self.bytes > self.max_bytes {
+            let Some(&oldest_key) = self.lru.front() else {
+                break;
+            };
+            let removed = self.entries.get_mut(&oldest_key).and_then(Vec::pop);
+            if removed.is_some() {
+                self.bytes = self
+                    .bytes
+                    .saturating_sub(Self::texture_bytes(oldest_key.0, oldest_key.1));
+                self.evictions = self.evictions.saturating_add(1);
+            }
+            if self.entries.get(&oldest_key).is_none_or(Vec::is_empty) {
+                self.entries.remove(&oldest_key);
+                self.lru.pop_front();
+            }
+        }
+    }
+}

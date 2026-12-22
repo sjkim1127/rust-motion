@@ -6004,4 +6004,74 @@ fn device_lost_marks_backend_and_returns_error() {
         matches!(gpu_err, RasterError::Init(ref msg) if msg.contains("device lost")),
         "unexpected error: {gpu_err:?}"
     );
+    assert_eq!(gpu.plan_cache_stats().entries, 0);
+    assert_eq!(gpu.dag_texture_pool_bytes(), 0);
+}
+
+#[test]
+fn plan_cache_handles_sequential_reverse_and_random_access() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping plan cache test");
+        return;
+    };
+    let make_scene = |r: u8| Scene {
+        nodes: vec![SceneNode::Rect {
+            x: 8.0,
+            y: 8.0,
+            w: 32.0,
+            h: 24.0,
+            fill: Color::rgb(r, 120, 200),
+            stroke: None,
+            stroke_width: 0.0,
+            corner_radius: 0.0,
+        }],
+    };
+    let scenes = [make_scene(40), make_scene(120), make_scene(200)];
+    let cfg = FrameConfig::new(64, 48, 0, 30.0);
+
+    let sequential: Vec<_> = scenes
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            gpu.render_frame(s, &FrameConfig::new(64, 48, i as u32, 30.0))
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(gpu.plan_cache_stats().misses, 3);
+    assert_eq!(gpu.plan_cache_stats().hits, 0);
+
+    for &idx in &[2usize, 1, 0, 2, 0, 1] {
+        let img = gpu.render_frame(&scenes[idx], &cfg).unwrap();
+        assert_eq!(img.as_raw(), sequential[idx].as_raw());
+    }
+    assert_eq!(gpu.plan_cache_stats().hits, 6);
+    assert_eq!(gpu.plan_cache_stats().misses, 3);
+
+    // ForceCpu override produces equivalent output without disturbing cache.
+    let cpu_forced = WgpuBackend::new()
+        .unwrap()
+        .with_execution_policy(ExecutionPolicy::ForceCpu);
+    let img = cpu_forced.render_frame(&scenes[1], &cfg).unwrap();
+    assert_eq!(img.as_raw(), sequential[1].as_raw());
+}
+
+#[test]
+fn dag_texture_pool_enforces_byte_budget() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping dag texture pool budget test");
+        return;
+    };
+    // Each 64x64 RGBA8 texture is 16,384 bytes; cap at 2 textures.
+    let gpu = gpu.with_dag_texture_budget_bytes(32 * 1024);
+    let (t1, v1) = gpu.create_compute_texture(64, 64, "t1");
+    let (t2, v2) = gpu.create_compute_texture(64, 64, "t2");
+    let (t3, v3) = gpu.create_compute_texture(64, 64, "t3");
+    gpu.release_dag_texture(64, 64, t1, v1);
+    gpu.release_dag_texture(64, 64, t2, v2);
+    gpu.release_dag_texture(64, 64, t3, v3);
+    assert!(gpu.dag_texture_pool_bytes() <= 32 * 1024);
+    assert!(gpu.dag_texture_pool_evictions() >= 1);
+
+    gpu.invalidate_plan_cache();
+    assert_eq!(gpu.dag_texture_pool_bytes(), 0);
 }

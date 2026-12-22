@@ -28,6 +28,25 @@ impl WgpuBackend {
         Ok(lower_scene_to_plan(scene, config, &opts)?)
     }
 
+    /// Look up or lower a validated [`ExecutionPlan`] in the temporal cache.
+    pub(crate) fn compile_render_plan_cached(
+        &self,
+        scene: &Scene,
+        config: &FrameConfig,
+    ) -> Result<Arc<ExecutionPlan>, ExecutionError> {
+        let caps = <Self as RenderExecutor>::capabilities(self);
+        let opts = LowerOptions {
+            max_texture_dimension_2d: caps.max_texture_dimension_2d,
+            capabilities: caps.flags,
+            msaa_samples: SAMPLE_COUNT,
+        };
+        let mut cache = self
+            .plan_cache
+            .lock()
+            .map_err(|_| RasterError::Init("plan cache mutex poisoned".into()))?;
+        Ok(cache.get_or_lower(scene, config, crate::render_ir::ColorSpace::Srgb, &opts)?)
+    }
+
     fn execute_single_raster_with_optional_shaders(
         &self,
         scene: &Scene,

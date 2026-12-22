@@ -663,7 +663,7 @@ impl WgpuBackend {
             .dag_textures
             .lock()
             .ok()
-            .and_then(|mut pool| pool.get_mut(&(width, height)).and_then(Vec::pop));
+            .and_then(|mut pool| pool.pop(width, height));
         let Some((texture, view)) = pooled else {
             return self.create_compute_texture(width, height, label);
         };
@@ -697,13 +697,8 @@ impl WgpuBackend {
         texture: wgpu::Texture,
         view: wgpu::TextureView,
     ) {
-        // Enough for every color resource of one frame's plan at a size.
-        const MAX_POOLED_PER_SIZE: usize = 8;
         if let Ok(mut pool) = self.dag_textures.lock() {
-            let entry = pool.entry((width, height)).or_default();
-            if entry.len() < MAX_POOLED_PER_SIZE {
-                entry.push((texture, view));
-            }
+            pool.push(width, height, texture, view);
         }
     }
 
