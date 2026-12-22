@@ -16,6 +16,7 @@ mod encode;
 #[cfg(feature = "ffmpeg-cli")]
 mod ffmpeg_cli;
 mod frames;
+mod lossless;
 mod still;
 mod streaming;
 

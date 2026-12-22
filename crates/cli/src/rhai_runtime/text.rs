@@ -85,20 +85,62 @@ fn style_color(style: &Map, key: &str) -> RhaiResult<Color> {
     }
 }
 
+/// Parse a Rhai font argument: a path string or an array of ordered fallback paths.
+pub(super) fn parse_font_sources(
+    value: &Dynamic,
+    context: &str,
+    allow_empty: bool,
+) -> RhaiResult<Vec<String>> {
+    if let Ok(path) = value.clone().into_string() {
+        let path = path.trim();
+        if path.is_empty() {
+            if allow_empty {
+                return Ok(Vec::new());
+            }
+            return Err(runtime_error(format!(
+                "{context}: font source path must not be empty"
+            )));
+        }
+        return Ok(vec![path.to_string()]);
+    }
+    if let Ok(items) = value.clone().into_array() {
+        let mut sources = Vec::with_capacity(items.len());
+        for (index, item) in items.into_iter().enumerate() {
+            let path = item.into_string().map_err(|_| {
+                runtime_error(format!(
+                    "{context}: font list entry {index} must be a path string"
+                ))
+            })?;
+            let path = path.trim();
+            if path.is_empty() {
+                return Err(runtime_error(format!(
+                    "{context}: font list entry {index} must not be empty"
+                )));
+            }
+            sources.push(path.to_string());
+        }
+        if sources.is_empty() && !allow_empty {
+            return Err(runtime_error(format!(
+                "{context}: font list must not be empty"
+            )));
+        }
+        return Ok(sources);
+    }
+    Err(runtime_error(format!(
+        "{context}: font must be a path string or an array of path strings"
+    )))
+}
+
 pub(super) fn measure_text_map(
     security: &MediaSecurityPolicy,
     content: &str,
     font_size: FLOAT,
-    font_source: &str,
+    font_sources: &[String],
 ) -> RhaiResult<Map> {
-    let sources = match font_source.trim() {
-        "" => Vec::new(),
-        source => vec![source.to_string()],
-    };
     let metrics = measure_text_line_with_policy(
         content,
         finite_f32("font size", font_size)?,
-        &sources,
+        font_sources,
         security,
     )
     .map_err(|error| runtime_error(format!("failed to measure text: {error}")))?;
@@ -132,27 +174,20 @@ impl SceneBuilder {
                 .as_bool()
                 .map_err(|_| runtime_error("bold must be true or false".into()))?,
         };
+        let font_sources = match style.get("font") {
+            None => Vec::new(),
+            Some(value) => parse_font_sources(value, "text style font", false)?,
+        };
         let start = self.scene.nodes.len();
-        match style.get("font") {
-            None => self.push_text(
-                x,
-                y,
-                content,
-                font_size,
-                color,
-                if bold { 700 } else { 400 },
-            )?,
-            Some(value) => {
-                let font = value
-                    .clone()
-                    .into_immutable_string()
-                    .map_err(|_| runtime_error("font must be a path string".into()))?;
-                self.text_font(x, y, content, font_size, color, font)?;
-                if let Some(SceneNode::Text { font_weight, .. }) = self.scene.nodes.last_mut() {
-                    *font_weight = if bold { 700 } else { 400 };
-                }
-            }
-        }
+        self.push_text_with_sources(
+            x,
+            y,
+            content,
+            font_size,
+            color,
+            if bold { 700 } else { 400 },
+            font_sources,
+        )?;
         self.apply_text_effects(security, start, &effects)
     }
 
@@ -256,16 +291,43 @@ impl SceneBuilder {
         if font_source.is_empty() {
             return Err(runtime_error("font source path must not be empty".into()));
         }
-        self.scene.push(SceneNode::Text {
-            x: finite_f32("x", x)?,
-            y: finite_f32("y", y)?,
-            content: content.into_owned(),
-            font_size: non_negative_f32("font size", font_size)?,
-            color: parse_color(color)?,
-            font_weight: 400,
-            font_sources: vec![font_source.to_string()],
-        });
-        Ok(())
+        self.push_text_with_sources(
+            x,
+            y,
+            content,
+            font_size,
+            color,
+            400,
+            vec![font_source.to_string()],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn text_fonts(
+        &mut self,
+        x: FLOAT,
+        y: FLOAT,
+        content: ImmutableString,
+        font_size: FLOAT,
+        color: &str,
+        font_sources: Vec<String>,
+    ) -> RhaiResult<()> {
+        if font_sources.is_empty() {
+            return Err(runtime_error(
+                "text_fonts requires at least one font source path".into(),
+            ));
+        }
+        let mut fonts = Vec::with_capacity(font_sources.len());
+        for (index, source) in font_sources.into_iter().enumerate() {
+            let trimmed = source.trim();
+            if trimmed.is_empty() {
+                return Err(runtime_error(format!(
+                    "text_fonts font list entry {index} must not be empty"
+                )));
+            }
+            fonts.push(trimmed.to_string());
+        }
+        self.push_text_with_sources(x, y, content, font_size, color, 400, fonts)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -281,17 +343,12 @@ impl SceneBuilder {
         min_font_size: FLOAT,
         max_lines: INT,
         color: &str,
-        font_source: ImmutableString,
+        font_sources: Vec<String>,
         align: &str,
     ) -> RhaiResult<()> {
         if max_lines <= 0 {
             return Err(runtime_error("text box max lines must be positive".into()));
         }
-        let font_sources = if font_source.trim().is_empty() {
-            Vec::new()
-        } else {
-            vec![font_source.trim().to_string()]
-        };
         let mut request = TextBox::new(
             content.into_owned(),
             finite_f32("x", x)?,
@@ -343,6 +400,20 @@ impl SceneBuilder {
         color: &str,
         font_weight: u16,
     ) -> RhaiResult<()> {
+        self.push_text_with_sources(x, y, content, font_size, color, font_weight, Vec::new())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_text_with_sources(
+        &mut self,
+        x: FLOAT,
+        y: FLOAT,
+        content: ImmutableString,
+        font_size: FLOAT,
+        color: &str,
+        font_weight: u16,
+        font_sources: Vec<String>,
+    ) -> RhaiResult<()> {
         self.scene.push(SceneNode::Text {
             x: finite_f32("x", x)?,
             y: finite_f32("y", y)?,
@@ -350,7 +421,7 @@ impl SceneBuilder {
             font_size: non_negative_f32("font size", font_size)?,
             color: parse_color(color)?,
             font_weight,
-            font_sources: Vec::new(),
+            font_sources,
         });
         Ok(())
     }

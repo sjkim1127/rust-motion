@@ -35,6 +35,11 @@ Features marked experimental may evolve across minor releases based on community
 - **Remotion Compatibility Bridge (`rust-motion remotion ...`)**: Delegates bundling and rendering to the official Remotion packages installed in a user project via Node.js. It requires Node.js, Remotion and Remotion's browser prerequisites; the native Rust renderer is not used in this mode. See [Remotion compatibility bridge](../user-guide/remotion-compat.md).
 - **Remotion Transpiler (`rust-motion migrate`)**: Heuristic migration scaffolding for Remotion `.tsx` files.
 - **Experimental CLI flags**: Any argument prefixed or documented with `[EXPERIMENTAL]`.
+- **VEX vector IR (`rust-motion-vex`, `rust-motion vector ...`)**: Typed vector graphics and motion
+  HIR, DSL/JSON front ends, compiler, frame evaluator and VEX v1 binary container. P0 exposes
+  validation, canonical formatting, compilation, inspection and preview-draw evaluation; rendering
+  into the native scene pipeline and the standalone format/SDK are later milestones. The name VEX
+  is a working codename. See [the VEX v1 specification](vex-v1.md).
 
 ### 2.3 Internal Implementation Details
 

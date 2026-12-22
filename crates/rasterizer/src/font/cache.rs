@@ -32,7 +32,7 @@ pub(super) const FONT_SEARCH_PATHS: &[&str] = &[];
 
 /// A loaded, ready-to-use font.
 pub struct FontCache {
-    font: Option<Arc<LoadedFont>>,
+    fonts: Vec<Arc<LoadedFont>>,
     path: Option<String>,
     assets: Mutex<HashMap<String, Arc<LoadedFont>>>,
     pub(super) rasterized: Mutex<HashMap<TextRasterKey, Arc<RenderedText>>>,
@@ -89,8 +89,8 @@ fn warn_missing_glyph(text: &str, fonts: &[Arc<LoadedFont>]) {
         tracing::warn!(
             text = %text.chars().take(40).collect::<String>(),
             "no loaded font has some of these characters, so they render as empty boxes; \
-             the bundled font has no CJK glyphs. Pass a font file to text_font/text_box \
-             or set RUST_MOTION_FONT_PATH"
+             the bundled font has no CJK glyphs. Pass a font chain to text_fonts/text_box \
+             or set RUST_MOTION_FONT_PATH to a list of fallback fonts"
         );
     }
 }
@@ -129,11 +129,12 @@ impl LoadedFont {
         }
     }
 
-    fn from_bytes(bytes: Vec<u8>) -> Result<Self, ab_glyph::InvalidFont> {
-        let raster = FontVec::try_from_vec(bytes.clone())?;
+    fn from_bytes(bytes: Vec<u8>) -> Result<Self, FontDataError> {
+        let decoded = super::webfont::decode_webfont(bytes)?;
+        let raster = FontVec::try_from_vec(decoded.clone()).map_err(FontDataError::InvalidFont)?;
         Ok(Self {
             raster,
-            data: Arc::new(bytes),
+            data: Arc::new(decoded),
         })
     }
 }
@@ -156,6 +157,45 @@ impl FontLoadError {
     }
 }
 
+fn bundled_loaded_font() -> Arc<LoadedFont> {
+    static BUNDLED: OnceLock<Arc<LoadedFont>> = OnceLock::new();
+    BUNDLED
+        .get_or_init(|| {
+            Arc::new(
+                LoadedFont::from_bytes(BUNDLED_FONT.to_vec())
+                    .expect("bundled NotoSans-Regular.ttf is valid"),
+            )
+        })
+        .clone()
+}
+
+/// Split a `RUST_MOTION_FONT_PATH` value into path entries.
+///
+/// `:` and `;` are both accepted as separators. A colon directly after a single leading ASCII
+/// letter is treated as a Windows drive prefix (`C:\fonts\a.ttf`) rather than a separator.
+pub(super) fn split_font_path_list(raw: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut current = String::new();
+    for character in raw.chars() {
+        let drive_prefix = current.len() == 1 && current.as_bytes()[0].is_ascii_alphabetic();
+        let separator = character == ';' || (character == ':' && !drive_prefix);
+        if separator {
+            let trimmed = current.trim();
+            if !trimmed.is_empty() {
+                paths.push(trimmed.to_string());
+            }
+            current.clear();
+        } else {
+            current.push(character);
+        }
+    }
+    let trimmed = current.trim();
+    if !trimmed.is_empty() {
+        paths.push(trimmed.to_string());
+    }
+    paths
+}
+
 impl From<FontLoadError> for RasterError {
     fn from(error: FontLoadError) -> Self {
         let FontLoadError {
@@ -174,37 +214,19 @@ impl From<FontLoadError> for RasterError {
 impl FontCache {
     /// Load a font using a three-step priority order:
     ///
-    /// 1. `RUST_MOTION_FONT_PATH` env var — e.g. `RUST_MOTION_FONT_PATH=/fonts/MyFont.ttf`
+    /// 1. `RUST_MOTION_FONT_PATH` env var — one path or a separator-separated list of fallback
+    ///    fonts (`:` on Unix, `;` on Windows; both are accepted where unambiguous).
     /// 2. Platform system font search paths
     /// 3. Bundled `NotoSans-Regular.ttf` — always succeeds
     ///
     /// This method never returns a cache with `is_loaded() == false`.
     pub fn load() -> Self {
-        // Step 1: environment-variable override
-        if let Ok(path) = std::env::var("RUST_MOTION_FONT_PATH") {
-            let path = path.trim().to_string();
-            if !path.is_empty() {
-                match std::fs::read(&path).and_then(|b| {
-                    LoadedFont::from_bytes(b).map_err(|e| std::io::Error::other(e.to_string()))
-                }) {
-                    Ok(font) => {
-                        tracing::info!(font_path = %path, "Loaded font from RUST_MOTION_FONT_PATH");
-                        return Self {
-                            font: Some(Arc::new(font)),
-                            path: Some(path),
-                            assets: Mutex::new(HashMap::new()),
-                            rasterized: Mutex::new(HashMap::new()),
-                            atlas: Mutex::new(TextAtlas::new(2048, 2048)),
-                            security: MediaSecurityPolicy::default(),
-                        };
-                    }
-                    Err(err) => {
-                        tracing::warn!(
-                            font_path = %path,
-                            error = %err,
-                            "RUST_MOTION_FONT_PATH could not be loaded, falling back"
-                        );
-                    }
+        // Step 1: environment-variable override (single path or fallback chain)
+        if let Ok(raw) = std::env::var("RUST_MOTION_FONT_PATH") {
+            let raw = raw.trim();
+            if !raw.is_empty() {
+                if let Some(cache) = Self::load_override_paths(raw) {
+                    return cache;
                 }
             }
         }
@@ -218,14 +240,10 @@ impl FontCache {
                 if let Ok(bytes) = std::fs::read(path) {
                     if let Ok(font) = LoadedFont::from_bytes(bytes) {
                         tracing::debug!(font_path = %path, "Loaded system font");
-                        return Self {
-                            font: Some(Arc::new(font)),
-                            path: Some(path.to_string()),
-                            assets: Mutex::new(HashMap::new()),
-                            rasterized: Mutex::new(HashMap::new()),
-                            atlas: Mutex::new(TextAtlas::new(2048, 2048)),
-                            security: MediaSecurityPolicy::default(),
-                        };
+                        return Self::with_default_fonts(
+                            vec![Arc::new(font)],
+                            Some(path.to_string()),
+                        );
                     }
                 }
             }
@@ -236,38 +254,93 @@ impl FontCache {
         Self::bundled()
     }
 
+    fn with_default_fonts(fonts: Vec<Arc<LoadedFont>>, path: Option<String>) -> Self {
+        Self {
+            fonts,
+            path,
+            assets: Mutex::new(HashMap::new()),
+            rasterized: Mutex::new(HashMap::new()),
+            atlas: Mutex::new(TextAtlas::new(2048, 2048)),
+            security: MediaSecurityPolicy::default(),
+        }
+    }
+
+    /// Load the fonts named by a `RUST_MOTION_FONT_PATH` value as an ordered fallback chain.
+    ///
+    /// Invalid entries are logged and skipped; returns `None` when no entry could be loaded so
+    /// `load()` can continue with the system-font opt-in or the bundled fallback.
+    fn load_override_paths(raw: &str) -> Option<Self> {
+        // A single path that contains a separator character keeps working.
+        let paths = if std::path::Path::new(raw).is_file() {
+            vec![raw.to_string()]
+        } else {
+            split_font_path_list(raw)
+        };
+        let mut fonts = Vec::new();
+        for path in &paths {
+            let result = std::fs::metadata(path)
+                .and_then(|metadata| {
+                    if !metadata.is_file() {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "font source is not a regular file",
+                        ));
+                    }
+                    if metadata.len() > MAX_FONT_BYTES {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            format!("font exceeds the {MAX_FONT_BYTES} byte safety limit"),
+                        ));
+                    }
+                    std::fs::read(path)
+                })
+                .and_then(|bytes| {
+                    LoadedFont::from_bytes(bytes)
+                        .map_err(|error| std::io::Error::other(error.to_string()))
+                });
+            match result {
+                Ok(font) => fonts.push(Arc::new(font)),
+                Err(error) => tracing::warn!(
+                    font_path = %path,
+                    %error,
+                    "RUST_MOTION_FONT_PATH entry could not be loaded; skipping"
+                ),
+            }
+        }
+        if fonts.is_empty() {
+            tracing::warn!(
+                font_path = %raw,
+                "RUST_MOTION_FONT_PATH could not be loaded, falling back"
+            );
+            return None;
+        }
+        tracing::info!(
+            font_path = %raw,
+            font_count = fonts.len(),
+            "Loaded fonts from RUST_MOTION_FONT_PATH"
+        );
+        Some(Self::with_default_fonts(fonts, Some(raw.to_string())))
+    }
+
     /// Return a `FontCache` loaded with the bundled `NotoSans-Regular.ttf`.
     ///
     /// Unlike [`Self::load`], this skips env-var and system-font discovery and
     /// directly uses the font compiled into the binary. Useful for tests that
     /// need a deterministic font independent of the host machine.
     pub fn bundled() -> Self {
-        let font = LoadedFont::from_bytes(BUNDLED_FONT.to_vec())
-            .expect("bundled NotoSans-Regular.ttf is a valid font");
-        Self {
-            font: Some(Arc::new(font)),
-            path: Some("<bundled:NotoSans-Regular>".into()),
-            assets: Mutex::new(HashMap::new()),
-            rasterized: Mutex::new(HashMap::new()),
-            atlas: Mutex::new(TextAtlas::new(2048, 2048)),
-            security: MediaSecurityPolicy::default(),
-        }
+        Self::with_default_fonts(
+            vec![bundled_loaded_font()],
+            Some("<bundled:NotoSans-Regular>".into()),
+        )
     }
 
     /// Create a FontCache with no font loaded (for tests that verify tofu-box rendering).
     pub fn headless() -> Self {
-        Self {
-            font: None,
-            path: None,
-            assets: Mutex::new(HashMap::new()),
-            rasterized: Mutex::new(HashMap::new()),
-            atlas: Mutex::new(TextAtlas::new(2048, 2048)),
-            security: MediaSecurityPolicy::default(),
-        }
+        Self::with_default_fonts(Vec::new(), None)
     }
 
     pub fn is_loaded(&self) -> bool {
-        self.font.is_some()
+        !self.fonts.is_empty()
     }
 
     pub fn font_path(&self) -> Option<&str> {
@@ -296,8 +369,13 @@ impl FontCache {
 
     /// Register a font from raw bytes under a named key/family.
     pub fn register_font_bytes(&self, name: &str, bytes: Vec<u8>) -> Result<(), RasterError> {
+        if bytes.len() as u64 > MAX_FONT_BYTES {
+            return Err(RasterError::Scene(format!(
+                "font '{name}' exceeds the {MAX_FONT_BYTES} byte safety limit"
+            )));
+        }
         let loaded = LoadedFont::from_bytes(bytes)
-            .map_err(|e| RasterError::Scene(format!("failed to parse font '{name}': {e:?}")))?;
+            .map_err(|e| RasterError::Scene(format!("failed to parse font '{name}': {e}")))?;
         self.assets
             .lock()
             .expect("font cache lock poisoned")
@@ -548,13 +626,11 @@ impl FontCache {
         &self,
         sources: &[String],
     ) -> Result<Vec<Arc<LoadedFont>>, FontLoadError> {
-        let mut fonts = Vec::with_capacity(sources.len() + usize::from(self.font.is_some()));
+        let mut fonts = Vec::with_capacity(sources.len() + self.fonts.len());
         for source in sources {
             fonts.push(self.load_asset(source)?);
         }
-        if let Some(font) = &self.font {
-            fonts.push(font.clone());
-        }
+        fonts.extend(self.fonts.iter().cloned());
         Ok(fonts)
     }
 
@@ -568,14 +644,7 @@ impl FontCache {
             ));
         }
         if path == "<bundled:NotoSans-Regular>" || path.starts_with("<bundled:") {
-            if let Some(font) = &self.font {
-                return Ok(font.clone());
-            }
-            let font = Arc::new(
-                LoadedFont::from_bytes(BUNDLED_FONT.to_vec())
-                    .expect("bundled NotoSans-Regular.ttf is valid"),
-            );
-            return Ok(font);
+            return Ok(bundled_loaded_font());
         }
         if source.contains("://") && !source.starts_with("file://") {
             return Err(FontLoadError::new(
@@ -617,10 +686,7 @@ impl FontCache {
         let bytes =
             std::fs::read(&file).map_err(|error| FontLoadError::new(source, error.to_string()))?;
         let font = Arc::new(LoadedFont::from_bytes(bytes).map_err(|error| {
-            FontLoadError::new(
-                source,
-                format!("unsupported or invalid font data: {error:?}"),
-            )
+            FontLoadError::new(source, format!("unsupported or invalid font data: {error}"))
         })?);
         self.assets
             .lock()
@@ -672,5 +738,143 @@ mod missing_glyph_tests {
         let fonts = FontCache::bundled().font_chain(&[]).expect("bundled font");
         assert!(has_missing_glyph("한글", &fonts));
         assert!(!has_missing_glyph("Latin, \n\u{200D}👍", &fonts));
+    }
+
+    fn fixture(name: &str) -> String {
+        format!("{}/assets/fonts/test/{name}", env!("CARGO_MANIFEST_DIR"))
+    }
+
+    fn latin_fixture() -> String {
+        format!(
+            "{}/assets/fonts/NotoSans-Regular.ttf",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    }
+
+    #[test]
+    fn font_path_list_splits_colon_and_semicolon_with_drive_letters() {
+        assert_eq!(
+            split_font_path_list("/fonts/a.ttf:/fonts/b.ttf"),
+            vec!["/fonts/a.ttf", "/fonts/b.ttf"]
+        );
+        assert_eq!(
+            split_font_path_list(" /fonts/a.ttf ; /fonts/b.ttf "),
+            vec!["/fonts/a.ttf", "/fonts/b.ttf"]
+        );
+        assert_eq!(
+            split_font_path_list("C:\\fonts\\a.ttf;D:\\fonts\\b.ttf"),
+            vec!["C:\\fonts\\a.ttf", "D:\\fonts\\b.ttf"]
+        );
+        assert!(split_font_path_list("  ").is_empty());
+    }
+
+    #[test]
+    fn override_path_with_a_separator_in_its_name_is_one_font() {
+        let directory =
+            std::env::temp_dir().join(format!("rust_motion_font;path_{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let font = directory.join("font.ttf");
+        std::fs::copy(latin_fixture(), &font).unwrap();
+        let cache = FontCache::load_override_paths(font.to_str().unwrap());
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(
+            cache.expect("single font").font_chain(&[]).unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn override_path_chain_falls_back_per_glyph_in_order() {
+        let chain = format!("{}:{}", latin_fixture(), fixture("NotoSansKR-test.ttf"));
+        let cache = FontCache::load_override_paths(&chain).expect("font chain from env value");
+        assert!(cache.is_loaded());
+        let fonts = cache.font_chain(&[]).expect("default chain");
+        assert_eq!(fonts.len(), 2);
+        assert!(!has_missing_glyph("Hello 한글테스트→★", &fonts));
+        assert!(fonts[0].raster.glyph_id('H').0 != 0);
+        assert!(fonts[1].raster.glyph_id('한').0 != 0);
+        let rendered = cache
+            .rasterize("Hello 한글테스트→★", 32.0, &[])
+            .unwrap()
+            .unwrap();
+        assert!(rendered.width > 0 && rendered.height > 0);
+        assert!(rendered.pixels.iter().any(|coverage| *coverage > 0));
+
+        let reverse = format!("{}:{}", fixture("NotoSansKR-test.ttf"), latin_fixture());
+        let reversed = FontCache::load_override_paths(&reverse).expect("reversed chain");
+        let reversed_fonts = reversed.font_chain(&[]).unwrap();
+        assert!(!has_missing_glyph("Hello 한글테스트→★", &reversed_fonts));
+
+        let bundled = FontCache::bundled();
+        assert!(has_missing_glyph("한글", &bundled.font_chain(&[]).unwrap()));
+    }
+
+    #[test]
+    fn explicit_and_env_chains_combine_in_order() {
+        let korean = fixture("NotoSansKR-test.ttf");
+        let cache = FontCache::load_override_paths(&latin_fixture()).expect("latin default");
+        let fonts = cache
+            .font_chain(std::slice::from_ref(&korean))
+            .expect("combined chain");
+        assert_eq!(fonts.len(), 2);
+        assert!(fonts[0].raster.glyph_id('한').0 != 0);
+        assert!(fonts[1].raster.glyph_id('H').0 != 0);
+        assert!(!has_missing_glyph("Hello 한글", &fonts));
+
+        // An explicit bundled sentinel still resolves the bundled font even when a
+        // custom env override is active.
+        let env = FontCache::load_override_paths(&fixture("NotoSansKR-test.ttf")).unwrap();
+        let fonts = env
+            .font_chain(&["<bundled:NotoSans-Regular>".to_string()])
+            .unwrap();
+        assert_eq!(fonts.len(), 2);
+        assert!(fonts[0].raster.glyph_id('H').0 != 0);
+        assert!(fonts[1].raster.glyph_id('한').0 != 0);
+    }
+
+    #[test]
+    fn woff_and_woff2_fixtures_decode_and_match() {
+        let woff = fixture("NotoSans-woff-test.woff");
+        let woff2 = fixture("NotoSans-woff2-test.woff2");
+        let cache = FontCache::headless();
+        let from_woff = cache
+            .rasterize("Hello WOFF2 Test", 32.0, &[woff])
+            .unwrap()
+            .unwrap();
+        let from_woff2 = cache
+            .rasterize("Hello WOFF2 Test", 32.0, &[woff2])
+            .unwrap()
+            .unwrap();
+        assert!(from_woff.width > 0 && from_woff.height > 0);
+        assert_eq!(from_woff.width, from_woff2.width);
+        assert_eq!(from_woff.height, from_woff2.height);
+        assert_eq!(from_woff.pixels, from_woff2.pixels);
+        assert!(from_woff.pixels.iter().any(|coverage| *coverage > 0));
+        assert_eq!(cache.asset_count(), 2);
+    }
+
+    #[test]
+    fn truncated_and_oversized_webfont_headers_are_rejected() {
+        assert!(LoadedFont::from_bytes(b"wOFF".to_vec()).is_err());
+        assert!(LoadedFont::from_bytes(b"wOF2".to_vec()).is_err());
+
+        let mut woff = vec![0_u8; 44];
+        woff[..4].copy_from_slice(b"wOFF");
+        woff[12..14].copy_from_slice(&1_u16.to_be_bytes());
+        woff[16..20].copy_from_slice(&u32::MAX.to_be_bytes());
+        let error = match LoadedFont::from_bytes(woff) {
+            Ok(_) => panic!("oversized WOFF header must be rejected"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("exceeds"), "{error}");
+
+        let mut woff2 = vec![0_u8; 48];
+        woff2[..4].copy_from_slice(b"wOF2");
+        woff2[16..20].copy_from_slice(&u32::MAX.to_be_bytes());
+        let error = match LoadedFont::from_bytes(woff2) {
+            Ok(_) => panic!("oversized WOFF2 header must be rejected"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("exceeds"), "{error}");
     }
 }

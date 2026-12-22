@@ -256,6 +256,54 @@ fn gpu_matches_cpu_for_every_frame_index() {
     }
 }
 
+/// Ordered font fallback chains are per glyph: the GPU text atlas and the CPU
+/// rasterizer must resolve the same face for each grapheme and agree on pixels.
+#[test]
+fn font_fallback_chain_matches_on_cpu_and_gpu() {
+    let Some(gpu) = gpu_or_skip("font_fallback_chain_matches_on_cpu_and_gpu") else {
+        return;
+    };
+    let cpu = TinySkiaBackend::new();
+    let scene = Scene {
+        nodes: vec![
+            background(),
+            SceneNode::Text {
+                x: 16.0,
+                y: 100.0,
+                content: "Hi 한글→★".into(),
+                font_size: 28.0,
+                color: Color::WHITE,
+                font_weight: 400,
+                font_sources: vec![
+                    format!(
+                        "{}/assets/fonts/NotoSans-Regular.ttf",
+                        env!("CARGO_MANIFEST_DIR")
+                    ),
+                    format!(
+                        "{}/assets/fonts/test/NotoSansKR-test.ttf",
+                        env!("CARGO_MANIFEST_DIR")
+                    ),
+                ],
+            },
+        ],
+    };
+    let expected = cpu.render_frame(&scene, &config(0)).unwrap();
+    let actual = gpu.render_frame(&scene, &config(0)).unwrap();
+    let ink = |image: &RgbaImage| {
+        image
+            .pixels()
+            .filter(|pixel| pixel.0[0] > 100 && pixel.0[1] > 100)
+            .count()
+    };
+    assert!(ink(&expected) > 100, "CPU fallback chain should draw ink");
+    assert!(ink(&actual) > 100, "GPU fallback chain should draw ink");
+    let diff = mean_abs_diff(&expected, &actual);
+    assert!(
+        diff <= MEAN_TOLERANCE,
+        "font fallback chain: mean abs diff {diff:.3} exceeds {MEAN_TOLERANCE}"
+    );
+}
+
 #[test]
 fn unsupported_effect_falls_back_to_cpu_with_telemetry() {
     let Some(gpu) = gpu_or_skip("unsupported_effect_falls_back_to_cpu_with_telemetry") else {

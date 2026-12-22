@@ -15,6 +15,9 @@ tiny-skia  = { workspace = true }
 resvg      = { workspace = true, default-features = false }
 svgtypes   = { workspace = true }
 ab_glyph   = { workspace = true }
+woff2-patched = { workspace = true }
+brotli     = { workspace = true }
+flate2     = { workspace = true }
 rustybuzz  = { workspace = true }
 unicode-bidi = { workspace = true }
 unicode-linebreak = { workspace = true }
@@ -42,6 +45,7 @@ rust-motion-plugins  = { workspace = true }
 rust-motion-dng      = { workspace = true }
 rust-motion-inpaint  = { workspace = true }
 rust-motion-h264enc  = { workspace = true }
+rust-motion-rmlc     = { workspace = true }
 rust-motion-hevc     = { workspace = true }
 rust-motion-h264dec  = { workspace = true }
 rust-motion-media-core = { workspace = true }
