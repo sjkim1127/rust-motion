@@ -29,6 +29,26 @@ fn render(ctx, props) {
 
 A helper can also build and return its own `scene()`, which the caller attaches with `group(...)`.
 
+## Groups
+
+```rhai
+out.group(child, x, y, scale, degrees, opacity);
+```
+
+The child is scaled, then turned, both around its own `0.0, 0.0`, and then that point is moved to `x, y`. To scale or turn something around its centre, draw it around `0.0, 0.0`:
+
+```rhai
+fn render(ctx, props) {
+    let out = scene();
+    let card = scene();
+    card.round_rect(-150.0, -90.0, 300.0, 180.0, "#f59e0b", 24.0);
+    out.group(card, 960.0, 540.0, 0.5, 12.0, 1.0); // half size, turned, centred on (960, 540)
+    out
+}
+```
+
+Groups can be nested. The inner group's transform applies first, and its `x, y` are in the outer group's coordinates.
+
 ## Audio and video time
 
 Every media time is in **seconds**, not frames. Convert a frame number with `frame.to_float() / ctx.fps`.
