@@ -49,7 +49,7 @@ reqwest            = { workspace = true }
 serde_json         = { workspace = true }
 futures-util       = "0.3"
 tempfile           = { workspace = true }
-tokio-tungstenite   = "0.29"
+tokio-tungstenite   = "0.30"
 criterion          = { workspace = true }
 
 [[test]]
