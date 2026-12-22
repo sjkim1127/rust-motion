@@ -337,7 +337,7 @@ mod tests {
     use super::{svgpath_to_tiny_skia, try_svgpath_to_tiny_skia};
     use tiny_skia::{Color, FillRule, Paint, Path, PathSegment as Seg, Pixmap, Point, Transform};
 
-    /// The R mark from `assets/logo.svg`, exactly as exported (relative
+    /// The R mark from the first `assets/logo.svg`, exactly as exported (relative
     /// commands, implicit repetition, compact numbers).
     const LOGO_R: &str = "M48 36h107c77 0 121 42 121 105 0 52-28 82-78 96l96 89h-82l-82-81v81H48V36Zm82 62v81h22c28 0 44-13 44-40s-16-41-44-41h-22Z";
 
