@@ -91,7 +91,7 @@ urlencoding       = "2.1"
 image             = "0.25"
 tiny-skia         = "0.12"
 resvg             = { version = "0.51", default-features = false }
-svgtypes          = "0.15"
+svgtypes          = "0.16"
 ab_glyph          = "0.2"
 woff2-patched     = "0.4"
 # Same version and features as woff2-patched, to bound its decompression.
