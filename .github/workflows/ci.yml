@@ -203,7 +203,7 @@ jobs:
           vulkaninfo --summary
 
       - name: GPU backend unit tests
-        run: 'cargo test --locked -p rust-motion-rasterizer --features gpu --lib -- wgpu_backend:: render_ir::'
+        run: 'cargo test --locked -p rust-motion-rasterizer --features gpu --lib -- wgpu_backend:: render_ir:: ${{ runner.os == ''Windows'' && ''--test-threads=1'' || '''' }}'
 
       - name: CPU/GPU parity and differential tests
         run: cargo test --locked -p rust-motion-rasterizer --features gpu --test gpu_cpu_parity --test differential_backends -- --nocapture

@@ -123,6 +123,19 @@ impl HardwareAacEncoder {
     }
 }
 
+/// Native pixel format of an `IOSurface`-backed [`HardwarePixelBuffer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HardwarePixelFormat {
+    /// Packed 8-bit `BGRA8Unorm` (`'BGRA'`).
+    Bgra8,
+    /// Bi-planar 8-bit 4:2:0 video range (`'420v'`).
+    Nv12VideoRange,
+    /// Bi-planar 8-bit 4:2:0 full range (`'420f'`).
+    Nv12FullRange,
+    /// Bi-planar 10-bit 4:2:0 video range (`'x420'`, upper 10 bits of 16-bit samples).
+    P010VideoRange,
+}
+
 /// Hardware/IOSurface-backed pixel buffer suitable for zero-copy Metal rendering & VideoToolbox encoding.
 pub struct HardwarePixelBuffer {
     #[cfg(target_os = "macos")]
@@ -130,6 +143,60 @@ pub struct HardwarePixelBuffer {
 }
 
 impl HardwarePixelBuffer {
+    /// Allocate an `IOSurface`-backed, Metal-compatible `CVPixelBuffer` for `NV12` encoding.
+    pub fn new_nv12(width: u32, height: u32, full_range: bool) -> Result<Self, MediaError> {
+        #[cfg(target_os = "macos")]
+        {
+            let fmt = if full_range {
+                HardwarePixelFormat::Nv12FullRange
+            } else {
+                HardwarePixelFormat::Nv12VideoRange
+            };
+            Ok(Self {
+                inner: videotoolbox::OwnedPixelBuffer::create_iosurface(width, height, fmt)?,
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (width, height, full_range);
+            Err(MediaError::Unsupported(
+                "IOSurface NV12 pixel buffers are only available on macOS".into(),
+            ))
+        }
+    }
+
+    /// Allocate an `IOSurface`-backed, Metal-compatible `CVPixelBuffer` for 10-bit `P010` encoding.
+    pub fn new_p010(width: u32, height: u32) -> Result<Self, MediaError> {
+        #[cfg(target_os = "macos")]
+        {
+            Ok(Self {
+                inner: videotoolbox::OwnedPixelBuffer::create_iosurface(
+                    width,
+                    height,
+                    HardwarePixelFormat::P010VideoRange,
+                )?,
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (width, height);
+            Err(MediaError::Unsupported(
+                "IOSurface P010 pixel buffers are only available on macOS".into(),
+            ))
+        }
+    }
+
+    pub fn pixel_format(&self) -> HardwarePixelFormat {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.pixel_format()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            HardwarePixelFormat::Bgra8
+        }
+    }
+
     pub fn width(&self) -> u32 {
         #[cfg(target_os = "macos")]
         {
@@ -217,6 +284,29 @@ impl MetalTextureCache {
             Ok(BoundMetalTexture {
                 inner: self.inner.bind_bgra8_texture(&pb.inner)?,
             })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = pb;
+            Err(MediaError::Unsupported(
+                "CVMetalTextureCache is only available on macOS".into(),
+            ))
+        }
+    }
+
+    /// Bind both planes of an `NV12` (`R8Unorm` Y, `RG8Unorm` CbCr) or
+    /// `P010` (`R16Unorm` Y, `RG16Unorm` CbCr) `IOSurface` pixel buffer as Metal textures.
+    pub fn bind_biplanar_textures(
+        &self,
+        pb: &HardwarePixelBuffer,
+    ) -> Result<(BoundMetalTexture, BoundMetalTexture), MediaError> {
+        #[cfg(target_os = "macos")]
+        {
+            let (y, uv) = self.inner.bind_biplanar_textures(&pb.inner)?;
+            Ok((
+                BoundMetalTexture { inner: y },
+                BoundMetalTexture { inner: uv },
+            ))
         }
         #[cfg(not(target_os = "macos"))]
         {
