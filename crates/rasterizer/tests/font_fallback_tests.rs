@@ -10,30 +10,21 @@ const HEIGHT: u32 = 96;
 
 fn korean_fixture() -> String {
     format!(
-        "{}/assets/fonts/test/NotoSansKR-test.ttf",
+        "{}/tests/fonts/hangul-slanted.ttf",
         env!("CARGO_MANIFEST_DIR")
     )
 }
 
 fn latin_fixture() -> String {
-    format!(
-        "{}/assets/fonts/NotoSans-Regular.ttf",
-        env!("CARGO_MANIFEST_DIR")
-    )
+    format!("{}/tests/fonts/latin.ttf", env!("CARGO_MANIFEST_DIR"))
 }
 
 fn woff_fixture() -> String {
-    format!(
-        "{}/assets/fonts/test/NotoSans-woff-test.woff",
-        env!("CARGO_MANIFEST_DIR")
-    )
+    format!("{}/tests/fonts/latin.woff", env!("CARGO_MANIFEST_DIR"))
 }
 
 fn woff2_fixture() -> String {
-    format!(
-        "{}/assets/fonts/test/NotoSans-woff2-test.woff2",
-        env!("CARGO_MANIFEST_DIR")
-    )
+    format!("{}/tests/fonts/latin.woff2", env!("CARGO_MANIFEST_DIR"))
 }
 
 fn text_scene(content: &str, font_sources: Vec<String>) -> Scene {
@@ -103,16 +94,28 @@ fn cpu_renders_latin_cjk_and_symbol_chain_per_glyph() {
     assert!(ink_pixels(&chained) > 100, "chained text should draw ink");
     assert!(
         mean_abs_diff(&chained, &bundled_only) > 0.5,
-        "the fallback font should change the CJK/symbol glyphs compared with the bundled Latin-only font"
+        "the fallback font should draw the Hangul instead of the built-in font"
     );
     assert!(
         mean_abs_diff(&chained, &hangul_only) > 0.5,
         "the Latin body should still render with the first font"
     );
-    // Both scripts draw ink when mixed; the bundled font alone cannot cover Hangul.
+}
+
+/// Hangul needs no font file: each syllable gets its own glyph, not the same empty box.
+#[test]
+fn cpu_renders_hangul_with_the_default_fonts() {
+    let backend = TinySkiaBackend::new();
+    let render = |text: &str| {
+        backend
+            .render_frame(&text_scene(text, Vec::new()), &config())
+            .unwrap()
+    };
+    let text = render("가나다");
+    assert!(ink_pixels(&text) > 100, "Hangul should draw ink");
     assert!(
-        ink_pixels(&chained) > ink_pixels(&bundled_only),
-        "the fallback chain should add glyph coverage the bundled font lacks"
+        mean_abs_diff(&text, &render("몸꽃힣")) > 0.1,
+        "different syllables should look different"
     );
 }
 

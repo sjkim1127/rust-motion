@@ -33,7 +33,7 @@ impl TextLayoutEngine {
         }
 
         // 1. Resolve font fallback chain
-        let resolver = FontResolver::new(&self.font_cache, &style.font_sources)?;
+        let resolver = FontResolver::for_text(&self.font_cache, text, &style.font_sources)?;
 
         // 2. UAX #9 Bidirectional segmentation
         let bidi_runs = segment_bidi_runs(text, style.direction);

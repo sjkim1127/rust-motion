@@ -371,6 +371,12 @@ pub enum Commands {
         command: RemotionCommands,
     },
 
+    /// Make font files from the built-in typeface.
+    Font {
+        #[command(subcommand)]
+        command: FontCommands,
+    },
+
     /// Validate, inspect, format, and compile VEX vector graphics and motion IR sources.
     Vector {
         #[command(subcommand)]
@@ -559,6 +565,29 @@ pub enum Commands {
         /// Path to an optional project file or script to load on start.
         #[arg(long, short)]
         project: Option<PathBuf>,
+    },
+}
+
+/// Subcommands of `rust-motion font`.
+#[derive(Subcommand, Debug, Clone, PartialEq)]
+pub enum FontCommands {
+    /// Write a TrueType font with Latin, Greek, Cyrillic, Hangul and common symbols.
+    Build {
+        /// Weight from 100 (thin) to 900 (black); 400 is regular and 700 is bold.
+        #[arg(long, default_value_t = 400, value_parser = clap::value_parser!(u16).range(100..=900))]
+        weight: u16,
+
+        /// Width of the letters in percent, from 60 to 140.
+        #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u16).range(60..=140))]
+        width: u16,
+
+        /// Family name that other programs show.
+        #[arg(long, default_value = "Rust Motion Sans")]
+        name: String,
+
+        /// Output font file.
+        #[arg(long, short, default_value = "RustMotionSans.ttf")]
+        output: PathBuf,
     },
 }
 

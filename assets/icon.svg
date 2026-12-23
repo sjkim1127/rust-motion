@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title id="title">Rust Motion</title>
+  <path fill="#D35427" d="M0 0h512v512H0Z"/>
+  <path fill="#fff" fill-rule="evenodd" transform="translate(54.40 51.20) scale(0.8)" d="M32 64h24V448h-24ZM88 64h40V448h-40ZM152 64H338A124 124 0 0 1 386.25 302.23L472 448H360L280 312H244V448H152ZM244 146V230H338A42 42 0 0 0 338 146Z"/>
+</svg>

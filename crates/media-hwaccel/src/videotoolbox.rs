@@ -57,6 +57,12 @@ const K_CF_NUMBER_SINT32_TYPE: CFNumberType = 3;
 const K_CF_NUMBER_FLOAT32_TYPE: CFNumberType = 5;
 const K_CF_NUMBER_FLOAT64_TYPE: CFNumberType = 6;
 const K_CV_PIXEL_FORMAT_TYPE_32BGRA: OSType = u32::from_be_bytes(*b"BGRA");
+const K_CV_PIXEL_FORMAT_TYPE_420_YP_CB_CR_8_BI_PLANAR_VIDEO_RANGE: OSType =
+    u32::from_be_bytes(*b"420v");
+const K_CV_PIXEL_FORMAT_TYPE_420_YP_CB_CR_8_BI_PLANAR_FULL_RANGE: OSType =
+    u32::from_be_bytes(*b"420f");
+const K_CV_PIXEL_FORMAT_TYPE_420_YP_CB_CR_10_BI_PLANAR_VIDEO_RANGE: OSType =
+    u32::from_be_bytes(*b"x420");
 const K_CM_VIDEO_CODEC_TYPE_H264: CMVideoCodecType = u32::from_be_bytes(*b"avc1");
 const K_CM_VIDEO_CODEC_TYPE_HEVC: CMVideoCodecType = u32::from_be_bytes(*b"hvc1");
 const K_CM_BLOCK_BUFFER_ASSURE_MEMORY_NOW_FLAG: u32 = 1 << 0;
@@ -157,6 +163,9 @@ extern "C" {
     static kCVPixelBufferIOSurfacePropertiesKey: CFStringRef;
     static kCVPixelBufferMetalCompatibilityKey: CFStringRef;
     static kCVMetalTextureUsage: CFStringRef;
+    static kCVImageBufferColorPrimariesKey: CFStringRef;
+    static kCVImageBufferTransferFunctionKey: CFStringRef;
+    static kCVImageBufferYCbCrMatrixKey: CFStringRef;
     static kCVImageBufferColorPrimaries_ITU_R_709_2: CFStringRef;
     static kCVImageBufferColorPrimaries_ITU_R_2020: CFStringRef;
     static kCVImageBufferColorPrimaries_SMPTE_C: CFStringRef;
@@ -191,6 +200,12 @@ extern "C" {
     fn CVPixelBufferGetBytesPerRow(pixel_buffer: CVPixelBufferRef) -> usize;
     fn CVPixelBufferGetBaseAddress(pixel_buffer: CVPixelBufferRef) -> *mut c_void;
     fn CVPixelBufferGetIOSurface(pixel_buffer: CVPixelBufferRef) -> *mut c_void;
+    fn CVBufferSetAttachment(
+        buffer: CVImageBufferRef,
+        key: CFStringRef,
+        value: CFTypeRef,
+        attachment_mode: u32,
+    );
     fn CVMetalTextureCacheCreate(
         allocator: CFAllocatorRef,
         cache_attributes: CFDictionaryRef,
@@ -704,6 +719,7 @@ impl VtEncoder {
             pb,
             width: self.width,
             height: self.height,
+            format: crate::HardwarePixelFormat::Bgra8,
         })
     }
 
@@ -1369,18 +1385,121 @@ pub struct OwnedPixelBuffer {
     pb: CVPixelBufferRef,
     width: u32,
     height: u32,
+    format: crate::HardwarePixelFormat,
 }
 
 // SAFETY: CoreVideo pixel buffers are reference-counted CF objects safe to transfer between threads.
 unsafe impl Send for OwnedPixelBuffer {}
 
 impl OwnedPixelBuffer {
+    /// Allocate an `IOSurface`-backed, Metal-compatible `CVPixelBuffer`.
+    /// Bi-planar 4:2:0 formats (`NV12`, `P010`) require even non-zero dimensions.
+    pub fn create_iosurface(
+        width: u32,
+        height: u32,
+        format: crate::HardwarePixelFormat,
+    ) -> Result<Self, MediaError> {
+        if width == 0 || height == 0 {
+            return Err(MediaError::InvalidConfig(
+                "hardware pixel buffer dimensions must be non-zero".into(),
+            ));
+        }
+        let os_type = match format {
+            crate::HardwarePixelFormat::Bgra8 => K_CV_PIXEL_FORMAT_TYPE_32BGRA,
+            crate::HardwarePixelFormat::Nv12VideoRange => {
+                if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+                    return Err(MediaError::InvalidConfig(format!(
+                        "NV12 pixel buffer requires even dimensions, got {width}x{height}"
+                    )));
+                }
+                K_CV_PIXEL_FORMAT_TYPE_420_YP_CB_CR_8_BI_PLANAR_VIDEO_RANGE
+            }
+            crate::HardwarePixelFormat::Nv12FullRange => {
+                if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+                    return Err(MediaError::InvalidConfig(format!(
+                        "NV12 pixel buffer requires even dimensions, got {width}x{height}"
+                    )));
+                }
+                K_CV_PIXEL_FORMAT_TYPE_420_YP_CB_CR_8_BI_PLANAR_FULL_RANGE
+            }
+            crate::HardwarePixelFormat::P010VideoRange => {
+                if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+                    return Err(MediaError::InvalidConfig(format!(
+                        "P010 pixel buffer requires even dimensions, got {width}x{height}"
+                    )));
+                }
+                K_CV_PIXEL_FORMAT_TYPE_420_YP_CB_CR_10_BI_PLANAR_VIDEO_RANGE
+            }
+        };
+        let mut pb: CVPixelBufferRef = null_mut();
+        // SAFETY: Valid CoreFoundation attributes requesting an IOSurface-backed Metal-compatible buffer.
+        unsafe {
+            let empty_dict = cf_dict(&[])?;
+            let fmt_num = cf_num_i32(os_type as i32)?;
+            let width_num = cf_num_i32(width as i32)?;
+            let height_num = cf_num_i32(height as i32)?;
+            let attrs = cf_dict(&[
+                (kCVPixelBufferPixelFormatTypeKey, fmt_num.as_ptr()),
+                (kCVPixelBufferWidthKey, width_num.as_ptr()),
+                (kCVPixelBufferHeightKey, height_num.as_ptr()),
+                (kCVPixelBufferIOSurfacePropertiesKey, empty_dict.as_ptr()),
+                (kCVPixelBufferMetalCompatibilityKey, kCFBooleanTrue),
+            ])?;
+            let rc = CVPixelBufferCreate(
+                null(),
+                width as usize,
+                height as usize,
+                os_type,
+                attrs.as_ptr(),
+                &mut pb,
+            );
+            if rc != 0 || pb.is_null() {
+                return Err(MediaError::Codec(format!(
+                    "CVPixelBufferCreate({format:?}, {width}x{height}) failed with CVReturn {rc}"
+                )));
+            }
+            if !matches!(format, crate::HardwarePixelFormat::Bgra8) {
+                // Tag bi-planar buffers explicitly as BT.709 so VideoToolbox does not assume
+                // BT.601 at SD resolutions (<= 480p/576p).
+                const K_CV_ATTACHMENT_MODE_SHOULD_PROPAGATE: u32 = 1;
+                CVBufferSetAttachment(
+                    pb,
+                    kCVImageBufferColorPrimariesKey,
+                    kCVImageBufferColorPrimaries_ITU_R_709_2,
+                    K_CV_ATTACHMENT_MODE_SHOULD_PROPAGATE,
+                );
+                CVBufferSetAttachment(
+                    pb,
+                    kCVImageBufferTransferFunctionKey,
+                    kCVImageBufferTransferFunction_ITU_R_709_2,
+                    K_CV_ATTACHMENT_MODE_SHOULD_PROPAGATE,
+                );
+                CVBufferSetAttachment(
+                    pb,
+                    kCVImageBufferYCbCrMatrixKey,
+                    kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+                    K_CV_ATTACHMENT_MODE_SHOULD_PROPAGATE,
+                );
+            }
+        }
+        Ok(Self {
+            pb,
+            width,
+            height,
+            format,
+        })
+    }
+
     pub fn width(&self) -> u32 {
         self.width
     }
 
     pub fn height(&self) -> u32 {
         self.height
+    }
+
+    pub fn pixel_format(&self) -> crate::HardwarePixelFormat {
+        self.format
     }
 
     /// Underlying `IOSurfaceRef` pointer (non-null when backed by IOSurface).
@@ -1471,6 +1590,58 @@ impl MetalTextureCache {
         pb: &OwnedPixelBuffer,
     ) -> Result<BoundMetalTexture, MediaError> {
         const MTL_PIXEL_FORMAT_BGRA8_UNORM: usize = 80;
+        self.bind_plane_texture(
+            pb,
+            0,
+            MTL_PIXEL_FORMAT_BGRA8_UNORM,
+            pb.width as usize,
+            pb.height as usize,
+        )
+    }
+
+    /// Bind both planes of a bi-planar `NV12` (`R8Unorm` Y + `RG8Unorm` CbCr) or
+    /// `P010` (`R16Unorm` Y + `RG16Unorm` CbCr) `IOSurface` `CVPixelBuffer` as Metal textures.
+    pub fn bind_biplanar_textures(
+        &self,
+        pb: &OwnedPixelBuffer,
+    ) -> Result<(BoundMetalTexture, BoundMetalTexture), MediaError> {
+        const MTL_PIXEL_FORMAT_R8_UNORM: usize = 10;
+        const MTL_PIXEL_FORMAT_R16_UNORM: usize = 20;
+        const MTL_PIXEL_FORMAT_RG8_UNORM: usize = 30;
+        const MTL_PIXEL_FORMAT_RG16_UNORM: usize = 60;
+        let (y_fmt, uv_fmt) = match pb.format {
+            crate::HardwarePixelFormat::Nv12VideoRange
+            | crate::HardwarePixelFormat::Nv12FullRange => {
+                (MTL_PIXEL_FORMAT_R8_UNORM, MTL_PIXEL_FORMAT_RG8_UNORM)
+            }
+            crate::HardwarePixelFormat::P010VideoRange => {
+                (MTL_PIXEL_FORMAT_R16_UNORM, MTL_PIXEL_FORMAT_RG16_UNORM)
+            }
+            crate::HardwarePixelFormat::Bgra8 => {
+                return Err(MediaError::InvalidConfig(
+                    "bind_biplanar_textures requires an NV12 or P010 pixel buffer".into(),
+                ));
+            }
+        };
+        let y_tex = self.bind_plane_texture(pb, 0, y_fmt, pb.width as usize, pb.height as usize)?;
+        let uv_tex = self.bind_plane_texture(
+            pb,
+            1,
+            uv_fmt,
+            (pb.width / 2) as usize,
+            (pb.height / 2) as usize,
+        )?;
+        Ok((y_tex, uv_tex))
+    }
+
+    fn bind_plane_texture(
+        &self,
+        pb: &OwnedPixelBuffer,
+        plane_index: usize,
+        mtl_pixel_format: usize,
+        width: usize,
+        height: usize,
+    ) -> Result<BoundMetalTexture, MediaError> {
         let mut cv_tex: CVMetalTextureRef = null_mut();
         // SAFETY: `self.cache` and `pb.pb` are valid non-null CoreVideo handles.
         let rc = unsafe {
@@ -1479,16 +1650,16 @@ impl MetalTextureCache {
                 self.cache,
                 pb.pb,
                 null(),
-                MTL_PIXEL_FORMAT_BGRA8_UNORM,
-                pb.width as usize,
-                pb.height as usize,
-                0,
+                mtl_pixel_format,
+                width,
+                height,
+                plane_index,
                 &mut cv_tex,
             )
         };
         if rc != 0 || cv_tex.is_null() {
             return Err(MediaError::Codec(format!(
-                "CVMetalTextureCacheCreateTextureFromImage failed with CVReturn {rc}"
+                "CVMetalTextureCacheCreateTextureFromImage(plane={plane_index}) failed with CVReturn {rc}"
             )));
         }
         // SAFETY: `cv_tex` was just retained and created cleanly.

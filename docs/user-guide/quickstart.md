@@ -6,7 +6,7 @@ Get up and running with Rust Motion in under 5 minutes.
 
 ## 1. System Requirements
 
-- **Rust**: 1.80 or newer (for building from source or Rust development).
+- **Rust**: Not required for the prebuilt binary. Building from source needs Rust 1.92 or newer.
 - **FFmpeg & FFprobe**: Not required. H.264 MP4 output and H.264/HEVC MP4 input are built in. Only the optional `ffmpeg-cli` build uses them, for VP9, AV1, ProRes, GIF and WebM/MKV (see [Codec and container support](media-support.md)).
 - **Node.js**: (Optional) 18+ only if using the experimental `--backend browser`.
 
@@ -14,18 +14,32 @@ Get up and running with Rust Motion in under 5 minutes.
 
 ## 2. Installation
 
-### Option A: Cargo CLI (Recommended for Rust & Agents)
+### Option A: Prebuilt binary (recommended)
 
 ```bash
-cargo install --locked rust-motion-cli
+# macOS and Linux x86-64; installs to ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/rust-motion/rust-motion/main/scripts/install.sh | bash
+
+# Or with Homebrew
+brew install rust-motion/tap/rust-motion
 ```
+
+On Windows, download `rust-motion-cli-windows-x86_64.zip` from the [latest release](https://github.com/rust-motion/rust-motion/releases/latest).
 
 Verify your installation:
 ```bash
 rust-motion --version
 ```
 
-### Option B: Python Package
+### Option B: Build from crates.io
+
+This compiles the CLI and takes several minutes:
+
+```bash
+cargo install --locked rust-motion-cli
+```
+
+### Option C: Python Package
 
 ```bash
 pip install rust-motion

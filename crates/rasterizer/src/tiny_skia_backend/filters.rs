@@ -959,25 +959,96 @@ pub(crate) fn apply_filter(
     Ok(())
 }
 
-pub(crate) fn pixmap_to_surface(pixmap: &Pixmap) -> rust_motion_raster::Surface {
-    use rust_motion_color::{ColorMode, PixelFormat, SampleType};
-    use rust_motion_geom::Rect;
-    let w = pixmap.width() as i32;
-    let h = pixmap.height() as i32;
-    let rect = Rect::new(0, 0, w, h);
-    let mut straight = vec![0u8; (w * h * 4) as usize];
-    for (src_px, dst_px) in pixmap.pixels().iter().zip(straight.chunks_exact_mut(4)) {
-        let a = src_px.alpha();
-        if a > 0 {
-            let inv_a = 255.0 / a as f32;
-            dst_px[0] = (src_px.red() as f32 * inv_a).round().min(255.0) as u8;
-            dst_px[1] = (src_px.green() as f32 * inv_a).round().min(255.0) as u8;
-            dst_px[2] = (src_px.blue() as f32 * inv_a).round().min(255.0) as u8;
-            dst_px[3] = a;
-        } else {
-            dst_px.fill(0);
+fn photo_filter_halo(params: &rust_motion_algo::FilterParams) -> Option<i32> {
+    match params {
+        rust_motion_algo::FilterParams::UnsharpMask { radius, .. }
+        | rust_motion_algo::FilterParams::SmartSharpen { radius, .. }
+        | rust_motion_algo::FilterParams::HighPass { radius } => {
+            if !radius.is_finite() || *radius < 0.0 {
+                return None;
+            }
+            Some((*radius * 3.0).ceil() as i32 + 1)
+        }
+        rust_motion_algo::FilterParams::SurfaceBlur { radius, .. } => {
+            if !radius.is_finite() || *radius < 0.0 {
+                return None;
+            }
+            Some(radius.ceil() as i32 + 1)
+        }
+        _ => None,
+    }
+}
+
+fn non_transparent_bbox(pixmap: &Pixmap) -> Option<(u32, u32, u32, u32)> {
+    let w = pixmap.width() as usize;
+    let h = pixmap.height() as usize;
+    let data = pixmap.data();
+    let row_bytes = w * 4;
+    let mut min_x = w;
+    let mut min_y = h;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    for y in 0..h {
+        let row = &data[y * row_bytes..(y + 1) * row_bytes];
+        let mut row_min = w;
+        let mut row_max = 0usize;
+        for x in 0..w {
+            if row[x * 4 + 3] != 0 {
+                row_min = x;
+                break;
+            }
+        }
+        if row_min < w {
+            for x in (row_min..w).rev() {
+                if row[x * 4 + 3] != 0 {
+                    row_max = x + 1;
+                    break;
+                }
+            }
+            min_x = min_x.min(row_min);
+            max_x = max_x.max(row_max);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y + 1);
         }
     }
+    (min_x < max_x && min_y < max_y).then_some((
+        min_x as u32,
+        min_y as u32,
+        max_x as u32,
+        max_y as u32,
+    ))
+}
+
+fn extract_straight_subrect(
+    pixmap: &Pixmap,
+    x0: u32,
+    y0: u32,
+    rw: u32,
+    rh: u32,
+) -> rust_motion_raster::Surface {
+    use rust_motion_color::{ColorMode, PixelFormat, SampleType};
+    use rust_motion_geom::Rect;
+    let full_w = pixmap.width() as usize;
+    let data = pixmap.data();
+    let mut straight = vec![0u8; (rw * rh * 4) as usize];
+    for ly in 0..rh as usize {
+        let src_start = ((y0 as usize + ly) * full_w + x0 as usize) * 4;
+        let src_row = &data[src_start..src_start + rw as usize * 4];
+        let dst_row = &mut straight[ly * rw as usize * 4..(ly + 1) * rw as usize * 4];
+        for (src_px, dst_px) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
+            let a = src_px[3];
+            if a == 255 {
+                dst_px.copy_from_slice(src_px);
+            } else if a > 0 {
+                let inv_a = 255.0 / f32::from(a);
+                dst_px[0] = (f32::from(src_px[0]) * inv_a).round().min(255.0) as u8;
+                dst_px[1] = (f32::from(src_px[1]) * inv_a).round().min(255.0) as u8;
+                dst_px[2] = (f32::from(src_px[2]) * inv_a).round().min(255.0) as u8;
+                dst_px[3] = a;
+            }
+        }
+    }
+    let rect = Rect::new(0, 0, rw as i32, rh as i32);
     rust_motion_raster::Surface::from_interleaved(
         PixelFormat::new(ColorMode::Rgb, SampleType::U8, true),
         rect,
@@ -985,24 +1056,53 @@ pub(crate) fn pixmap_to_surface(pixmap: &Pixmap) -> rust_motion_raster::Surface 
     )
 }
 
+fn write_straight_subrect_into_pixmap(
+    surface: &rust_motion_raster::Surface,
+    pixmap: &mut Pixmap,
+    x0: u32,
+    y0: u32,
+    rw: u32,
+    rh: u32,
+) {
+    use rust_motion_geom::Rect;
+    let rect = Rect::new(0, 0, rw as i32, rh as i32);
+    let bytes = surface.to_interleaved(rect);
+    let full_w = pixmap.width() as usize;
+    let data = pixmap.data_mut();
+    for ly in 0..rh as usize {
+        let src_row = &bytes[ly * rw as usize * 4..(ly + 1) * rw as usize * 4];
+        let dst_start = ((y0 as usize + ly) * full_w + x0 as usize) * 4;
+        let dst_row = &mut data[dst_start..dst_start + rw as usize * 4];
+        for (src_px, dst_px) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
+            let a = src_px[3];
+            if a == 255 {
+                dst_px.copy_from_slice(src_px);
+            } else if a == 0 {
+                dst_px.fill(0);
+            } else {
+                // Exact rounded premultiply: 255 is odd, so c*a/255 never lands on .5.
+                let au = u32::from(a);
+                dst_px[0] = ((u32::from(src_px[0]) * au + 127) / 255) as u8;
+                dst_px[1] = ((u32::from(src_px[1]) * au + 127) / 255) as u8;
+                dst_px[2] = ((u32::from(src_px[2]) * au + 127) / 255) as u8;
+                dst_px[3] = a;
+            }
+        }
+    }
+}
+
+pub(crate) fn pixmap_to_surface(pixmap: &Pixmap) -> rust_motion_raster::Surface {
+    extract_straight_subrect(pixmap, 0, 0, pixmap.width(), pixmap.height())
+}
+
 pub(crate) fn surface_to_pixmap(
     surface: &rust_motion_raster::Surface,
     width: u32,
     height: u32,
 ) -> Result<Pixmap, RasterError> {
-    use rust_motion_geom::Rect;
-    let rect = Rect::new(0, 0, width as i32, height as i32);
-    let bytes = surface.to_interleaved(rect);
     let mut pixmap = Pixmap::new(width, height)
         .ok_or_else(|| RasterError::Scene("failed to allocate Pixmap".into()))?;
-    for (src_px, dst_px) in bytes.chunks_exact(4).zip(pixmap.pixels_mut()) {
-        let a = src_px[3] as f32 / 255.0;
-        let r = ((src_px[0] as f32 / 255.0) * a * 255.0).round() as u8;
-        let g = ((src_px[1] as f32 / 255.0) * a * 255.0).round() as u8;
-        let b = ((src_px[2] as f32 / 255.0) * a * 255.0).round() as u8;
-        *dst_px = tiny_skia::PremultipliedColorU8::from_rgba(r, g, b, src_px[3])
-            .unwrap_or(tiny_skia::PremultipliedColorU8::TRANSPARENT);
-    }
+    write_straight_subrect_into_pixmap(surface, &mut pixmap, 0, 0, width, height);
     Ok(pixmap)
 }
 
@@ -1016,11 +1116,22 @@ pub fn apply_photo_filter(
     if w == 0 || h == 0 {
         return Ok(());
     }
-    let rect = Rect::new(0, 0, w as i32, h as i32);
-    let surf = pixmap_to_surface(pixmap);
+    let (x0, y0, rw, rh) = if let Some(halo) = photo_filter_halo(params) {
+        let Some((bx0, by0, bx1, by1)) = non_transparent_bbox(pixmap) else {
+            return Ok(());
+        };
+        let x0 = bx0.saturating_sub(halo.max(0) as u32);
+        let y0 = by0.saturating_sub(halo.max(0) as u32);
+        let x1 = bx1.saturating_add(halo.max(0) as u32).min(w);
+        let y1 = by1.saturating_add(halo.max(0) as u32).min(h);
+        (x0, y0, x1 - x0, y1 - y0)
+    } else {
+        (0, 0, w, h)
+    };
+    let rect = Rect::new(0, 0, rw as i32, rh as i32);
+    let surf = extract_straight_subrect(pixmap, x0, y0, rw, rh);
     let out_surf = rust_motion_algo::apply_in(&surf, params, rect, rect, None, rect);
-    let new_pixmap = surface_to_pixmap(&out_surf, w, h)?;
-    pixmap.data_mut().copy_from_slice(new_pixmap.data());
+    write_straight_subrect_into_pixmap(&out_surf, pixmap, x0, y0, rw, rh);
     Ok(())
 }
 
@@ -1058,60 +1169,128 @@ pub(crate) fn box_blur(pixmap: &mut Pixmap, radius: usize) {
     }
     let width = pixmap.width() as usize;
     let height = pixmap.height() as usize;
+    let row_bytes = width * 4;
     let kernel = (radius * 2 + 1) as u32;
+    // Exact unsigned division via multiply-shift: for `kernel <= 257` and
+    // `sum <= 255 * kernel`, `sum * (kernel - 1) < 2^32`, so
+    // `((sum as u64 * recip) >> 32) == sum / kernel` for every valid input.
+    let recip = (1u64 << 32).div_ceil(u64::from(kernel));
+    let div_k = |sum: u32| ((u64::from(sum) * recip) >> 32) as u8;
+    // Avoid nested rayon fan-out when the caller is already rendering frames in
+    // parallel on the rayon pool; inside a worker, a single sequential pass
+    // removes lock/steal contention and redundant window seeding.
+    let in_rayon_worker = rayon::current_thread_index().is_some();
+
     let source = pixmap.data().to_vec();
     let mut horizontal = vec![0_u8; source.len()];
 
-    horizontal
-        .par_chunks_exact_mut(width * 4)
-        .enumerate()
-        .for_each(|(y, row)| {
-            let mut sums = [0_u32; 4];
-            for x in 0..=radius.min(width - 1) {
-                let index = (y * width + x) * 4;
-                for channel in 0..4 {
-                    sums[channel] += u32::from(source[index + channel]);
-                }
+    let blur_h_row = |y: usize, row: &mut [u8]| {
+        let mut sums = [0_u32; 4];
+        for x in 0..=radius.min(width - 1) {
+            let index = (y * width + x) * 4;
+            for channel in 0..4 {
+                sums[channel] += u32::from(source[index + channel]);
             }
+        }
+        for x in 0..width {
+            let offset = x * 4;
+            row[offset] = div_k(sums[0]);
+            row[offset + 1] = div_k(sums[1]);
+            row[offset + 2] = div_k(sums[2]);
+            row[offset + 3] = div_k(sums[3]);
+            if x >= radius {
+                let remove = (y * width + x - radius) * 4;
+                sums[0] -= u32::from(source[remove]);
+                sums[1] -= u32::from(source[remove + 1]);
+                sums[2] -= u32::from(source[remove + 2]);
+                sums[3] -= u32::from(source[remove + 3]);
+            }
+            if x + radius + 1 < width {
+                let add = (y * width + x + radius + 1) * 4;
+                sums[0] += u32::from(source[add]);
+                sums[1] += u32::from(source[add + 1]);
+                sums[2] += u32::from(source[add + 2]);
+                sums[3] += u32::from(source[add + 3]);
+            }
+        }
+    };
+
+    if in_rayon_worker || height <= 64 {
+        for (y, row) in horizontal.chunks_exact_mut(row_bytes).enumerate() {
+            blur_h_row(y, row);
+        }
+    } else {
+        horizontal
+            .par_chunks_exact_mut(row_bytes)
+            .enumerate()
+            .for_each(|(y, row)| blur_h_row(y, row));
+    }
+
+    let blur_v_band = |y0: usize, band: &mut [u8]| {
+        let band_h = band.len() / row_bytes;
+        let mut sums = vec![[0_u32; 4]; width];
+
+        // Seed sliding window for the first row of this band once.
+        let init_start = y0.saturating_sub(radius);
+        let init_end = y0.saturating_add(radius).min(height - 1);
+        for sy in init_start..=init_end {
+            let src_row = &horizontal[sy * row_bytes..(sy + 1) * row_bytes];
             for x in 0..width {
-                let offset = x * 4;
-                for channel in 0..4 {
-                    row[offset + channel] = (sums[channel] / kernel) as u8;
-                }
-                if x >= radius {
-                    let remove = (y * width + x - radius) * 4;
-                    for channel in 0..4 {
-                        sums[channel] -= u32::from(source[remove + channel]);
+                let o = x * 4;
+                sums[x][0] += u32::from(src_row[o]);
+                sums[x][1] += u32::from(src_row[o + 1]);
+                sums[x][2] += u32::from(src_row[o + 2]);
+                sums[x][3] += u32::from(src_row[o + 3]);
+            }
+        }
+
+        // Slide row-major: sequential reads/writes and O(1) work per pixel.
+        for local_y in 0..band_h {
+            let y = y0 + local_y;
+            let dst_row = &mut band[local_y * row_bytes..(local_y + 1) * row_bytes];
+            for x in 0..width {
+                let o = x * 4;
+                dst_row[o] = div_k(sums[x][0]);
+                dst_row[o + 1] = div_k(sums[x][1]);
+                dst_row[o + 2] = div_k(sums[x][2]);
+                dst_row[o + 3] = div_k(sums[x][3]);
+            }
+            if local_y + 1 < band_h {
+                if y >= radius {
+                    let rem_y = y - radius;
+                    let rem_row = &horizontal[rem_y * row_bytes..(rem_y + 1) * row_bytes];
+                    for x in 0..width {
+                        let o = x * 4;
+                        sums[x][0] -= u32::from(rem_row[o]);
+                        sums[x][1] -= u32::from(rem_row[o + 1]);
+                        sums[x][2] -= u32::from(rem_row[o + 2]);
+                        sums[x][3] -= u32::from(rem_row[o + 3]);
                     }
                 }
-                if x + radius + 1 < width {
-                    let add = (y * width + x + radius + 1) * 4;
-                    for channel in 0..4 {
-                        sums[channel] += u32::from(source[add + channel]);
+                let add_y = y + radius + 1;
+                if add_y < height {
+                    let add_row = &horizontal[add_y * row_bytes..(add_y + 1) * row_bytes];
+                    for x in 0..width {
+                        let o = x * 4;
+                        sums[x][0] += u32::from(add_row[o]);
+                        sums[x][1] += u32::from(add_row[o + 1]);
+                        sums[x][2] += u32::from(add_row[o + 2]);
+                        sums[x][3] += u32::from(add_row[o + 3]);
                     }
                 }
             }
-        });
+        }
+    };
 
     let output = pixmap.data_mut();
-    output
-        .par_chunks_exact_mut(width * 4)
-        .enumerate()
-        .for_each(|(y, row)| {
-            for x in 0..width {
-                let mut sums = [0_u32; 4];
-                let start_y = y.saturating_sub(radius);
-                let end_y = y.saturating_add(radius).min(height - 1);
-                for sample_y in start_y..=end_y {
-                    let index = (sample_y * width + x) * 4;
-                    for channel in 0..4 {
-                        sums[channel] += u32::from(horizontal[index + channel]);
-                    }
-                }
-                let offset = x * 4;
-                for channel in 0..4 {
-                    row[offset + channel] = (sums[channel] / kernel) as u8;
-                }
-            }
-        });
+    if in_rayon_worker || height < 256 {
+        blur_v_band(0, output);
+    } else {
+        let bands = rayon::current_num_threads().clamp(1, 8);
+        let band_rows = height.div_ceil(bands).max(128);
+        output
+            .par_chunks_mut(band_rows * row_bytes)
+            .enumerate()
+            .for_each(|(band_idx, band)| blur_v_band(band_idx * band_rows, band));
+    }
 }

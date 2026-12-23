@@ -98,29 +98,34 @@ impl PreparedComposition for PreparedTitleCard {
 If you are generating videos dynamically or using AI agents, write a Rhai script (`my_video.rhai`):
 
 ```rhai
-fn render(frame, props, ctx) {
-    let title = props.title || "Rust Motion 1.0";
-    let progress = interpolate(frame, [0, 45], [0.0, 1.0]);
+fn render(ctx, props) {
+    let width = ctx.width.to_float();
+    let height = ctx.height.to_float();
+    let frame = ctx.frame.to_float();
+    let title = props.title ?? "Hello, Rust Motion!";
 
-    let scene = new_scene();
+    let out = scene();
 
     // Background
-    scene.rect(0.0, 0.0, ctx.width, ctx.height, rgb(18, 18, 24));
+    out.rect(0.0, 0.0, width, height, "#121218");
 
-    // Animated Card
-    let y_offset = interpolate(frame, [0, 30], [ctx.height, (ctx.height - 200.0) / 2.0]);
-    scene.rect(
-        (ctx.width - 600.0) / 2.0,
-        y_offset,
-        600.0,
-        200.0,
-        rgba(255, 255, 255, 240),
-        12.0 // corner radius
-    );
+    // The card slides up from below the frame during the first 30 frames
+    let card_w = 900.0;
+    let card_h = 240.0;
+    let x = (width - card_w) / 2.0;
+    let y = interpolate(frame, 0.0, 30.0, height, (height - card_h) / 2.0);
+    out.round_rect(x, y, card_w, card_h, "#f4f4f8", 24.0);
 
-    return scene;
+    // The title is centred on the card
+    let size = 64.0;
+    let text = measure_text(title, size);
+    out.text_bold(x + (card_w - text.width) / 2.0, y + card_h / 2.0 + size / 3.0, title, size, "#121218");
+
+    out
 }
 ```
+
+Coordinates and sizes are floats, so integers such as `ctx.width` are converted with `.to_float()`. See the [Rhai script reference](rhai.md) for the drawing functions.
 
 Create a props file `props.json`:
 ```json
@@ -133,7 +138,7 @@ Create a props file `props.json`:
 
 ## 4. Validating and Rendering
 
-Validate the script and props before spending GPU/CPU cycles:
+Check the script syntax and the props file first. This does not run the script, so a call to a function that does not exist is only reported when rendering:
 
 ```bash
 rust-motion validate --script my_video.rhai --props props.json --json
@@ -142,12 +147,13 @@ rust-motion validate --script my_video.rhai --props props.json --json
 Render to video:
 
 ```bash
-# Render to MP4
 rust-motion render --script my_video.rhai --props props.json -o out.mp4
+```
 
-# Render to WebM with VP9
+VP9 (WebM) and animated GIF output need a build with the optional `ffmpeg-cli` feature and FFmpeg on `PATH`:
+
+```bash
+cargo install --locked rust-motion-cli --features ffmpeg-cli
 rust-motion render --script my_video.rhai --props props.json --codec vp9 -o out.webm
-
-# Render to Animated GIF
 rust-motion render --script my_video.rhai --props props.json --codec gif -o out.gif
 ```

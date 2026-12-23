@@ -191,19 +191,13 @@ fn gpu_scenes() -> Vec<(&'static str, fn(u32) -> Scene)> {
     ]
 }
 
-/// A scene the GPU path does not implement, so it must fall back to the CPU.
+/// A scene the GPU path cannot isolate into a bounded island, so it must fall
+/// back whole-frame to the CPU (canvas-coordinate distortion filter).
 fn unsupported_filter_scene(frame: u32) -> Scene {
     Scene {
         nodes: vec![
             background(),
-            layer(
-                vec![SceneFilter::UnsharpMask {
-                    amount: 1.0,
-                    radius: 2.0,
-                    threshold: 0.0,
-                }],
-                frame,
-            ),
+            layer(vec![SceneFilter::Twirl { angle: 45.0 }], frame),
         ],
     }
 }
@@ -260,7 +254,26 @@ fn gpu_matches_cpu_for_every_frame_index() {
 /// rasterizer must resolve the same face for each grapheme and agree on pixels.
 #[test]
 fn font_fallback_chain_matches_on_cpu_and_gpu() {
-    let Some(gpu) = gpu_or_skip("font_fallback_chain_matches_on_cpu_and_gpu") else {
+    let fixture = |name: &str| format!("{}/tests/fonts/{name}", env!("CARGO_MANIFEST_DIR"));
+    assert_text_parity(
+        "font_fallback_chain_matches_on_cpu_and_gpu",
+        "Hi 한글→★",
+        vec![fixture("latin.ttf"), fixture("hangul-slanted.ttf")],
+    );
+}
+
+/// The built-in Hangul and symbol font is drawn from the same outlines on both backends.
+#[test]
+fn generated_font_matches_on_cpu_and_gpu() {
+    assert_text_parity(
+        "generated_font_matches_on_cpu_and_gpu",
+        "뷁 러스트 ✓→",
+        Vec::new(),
+    );
+}
+
+fn assert_text_parity(test: &str, content: &str, font_sources: Vec<String>) {
+    let Some(gpu) = gpu_or_skip(test) else {
         return;
     };
     let cpu = TinySkiaBackend::new();
@@ -270,20 +283,11 @@ fn font_fallback_chain_matches_on_cpu_and_gpu() {
             SceneNode::Text {
                 x: 16.0,
                 y: 100.0,
-                content: "Hi 한글→★".into(),
+                content: content.into(),
                 font_size: 28.0,
                 color: Color::WHITE,
                 font_weight: 400,
-                font_sources: vec![
-                    format!(
-                        "{}/assets/fonts/NotoSans-Regular.ttf",
-                        env!("CARGO_MANIFEST_DIR")
-                    ),
-                    format!(
-                        "{}/assets/fonts/test/NotoSansKR-test.ttf",
-                        env!("CARGO_MANIFEST_DIR")
-                    ),
-                ],
+                font_sources,
             },
         ],
     };
@@ -295,12 +299,12 @@ fn font_fallback_chain_matches_on_cpu_and_gpu() {
             .filter(|pixel| pixel.0[0] > 100 && pixel.0[1] > 100)
             .count()
     };
-    assert!(ink(&expected) > 100, "CPU fallback chain should draw ink");
-    assert!(ink(&actual) > 100, "GPU fallback chain should draw ink");
+    assert!(ink(&expected) > 100, "{test}: the CPU should draw ink");
+    assert!(ink(&actual) > 100, "{test}: the GPU should draw ink");
     let diff = mean_abs_diff(&expected, &actual);
     assert!(
         diff <= MEAN_TOLERANCE,
-        "font fallback chain: mean abs diff {diff:.3} exceeds {MEAN_TOLERANCE}"
+        "{test}: mean abs diff {diff:.3} exceeds {MEAN_TOLERANCE}"
     );
 }
 
