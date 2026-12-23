@@ -29,7 +29,7 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
 | **GIF Animations** | Supported | Supported | Supported | Frame-indexed playback |
 | **Audio Keyframes & Mixing** | Supported | Supported (mixed on the CPU) | Supported | Mixed in Rust, encoded as AAC-LC into MP4 |
 | **Filter Effects** | All filters | Opacity, Brightness, Contrast, Saturation, Grayscale, Invert, HueRotate, Tint, Duotone, ColorGrading, Vignette, and a single Blur; other filters render that frame on the CPU | Supported | See section 3.2 |
-| **Transforms (Rotate, Scale, 3D)** | Supported | 2D transforms; `Scene3D` renders on the CPU; top-level `FractalNoise` is generated on the GPU | Supported | 2D affine transforms |
+| **Transforms (Rotate, Scale, 3D)** | Supported | 2D transforms; `Scene3D` viewports are drawn on the GPU (see 3.2); top-level `FractalNoise` is generated on the GPU | Supported | 2D affine transforms |
 
 ---
 
@@ -53,6 +53,7 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
   - Layer effects are encoded back to back and the host waits only for the final readback.
   - In `render_stream`, frames with layer effects or bounded CPU islands are pipelined like plain frames: the stream submits the frame's passes, queues the copy into a ring readback buffer and moves on to the next frame, so readback overlaps later work. Intermediate textures are pooled per frame size; a pooled texture is cleared when the pass that first writes it does not cover all of it. Bounded CPU islands of such frames render on worker threads, several frames at a time, and each frame goes to the GPU when its islands are ready.
   - A top-level `FractalNoise` node is a compute pass, not a CPU island: the shader ports the CPU generator (same hashes, octaves and rounding), so the GPU and CPU agree to within one level per channel.
+  - `Scene3D` viewports are drawn on the GPU from the same draw data as the CPU reference rasterizer: reverse Z, 4× MSAA resolved into the viewport's own texture, the reference shading model and shadow maps in a depth array. The multisampled attachments and shadow maps are kept between frames, and a frame uploads only its own geometry, lights and materials. Each viewport is its own pass, composited over what is behind it, also when it sits in groups or opaque layers. The CPU draws it instead when it is rotated, skewed or flipped by a group, or shares a translucent, masked, clipped, filtered, shadowed or blended layer with other content; inside a layer that costs a bounded CPU island.
 - **Selection policy**:
   - `--backend native` (the default) always uses the CPU rasterizer, which is the deterministic reference.
   - `--backend auto` uses the GPU when a hardware adapter initializes and renders on the native backend otherwise. A software adapter (lavapipe, WARP, SwiftShader) counts as unavailable. When `auto` settles for the CPU it prints the reason to stderr and reports it as `backend_fallback_reason` in the `--json` render result.
@@ -60,7 +61,7 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
   - `rust-motion doctor` and `rust-motion inspect --backends` show the adapter, graphics API, device type and driver.
 - **Per-frame CPU fallback**: scenes the GPU path does not implement are rendered by the CPU rasterizer on worker threads while later frames continue, and the frames reach the encoder in order. Every such frame is counted (`cpu_fallback_frames` in the render statistics) with the last reason available as `last_cpu_fallback_reason()`. A scene is rendered on the CPU entirely when it contains any of:
   - a layer filter other than those in the capability matrix, or a layer shadow;
-  - `Scene3D`, `AnimatedStroke` or `VectorShape` nodes, or `FractalNoise` inside a group or layer;
+  - `AnimatedStroke` or `VectorShape` nodes, `FractalNoise` inside a group or layer, or a group that rotates, skews or flips a `Scene3D` viewport;
   - a blend mode other than Normal, Multiply, Screen, Darken and Lighten;
   - a frame larger than the adapter's maximum texture size.
   A scene that falls back on every frame renders at CPU speed, and on the GPU path those frames use worker threads instead of the native backend's frame-parallel renderer, so `--backend native` can be faster for such compositions. Check `cpu_fallback_frames` before choosing.

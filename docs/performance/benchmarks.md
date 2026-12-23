@@ -34,7 +34,7 @@ cargo run --release -p rust-motion-rasterizer --features gpu --example gpu_profi
     --resolutions 720p,1080p,4k --frames 30 --runs 3 --out gpu-bench.json
 ```
 
-- **Scenes**: vector shapes, text, images, a GPU blur layer, a GPU color effect, GPU fractal noise, a bounded CPU island (`Scene3D`) and a whole-frame CPU fallback. `--scenes` picks a subset.
+- **Scenes**: vector shapes, text, images, a GPU blur layer, a GPU color effect, GPU fractal noise, a native `Scene3D` viewport and a whole-frame CPU fallback. `--scenes` picks a subset.
 - **Runs**: each scene and resolution gets a cold run on fresh backends (GPU device creation is reported apart as `init_ms`), then `--runs` warm runs paired with the same inputs. Pairs alternate which backend goes first. The GPU side goes through `render_stream`, like `--backend gpu`. The CPU side renders frames in parallel on every core, like `--backend native`.
 - **Per run**: wall-clock FPS, frame-time p50/p95, upload and readback bytes, GPU frame coverage, fallback categories, CPU island area, GPU execution time from timestamp queries when the adapter has them, and the full stage profile.
 - **Stages**: `stages_p50_ms` gives the per-frame p50 of each host-side stage. `scene_compile` is turning the scene into draw lists or a pass plan, `encode_submit` is recording and submitting GPU commands, `cpu_render` is CPU fallback and island rendering, and `submission_wait` is waiting for the GPU. Stages of frames in flight overlap, so they need not add up to the frame interval.

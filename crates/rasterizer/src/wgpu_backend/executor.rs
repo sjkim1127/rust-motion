@@ -834,13 +834,22 @@ impl WgpuBackend {
                     gpu_passes += 1;
                 }
 
-                // Lowering only emits this for executors with `SCENE_3D`.
-                PassOp::Scene3D { .. } => {
-                    return Err(ExecutionError::UnsupportedCapability {
-                        backend: "wgpu",
-                        pass: pid,
-                        missing: vec!["scene_3d"],
-                    });
+                PassOp::Scene3D { scene, viewport } => {
+                    let Some(Surface::GpuTexture(dst_surf)) = surfaces.get(&dst_id) else {
+                        return Err(ExecutionError::SubmissionFailed {
+                            pass: pid,
+                            reason: "Scene3D destination is not a color surface".into(),
+                        });
+                    };
+                    let frame = crate::scene3d::prepare::prepare(scene, viewport);
+                    if (frame.width, frame.height) != (dst_surf.width, dst_surf.height) {
+                        return Err(ExecutionError::SubmissionFailed {
+                            pass: pid,
+                            reason: "3D viewport does not match its target".into(),
+                        });
+                    }
+                    self.scene3d.draw(&self.ctx, &frame, &dst_surf.view)?;
+                    gpu_passes += 1;
                 }
 
                 PassOp::CpuIsland {
@@ -1263,7 +1272,8 @@ impl RenderExecutor for WgpuBackend {
             .union(CapabilityFlags::COMPUTE_PASS)
             .union(CapabilityFlags::COPY_OP)
             .union(CapabilityFlags::CPU_ISLAND)
-            .union(CapabilityFlags::PROCEDURAL_NOISE);
+            .union(CapabilityFlags::PROCEDURAL_NOISE)
+            .union(CapabilityFlags::SCENE_3D);
         if self.ctx.supports_timestamp_queries {
             flags = flags.union(CapabilityFlags::TIMESTAMP_QUERY);
         }

@@ -10,6 +10,7 @@ pub(crate) mod metrics;
 pub(crate) mod noise;
 pub(crate) mod pipeline;
 pub(crate) mod resources;
+pub(crate) mod scene3d;
 pub(crate) mod submit;
 pub(crate) mod types;
 
@@ -72,6 +73,8 @@ pub struct WgpuBackend {
     /// byte-budgeted LRU pool. Allocating them per frame cost an 8K blur
     /// several 132 MB allocations a frame.
     dag_textures: Mutex<DagTexturePool>,
+    /// Pipelines and pooled targets of the native Scene3D pass.
+    scene3d: scene3d::GpuScene3D,
     /// Temporal LRU cache mapping complete canonical scene keys to lowered
     /// Render IR execution plans.
     plan_cache: Mutex<crate::render_ir::PlanCache>,
@@ -138,6 +141,7 @@ impl WgpuBackend {
             dag_textures: Mutex::new(DagTexturePool::new(
                 crate::render_ir::DEFAULT_DAG_TEXTURE_POOL_MAX_BYTES,
             )),
+            scene3d: scene3d::GpuScene3D::default(),
             plan_cache: Mutex::new(crate::render_ir::PlanCache::default()),
             scheduler: Mutex::new(crate::render_ir::AdaptiveScheduler::new()),
             fallback,
@@ -258,6 +262,7 @@ impl WgpuBackend {
         if let Ok(mut pool) = self.dag_textures.lock() {
             pool.clear();
         }
+        self.scene3d.clear();
     }
 
     /// Return the number of frames rendered by WGPU and by the CPU fallback,
