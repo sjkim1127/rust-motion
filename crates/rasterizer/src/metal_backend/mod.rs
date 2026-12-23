@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 mod raster2d;
+mod scene3d;
 
 use image::RgbaImage;
 use metal::foreign_types::{ForeignType, ForeignTypeRef};
@@ -424,6 +425,7 @@ pub struct MetalComputeExecutor {
     device: Device,
     queue: CommandQueue,
     raster2d_pipeline: raster2d::MetalRaster2dPipeline,
+    scene3d: scene3d::MetalScene3d,
     box_blur_pipeline: ComputePipelineState,
     color_matrix_pipeline: ComputePipelineState,
     lut3d_pipeline: ComputePipelineState,
@@ -488,6 +490,7 @@ impl MetalComputeExecutor {
             device,
             queue,
             raster2d_pipeline,
+            scene3d: Default::default(),
             box_blur_pipeline,
             color_matrix_pipeline,
             lut3d_pipeline,
@@ -926,13 +929,20 @@ impl MetalComputeExecutor {
                     self.upload_rgba(&dst.texture, dw, dh, pm.data());
                 }
 
-                // Lowering only emits this for executors with `SCENE_3D`.
-                PassOp::Scene3D { .. } => {
-                    return Err(ExecutionError::UnsupportedCapability {
-                        backend: caps.backend_name,
-                        pass: pid,
-                        missing: vec!["scene_3d"],
-                    });
+                PassOp::Scene3D { scene, viewport } => {
+                    let dst =
+                        surfaces
+                            .get(&dst_id)
+                            .ok_or_else(|| ExecutionError::SubmissionFailed {
+                                pass: pid,
+                                reason: "Scene3D destination missing".into(),
+                            })?;
+                    let cmd = pending_cmd
+                        .get_or_insert_with(|| self.queue.new_command_buffer().to_owned());
+                    self.scene3d
+                        .encode(&self.device, cmd, dst.texture.as_ref(), scene, viewport)
+                        .map_err(|reason| ExecutionError::SubmissionFailed { pass: pid, reason })?;
+                    report.gpu_passes += 1;
                 }
 
                 // Lowering only emits this for executors with `PROCEDURAL_NOISE`.
@@ -1564,7 +1574,8 @@ impl RenderExecutor for MetalComputeExecutor {
                 .union(CapabilityFlags::COMPUTE_PASS)
                 .union(CapabilityFlags::COPY_OP)
                 .union(CapabilityFlags::CPU_ISLAND)
-                .union(CapabilityFlags::RASTER_EXTENDED),
+                .union(CapabilityFlags::RASTER_EXTENDED)
+                .union(CapabilityFlags::SCENE_3D),
             max_texture_dimension_2d: 16_384,
             supported_formats: vec![
                 PixelFormat::Rgba8Unorm,
