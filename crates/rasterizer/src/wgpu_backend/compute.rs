@@ -38,15 +38,21 @@ struct ColorMatrixParams {
 // cost pixels x radius.
 const BLUR_SEGMENT: i32 = 64;
 
-// Byte value of the pixel `index` along the blur axis of `line`, or zero
-// outside the image (edge taps count as transparent, as the CPU reference does).
-fn blur_tap(index: i32, line: i32, axis_len: i32, horizontal: bool) -> vec4<u32> {
+// Byte value of the pixel `index` along the blur axis of `line`.
+// Bit 1 of `blur_params.axis` selects edge-repeat clamping (matching
+// `algo::blur::box_blur` for `BoxBlur` radius > 4); otherwise out-of-bounds
+// taps are transparent zero (matching `tiny_skia` Gaussian/small box blur).
+fn blur_tap(index: i32, line: i32, axis_len: i32, horizontal: bool, clamp_edge: bool) -> vec4<u32> {
+    var clamped = index;
     if index < 0 || index >= axis_len {
-        return vec4<u32>(0u);
+        if !clamp_edge {
+            return vec4<u32>(0u);
+        }
+        clamped = clamp(index, 0, axis_len - 1);
     }
-    var coord = vec2<i32>(index, line);
+    var coord = vec2<i32>(clamped, line);
     if !horizontal {
-        coord = vec2<i32>(line, index);
+        coord = vec2<i32>(line, clamped);
     }
     let px = textureLoad(src_tex, coord, 0);
     return vec4<u32>(round(clamp(px, vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0));
@@ -57,7 +63,8 @@ fn blur_tap(index: i32, line: i32, axis_len: i32, horizontal: bool) -> vec4<u32>
 // pixels in both passes.
 @compute @workgroup_size(8, 8, 1)
 fn cs_box_blur(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let horizontal = blur_params.axis == 0u;
+    let horizontal = (blur_params.axis & 1u) == 0u;
+    let clamp_edge = (blur_params.axis & 2u) != 0u;
     var axis_len = i32(blur_params.width);
     var lines = blur_params.height;
     var segment = gid.x;
@@ -78,7 +85,7 @@ fn cs_box_blur(@builtin(global_invocation_id) gid: vec3<u32>) {
     let kernel = vec4<u32>(2u * blur_params.radius + 1u);
     var acc = vec4<u32>(0u);
     for (var i = start - r; i <= start + r; i = i + 1) {
-        acc = acc + blur_tap(i, row, axis_len, horizontal);
+        acc = acc + blur_tap(i, row, axis_len, horizontal, clamp_edge);
     }
     for (var i = start; i < end; i = i + 1) {
         let out_f = vec4<f32>(acc / kernel) / 255.0;
@@ -87,7 +94,7 @@ fn cs_box_blur(@builtin(global_invocation_id) gid: vec3<u32>) {
             coord = vec2<i32>(row, i);
         }
         textureStore(dst_tex, coord, out_f);
-        acc = acc + blur_tap(i + r + 1, row, axis_len, horizontal) - blur_tap(i - r, row, axis_len, horizontal);
+        acc = acc + blur_tap(i + r + 1, row, axis_len, horizontal, clamp_edge) - blur_tap(i - r, row, axis_len, horizontal, clamp_edge);
     }
 }
 
@@ -306,6 +313,510 @@ struct Lut3dUniforms {
     _pad2: f32,
 }
 
+const APPLY_MASK_WGSL: &str = r#"
+struct ApplyMaskParams {
+    width: u32,
+    height: u32,
+    mode: u32,
+    _pad0: u32,
+};
+
+@group(0) @binding(0) var am_src_tex: texture_2d<f32>;
+@group(0) @binding(1) var am_mask_tex: texture_2d<f32>;
+@group(0) @binding(2) var am_dst_tex: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(3) var<uniform> am_params: ApplyMaskParams;
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_apply_mask(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if gid.x >= am_params.width || gid.y >= am_params.height {
+        return;
+    }
+    let coord = vec2<i32>(gid.xy);
+    let src = textureLoad(am_src_tex, coord, 0);
+    let mpx = textureLoad(am_mask_tex, coord, 0);
+    var factor: f32;
+    switch am_params.mode {
+        case 1u: {
+            // AlphaInverted
+            factor = 1.0 - clamp(mpx.a, 0.0, 1.0);
+        }
+        case 2u: {
+            // Luminance (matches tiny-skia MaskType::Luminance on premultiplied bytes)
+            factor = clamp(dot(mpx.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+        }
+        case 3u: {
+            // LuminanceInverted (matches tiny_skia_backend::render_node)
+            if mpx.a <= 0.0 {
+                factor = 1.0;
+            } else {
+                let inv_rgb = vec3<f32>(1.0) - clamp(mpx.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+                factor = clamp(dot(inv_rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+            }
+        }
+        default: {
+            // Alpha
+            factor = clamp(mpx.a, 0.0, 1.0);
+        }
+    }
+    textureStore(am_dst_tex, coord, src * factor);
+}
+"#;
+
+const EXTRA_FX_WGSL: &str = r#"
+struct ShadowTintParams {
+    width: u32,
+    height: u32,
+    _pad0: u32,
+    _pad1: u32,
+    // r, g, b, a in 0..=1
+    color: vec4<f32>,
+};
+
+@group(0) @binding(0) var st_src_tex: texture_2d<f32>;
+@group(0) @binding(1) var st_dst_tex: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(2) var<uniform> st_params: ShadowTintParams;
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_shadow_tint(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if gid.x >= st_params.width || gid.y >= st_params.height {
+        return;
+    }
+    let coord = vec2<i32>(gid.xy);
+    let src_a = clamp(textureLoad(st_src_tex, coord, 0).a, 0.0, 1.0);
+    let alpha = floor(src_a * st_params.color.a * 255.0) / 255.0;
+    let rgb = floor(st_params.color.rgb * alpha * 255.0) / 255.0;
+    textureStore(st_dst_tex, coord, vec4<f32>(rgb, alpha));
+}
+
+struct ChromaticAberrationParams {
+    width: u32,
+    height: u32,
+    dx: f32,
+    dy: f32,
+};
+
+@group(0) @binding(0) var ca_src_tex: texture_2d<f32>;
+@group(0) @binding(1) var ca_dst_tex: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(2) var<uniform> ca_params: ChromaticAberrationParams;
+
+fn ca_sample_channel(x: f32, y: f32, w: i32, h: i32, ch: u32) -> f32 {
+    if x < 0.0 || x > f32(w - 1) || y < 0.0 || y > f32(h - 1) {
+        return 0.0;
+    }
+    let x0 = i32(floor(x));
+    let y0 = i32(floor(y));
+    let x1 = min(x0 + 1, w - 1);
+    let y1 = min(y0 + 1, h - 1);
+    let fx = x - floor(x);
+    let fy = y - floor(y);
+    let p00 = textureLoad(ca_src_tex, vec2<i32>(x0, y0), 0)[ch];
+    let p10 = textureLoad(ca_src_tex, vec2<i32>(x1, y0), 0)[ch];
+    let p01 = textureLoad(ca_src_tex, vec2<i32>(x0, y1), 0)[ch];
+    let p11 = textureLoad(ca_src_tex, vec2<i32>(x1, y1), 0)[ch];
+    let top = p00 * (1.0 - fx) + p10 * fx;
+    let bot = p01 * (1.0 - fx) + p11 * fx;
+    return top * (1.0 - fy) + bot * fy;
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_chromatic_aberration(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if gid.x >= ca_params.width || gid.y >= ca_params.height {
+        return;
+    }
+    let w = i32(ca_params.width);
+    let h = i32(ca_params.height);
+    let fx = f32(gid.x);
+    let fy = f32(gid.y);
+    let center = textureLoad(ca_src_tex, vec2<i32>(gid.xy), 0);
+    let a_r = ca_sample_channel(fx - ca_params.dx, fy - ca_params.dy, w, h, 3u);
+    let a_g = center.a;
+    let a_b = ca_sample_channel(fx + ca_params.dx, fy + ca_params.dy, w, h, 3u);
+    let alpha = max(max(a_r, a_g), a_b);
+    if alpha <= 0.0 {
+        textureStore(ca_dst_tex, vec2<i32>(gid.xy), vec4<f32>(0.0));
+        return;
+    }
+    let r = clamp(ca_sample_channel(fx - ca_params.dx, fy - ca_params.dy, w, h, 0u), 0.0, alpha);
+    let g = clamp(center.g, 0.0, alpha);
+    let b = clamp(ca_sample_channel(fx + ca_params.dx, fy + ca_params.dy, w, h, 2u), 0.0, alpha);
+    textureStore(ca_dst_tex, vec2<i32>(gid.xy), vec4<f32>(r, g, b, clamp(alpha, 0.0, 1.0)));
+}
+"#;
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct ShadowTintUniforms {
+    width: u32,
+    height: u32,
+    _pad0: u32,
+    _pad1: u32,
+    color: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct ChromaticAberrationUniforms {
+    width: u32,
+    height: u32,
+    dx: f32,
+    dy: f32,
+}
+
+pub(crate) struct ExtraFxPipelines {
+    pub(crate) shadow_tint_pipeline: wgpu::ComputePipeline,
+    pub(crate) chromatic_aberration_pipeline: wgpu::ComputePipeline,
+}
+
+const PHOTO_FX_WGSL: &str = r#"
+struct DistortParams {
+    width: u32,
+    height: u32,
+    mode: u32,
+    _pad0: u32,
+    param0: f32,
+    param1: f32,
+    _pad1: f32,
+    _pad2: f32,
+};
+
+@group(0) @binding(0) var dist_src_tex: texture_2d<f32>;
+@group(0) @binding(1) var dist_dst_tex: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(2) var<uniform> dist_params: DistortParams;
+
+fn load_straight_clamped(tex: texture_2d<f32>, x: i32, y: i32, w: i32, h: i32) -> vec4<f32> {
+    let cx = clamp(x, 0, w - 1);
+    let cy = clamp(y, 0, h - 1);
+    let px = textureLoad(tex, vec2<i32>(cx, cy), 0);
+    if px.a <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(clamp(px.rgb / px.a, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(px.a, 0.0, 1.0));
+}
+
+fn sample_straight_repeat(tex: texture_2d<f32>, sx: f32, sy: f32, w: i32, h: i32) -> vec4<f32> {
+    let fx0 = sx - 0.5;
+    let fy0 = sy - 0.5;
+    let x0 = i32(floor(fx0));
+    let y0 = i32(floor(fy0));
+    let tx = fx0 - floor(fx0);
+    let ty = fy0 - floor(fy0);
+    let p00 = load_straight_clamped(tex, x0, y0, w, h);
+    let p10 = load_straight_clamped(tex, x0 + 1, y0, w, h);
+    let p01 = load_straight_clamped(tex, x0, y0 + 1, w, h);
+    let p11 = load_straight_clamped(tex, x0 + 1, y0 + 1, w, h);
+    let w00 = (1.0 - tx) * (1.0 - ty);
+    let w10 = tx * (1.0 - ty);
+    let w01 = (1.0 - tx) * ty;
+    let w11 = tx * ty;
+    let a = p00.a * w00 + p10.a * w10 + p01.a * w01 + p11.a * w11;
+    if a <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    let rgb_pre = p00.rgb * (p00.a * w00) + p10.rgb * (p10.a * w10) + p01.rgb * (p01.a * w01) + p11.rgb * (p11.a * w11);
+    return vec4<f32>(clamp(rgb_pre, vec3<f32>(0.0), vec3<f32>(a)), clamp(a, 0.0, 1.0));
+}
+
+fn sphere_1d(rn: f32, a: f32) -> f32 {
+    var mapped: f32;
+    if a >= 0.0 {
+        mapped = asin(clamp(rn, 0.0, 1.0)) * 2.0 / 3.14159265;
+    } else {
+        mapped = sin(rn * 1.57079633);
+    }
+    return rn + abs(a) * (mapped - rn);
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_distort(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if gid.x >= dist_params.width || gid.y >= dist_params.height {
+        return;
+    }
+    let w = i32(dist_params.width);
+    let h = i32(dist_params.height);
+    let wf = f32(dist_params.width);
+    let hf = f32(dist_params.height);
+    let cx = wf * 0.5;
+    let cy = hf * 0.5;
+    let rr = min(wf, hf) * 0.5;
+    let x = f32(gid.x) + 0.5;
+    let y = f32(gid.y) + 0.5;
+    let dx = x - cx;
+    let dy = y - cy;
+    var sx = x;
+    var sy = y;
+    switch dist_params.mode {
+        case 1u: {
+            // Pinch
+            let r = sqrt(dx * dx + dy * dy);
+            if r > 0.0 && r < rr {
+                let rs = rr * pow(r / rr, 1.0 - dist_params.param0 * 0.5);
+                sx = cx + dx * rs / r;
+                sy = cy + dy * rs / r;
+            }
+        }
+        case 2u: {
+            // Spherize (Normal)
+            let r = sqrt(dx * dx + dy * dy);
+            if r > 0.0 && r < rr {
+                let rs = rr * sphere_1d(r / rr, dist_params.param0);
+                sx = cx + dx * rs / r;
+                sy = cy + dy * rs / r;
+            }
+        }
+        case 3u: {
+            // Ripple
+            let amp = dist_params.param0;
+            let len = max(dist_params.param1, 1.0);
+            sx = x + amp * sin(6.28318531 * y / len);
+            sy = y + amp * sin(6.28318531 * x / len);
+        }
+        default: {
+            // Twirl
+            let r = sqrt(dx * dx + dy * dy);
+            if r < rr && rr > 0.0 {
+                let t = dist_params.param0 * (1.0 - r / rr);
+                let s = sin(t);
+                let c = cos(t);
+                sx = cx + dx * c - dy * s;
+                sy = cy + dx * s + dy * c;
+            }
+        }
+    }
+    textureStore(dist_dst_tex, vec2<i32>(gid.xy), sample_straight_repeat(dist_src_tex, sx, sy, w, h));
+}
+
+struct GaussianParams {
+    width: u32,
+    height: u32,
+    radius: u32,
+    vertical: u32,
+    sigma: f32,
+    _pad0: f32,
+    _pad1: f32,
+    _pad2: f32,
+};
+
+@group(0) @binding(0) var gb_src_tex: texture_2d<f32>;
+@group(0) @binding(1) var gb_dst_tex: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(2) var<uniform> gb_params: GaussianParams;
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_gaussian_blur(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if gid.x >= gb_params.width || gid.y >= gb_params.height {
+        return;
+    }
+    let w = i32(gb_params.width);
+    let h = i32(gb_params.height);
+    let r = i32(gb_params.radius);
+    let sigma = max(gb_params.sigma, 0.05);
+    let inv_2s2 = 0.5 / (sigma * sigma);
+    var acc = vec4<f32>(0.0);
+    var wsum = 0.0;
+    for (var i = -r; i <= r; i = i + 1) {
+        let wt = exp(-f32(i * i) * inv_2s2);
+        wsum = wsum + wt;
+        var coord = vec2<i32>(i32(gid.x) + i, i32(gid.y));
+        if gb_params.vertical != 0u {
+            coord = vec2<i32>(i32(gid.x), i32(gid.y) + i);
+        }
+        if coord.x >= 0 && coord.x < w && coord.y >= 0 && coord.y < h {
+            acc = acc + textureLoad(gb_src_tex, coord, 0) * wt;
+        }
+    }
+    textureStore(gb_dst_tex, vec2<i32>(gid.xy), acc / max(wsum, 1e-6));
+}
+
+struct SurfaceBlurParams {
+    width: u32,
+    height: u32,
+    radius: u32,
+    _pad0: u32,
+    threshold: f32,
+    _pad1: f32,
+    _pad2: f32,
+    _pad3: f32,
+};
+
+@group(0) @binding(0) var sb_src_tex: texture_2d<f32>;
+@group(0) @binding(1) var sb_dst_tex: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(2) var<uniform> sb_params: SurfaceBlurParams;
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_surface_blur(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if gid.x >= sb_params.width || gid.y >= sb_params.height {
+        return;
+    }
+    let w = i32(sb_params.width);
+    let h = i32(sb_params.height);
+    let coord = vec2<i32>(gid.xy);
+    let center_raw = textureLoad(sb_src_tex, coord, 0);
+    if center_raw.a <= 0.0 {
+        textureStore(sb_dst_tex, coord, vec4<f32>(0.0));
+        return;
+    }
+    let c0 = clamp(center_raw.rgb / center_raw.a, vec3<f32>(0.0), vec3<f32>(1.0));
+    let r = i32(sb_params.radius);
+    let t = max(sb_params.threshold, 1e-4);
+    var acc = vec3<f32>(0.0);
+    var wsum = vec3<f32>(0.0);
+    for (var dy = -r; dy <= r; dy = dy + 1) {
+        let yy = coord.y + dy;
+        for (var dx = -r; dx <= r; dx = dx + 1) {
+            let xx = coord.x + dx;
+            if xx < 0 || xx >= w || yy < 0 || yy >= h {
+                continue;
+            }
+            let p_raw = textureLoad(sb_src_tex, vec2<i32>(xx, yy), 0);
+            if p_raw.a <= 0.0 {
+                continue;
+            }
+            let v = clamp(p_raw.rgb / p_raw.a, vec3<f32>(0.0), vec3<f32>(1.0));
+            let wt = max(vec3<f32>(0.0), vec3<f32>(1.0) - abs(v - c0) / t);
+            acc = acc + v * wt;
+            wsum = wsum + wt;
+        }
+    }
+    let out_rgb = select(c0, acc / max(wsum, vec3<f32>(1e-6)), wsum > vec3<f32>(0.0));
+    let a = clamp(center_raw.a, 0.0, 1.0);
+    textureStore(sb_dst_tex, coord, vec4<f32>(clamp(out_rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * a, a));
+}
+"#;
+
+const SHARPEN_COMBINE_WGSL: &str = r#"
+struct SharpenCombineParams {
+    width: u32,
+    height: u32,
+    mode: u32,
+    _pad0: u32,
+    param0: f32,
+    param1: f32,
+    _pad1: f32,
+    _pad2: f32,
+};
+
+@group(0) @binding(0) var sh_orig_tex: texture_2d<f32>;
+@group(0) @binding(1) var sh_blur_tex: texture_2d<f32>;
+@group(0) @binding(2) var sh_dst_tex: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(3) var<uniform> sh_params: SharpenCombineParams;
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_sharpen_combine(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if gid.x >= sh_params.width || gid.y >= sh_params.height {
+        return;
+    }
+    let coord = vec2<i32>(gid.xy);
+    let orig_raw = textureLoad(sh_orig_tex, coord, 0);
+    let a = clamp(orig_raw.a, 0.0, 1.0);
+    if a <= 0.0 {
+        textureStore(sh_dst_tex, coord, vec4<f32>(0.0));
+        return;
+    }
+    let o = clamp(orig_raw.rgb / a, vec3<f32>(0.0), vec3<f32>(1.0));
+    let blur_raw = textureLoad(sh_blur_tex, coord, 0);
+    var b = vec3<f32>(0.0);
+    if blur_raw.a > 0.0 {
+        b = clamp(blur_raw.rgb / blur_raw.a, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    let d = o - b;
+    var out_rgb: vec3<f32>;
+    switch sh_params.mode {
+        case 1u: {
+            // HighPass
+            out_rgb = vec3<f32>(0.5) + d;
+        }
+        case 2u: {
+            // SmartSharpen
+            let k = sh_params.param0;
+            let nr = sh_params.param1;
+            let keep = vec3<f32>(1.0) - nr * exp(-abs(d) * 40.0);
+            out_rgb = o + k * d * keep;
+        }
+        default: {
+            // UnsharpMask
+            let k = sh_params.param0;
+            let t = sh_params.param1;
+            let mask = abs(d) + vec3<f32>(1e-6) >= vec3<f32>(t);
+            out_rgb = select(o, o + k * d, mask);
+        }
+    }
+    let clamped = clamp(out_rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    textureStore(sh_dst_tex, coord, vec4<f32>(clamped * a, a));
+}
+"#;
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct DistortUniforms {
+    width: u32,
+    height: u32,
+    mode: u32,
+    _pad0: u32,
+    param0: f32,
+    param1: f32,
+    _pad1: f32,
+    _pad2: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct GaussianUniforms {
+    width: u32,
+    height: u32,
+    radius: u32,
+    vertical: u32,
+    sigma: f32,
+    _pad0: f32,
+    _pad1: f32,
+    _pad2: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct SurfaceBlurUniforms {
+    width: u32,
+    height: u32,
+    radius: u32,
+    _pad0: u32,
+    threshold: f32,
+    _pad1: f32,
+    _pad2: f32,
+    _pad3: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct SharpenCombineUniforms {
+    width: u32,
+    height: u32,
+    mode: u32,
+    _pad0: u32,
+    param0: f32,
+    param1: f32,
+    _pad1: f32,
+    _pad2: f32,
+}
+
+pub(crate) struct PhotoFxPipelines {
+    pub(crate) distort_pipeline: wgpu::ComputePipeline,
+    pub(crate) gaussian_blur_pipeline: wgpu::ComputePipeline,
+    pub(crate) surface_blur_pipeline: wgpu::ComputePipeline,
+    pub(crate) sharpen_combine_pipeline: wgpu::ComputePipeline,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct ApplyMaskUniforms {
+    width: u32,
+    height: u32,
+    mode: u32,
+    _pad0: u32,
+}
+
+pub(crate) struct ApplyMaskPipelines {
+    pub(crate) bind_group_layout: wgpu::BindGroupLayout,
+    pub(crate) pipeline: wgpu::ComputePipeline,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct ResampleUniforms {
@@ -406,6 +917,10 @@ pub(crate) struct GpuComputePipelines {
     basic: OnceLock<BasicComputePipelines>,
     lut3d: OnceLock<Lut3dPipelines>,
     resample_pipeline: OnceLock<wgpu::ComputePipeline>,
+    apply_mask: OnceLock<ApplyMaskPipelines>,
+    extra_fx: OnceLock<ExtraFxPipelines>,
+    photo_fx: OnceLock<PhotoFxPipelines>,
+    vfx: OnceLock<super::vfx_compute::VfxComputePipelines>,
     noise: OnceLock<super::noise::GpuNoisePipeline>,
 }
 
@@ -417,6 +932,10 @@ impl GpuComputePipelines {
             basic: OnceLock::new(),
             lut3d: OnceLock::new(),
             resample_pipeline: OnceLock::new(),
+            apply_mask: OnceLock::new(),
+            extra_fx: OnceLock::new(),
+            photo_fx: OnceLock::new(),
+            vfx: OnceLock::new(),
             noise: OnceLock::new(),
         }
     }
@@ -608,6 +1127,205 @@ impl GpuComputePipelines {
         })
     }
 
+    pub(crate) fn apply_mask(
+        &self,
+        device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> &ApplyMaskPipelines {
+        self.apply_mask.get_or_init(|| {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("rust_motion_apply_mask_shader"),
+                source: wgpu::ShaderSource::Wgsl(APPLY_MASK_WGSL.into()),
+            });
+            let bind_group_layout =
+                device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("compute_apply_mask_bgl"),
+                    entries: &[
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 0,
+                            visibility: wgpu::ShaderStages::COMPUTE,
+                            ty: wgpu::BindingType::Texture {
+                                multisampled: false,
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 1,
+                            visibility: wgpu::ShaderStages::COMPUTE,
+                            ty: wgpu::BindingType::Texture {
+                                multisampled: false,
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 2,
+                            visibility: wgpu::ShaderStages::COMPUTE,
+                            ty: wgpu::BindingType::StorageTexture {
+                                access: wgpu::StorageTextureAccess::WriteOnly,
+                                format: RENDER_FORMAT,
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 3,
+                            visibility: wgpu::ShaderStages::COMPUTE,
+                            ty: wgpu::BindingType::Buffer {
+                                ty: wgpu::BufferBindingType::Uniform,
+                                has_dynamic_offset: false,
+                                min_binding_size: None,
+                            },
+                            count: None,
+                        },
+                    ],
+                });
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("compute_apply_mask_pipeline_layout"),
+                bind_group_layouts: &[&bind_group_layout],
+                push_constant_ranges: &[],
+            });
+            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("compute_apply_mask_pipeline"),
+                layout: Some(&layout),
+                module: &shader,
+                entry_point: "cs_apply_mask",
+                compilation_options: Default::default(),
+                cache,
+            });
+            ApplyMaskPipelines {
+                bind_group_layout,
+                pipeline,
+            }
+        })
+    }
+
+    pub(crate) fn extra_fx(
+        &self,
+        device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> &ExtraFxPipelines {
+        self.extra_fx.get_or_init(|| {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("rust_motion_extra_fx_shader"),
+                source: wgpu::ShaderSource::Wgsl(EXTRA_FX_WGSL.into()),
+            });
+            let pipeline_layout = self.pipeline_layout(device);
+            let shadow_tint_pipeline =
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("compute_shadow_tint_pipeline"),
+                    layout: Some(pipeline_layout),
+                    module: &shader,
+                    entry_point: "cs_shadow_tint",
+                    compilation_options: Default::default(),
+                    cache,
+                });
+            let chromatic_aberration_pipeline =
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("compute_chromatic_aberration_pipeline"),
+                    layout: Some(pipeline_layout),
+                    module: &shader,
+                    entry_point: "cs_chromatic_aberration",
+                    compilation_options: Default::default(),
+                    cache,
+                });
+            ExtraFxPipelines {
+                shadow_tint_pipeline,
+                chromatic_aberration_pipeline,
+            }
+        })
+    }
+
+    pub(crate) fn photo_fx(
+        &self,
+        device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> &PhotoFxPipelines {
+        self.photo_fx.get_or_init(|| {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("rust_motion_photo_fx_shader"),
+                source: wgpu::ShaderSource::Wgsl(PHOTO_FX_WGSL.into()),
+            });
+            let pipeline_layout = self.pipeline_layout(device);
+            let distort_pipeline =
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("compute_distort_pipeline"),
+                    layout: Some(pipeline_layout),
+                    module: &shader,
+                    entry_point: "cs_distort",
+                    compilation_options: Default::default(),
+                    cache,
+                });
+            let gaussian_blur_pipeline =
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("compute_gaussian_blur_pipeline"),
+                    layout: Some(pipeline_layout),
+                    module: &shader,
+                    entry_point: "cs_gaussian_blur",
+                    compilation_options: Default::default(),
+                    cache,
+                });
+            let surface_blur_pipeline =
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("compute_surface_blur_pipeline"),
+                    layout: Some(pipeline_layout),
+                    module: &shader,
+                    entry_point: "cs_surface_blur",
+                    compilation_options: Default::default(),
+                    cache,
+                });
+
+            // Reuse apply_mask's 4-binding layout (2 input textures + 1 output + 1 uniform).
+            let am = self.apply_mask(device, cache);
+            let sh_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("rust_motion_sharpen_combine_shader"),
+                source: wgpu::ShaderSource::Wgsl(SHARPEN_COMBINE_WGSL.into()),
+            });
+            let sh_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("compute_sharpen_combine_pipeline_layout"),
+                bind_group_layouts: &[&am.bind_group_layout],
+                push_constant_ranges: &[],
+            });
+            let sharpen_combine_pipeline =
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("compute_sharpen_combine_pipeline"),
+                    layout: Some(&sh_layout),
+                    module: &sh_shader,
+                    entry_point: "cs_sharpen_combine",
+                    compilation_options: Default::default(),
+                    cache,
+                });
+            PhotoFxPipelines {
+                distort_pipeline,
+                gaussian_blur_pipeline,
+                surface_blur_pipeline,
+                sharpen_combine_pipeline,
+            }
+        })
+    }
+
+    pub(crate) fn vfx(
+        &self,
+        device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> &super::vfx_compute::VfxComputePipelines {
+        self.vfx.get_or_init(|| {
+            let basic_layout = self.pipeline_layout(device);
+            let dual_bgl = &self.apply_mask(device, cache).bind_group_layout;
+            let storage_bgl = &self.lut3d(device, cache).bind_group_layout;
+            super::vfx_compute::VfxComputePipelines::new(
+                device,
+                cache,
+                basic_layout,
+                dual_bgl,
+                storage_bgl,
+            )
+        })
+    }
+
     pub(crate) fn noise(
         &self,
         device: &wgpu::Device,
@@ -727,6 +1445,7 @@ impl WgpuBackend {
         (texture, view)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode_box_blur_compute(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -736,12 +1455,13 @@ impl WgpuBackend {
         height: u32,
         radius: u32,
         vertical: bool,
+        edge_repeat: bool,
     ) {
         let params = BlurUniforms {
             width,
             height,
             radius,
-            axis: if vertical { 1 } else { 0 },
+            axis: (if vertical { 1 } else { 0 }) | (if edge_repeat { 2 } else { 0 }),
         };
         let uniform_buf = self
             .ctx
@@ -795,6 +1515,469 @@ impl WgpuBackend {
             (width.div_ceil(BLUR_SEGMENT), height)
         };
         pass.dispatch_workgroups(x_invocations.div_ceil(8), y_invocations.div_ceil(8), 1);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_apply_mask_compute(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        src_view: &wgpu::TextureView,
+        mask_view: &wgpu::TextureView,
+        dst_view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        mode: u32,
+    ) {
+        let pipelines = self
+            .ctx
+            .compute
+            .apply_mask(&self.ctx.device, self.ctx.pipeline_cache());
+        let params = ApplyMaskUniforms {
+            width,
+            height,
+            mode,
+            _pad0: 0,
+        };
+        let uniform_buf = self
+            .ctx
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("compute_apply_mask_uniforms"),
+                contents: bytemuck_cast(&[params]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let bg = self
+            .ctx
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("compute_apply_mask_bg"),
+                layout: &pipelines.bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(src_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(mask_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(dst_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: uniform_buf.as_entire_binding(),
+                    },
+                ],
+            });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("compute_apply_mask"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&pipelines.pipeline);
+        pass.set_bind_group(0, &bg, &[]);
+        pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_shadow_tint_compute(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        src_view: &wgpu::TextureView,
+        dst_view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        color: [f32; 4],
+    ) {
+        let params = ShadowTintUniforms {
+            width,
+            height,
+            _pad0: 0,
+            _pad1: 0,
+            color,
+        };
+        let uniform_buf = self
+            .ctx
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("compute_shadow_tint_uniforms"),
+                contents: bytemuck_cast(&[params]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let bg = self
+            .ctx
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("compute_shadow_tint_bg"),
+                layout: self.ctx.compute.bind_group_layout(&self.ctx.device),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(src_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(dst_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: uniform_buf.as_entire_binding(),
+                    },
+                ],
+            });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("compute_shadow_tint"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(
+            &self
+                .ctx
+                .compute
+                .extra_fx(&self.ctx.device, self.ctx.pipeline_cache())
+                .shadow_tint_pipeline,
+        );
+        pass.set_bind_group(0, &bg, &[]);
+        pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_chromatic_aberration_compute(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        src_view: &wgpu::TextureView,
+        dst_view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        dx: f32,
+        dy: f32,
+    ) {
+        let params = ChromaticAberrationUniforms {
+            width,
+            height,
+            dx,
+            dy,
+        };
+        let uniform_buf = self
+            .ctx
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("compute_chromatic_aberration_uniforms"),
+                contents: bytemuck_cast(&[params]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let bg = self
+            .ctx
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("compute_chromatic_aberration_bg"),
+                layout: self.ctx.compute.bind_group_layout(&self.ctx.device),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(src_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(dst_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: uniform_buf.as_entire_binding(),
+                    },
+                ],
+            });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("compute_chromatic_aberration"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(
+            &self
+                .ctx
+                .compute
+                .extra_fx(&self.ctx.device, self.ctx.pipeline_cache())
+                .chromatic_aberration_pipeline,
+        );
+        pass.set_bind_group(0, &bg, &[]);
+        pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_distort_compute(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        src_view: &wgpu::TextureView,
+        dst_view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        mode: u32,
+        param0: f32,
+        param1: f32,
+    ) {
+        let params = DistortUniforms {
+            width,
+            height,
+            mode,
+            _pad0: 0,
+            param0,
+            param1,
+            _pad1: 0.0,
+            _pad2: 0.0,
+        };
+        let uniform_buf = self
+            .ctx
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("compute_distort_uniforms"),
+                contents: bytemuck_cast(&[params]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let bg = self
+            .ctx
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("compute_distort_bg"),
+                layout: self.ctx.compute.bind_group_layout(&self.ctx.device),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(src_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(dst_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: uniform_buf.as_entire_binding(),
+                    },
+                ],
+            });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("compute_distort"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(
+            &self
+                .ctx
+                .compute
+                .photo_fx(&self.ctx.device, self.ctx.pipeline_cache())
+                .distort_pipeline,
+        );
+        pass.set_bind_group(0, &bg, &[]);
+        pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_gaussian_blur_compute(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        src_view: &wgpu::TextureView,
+        dst_view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        sigma: f32,
+        vertical: bool,
+    ) {
+        let radius = if sigma < 0.05 {
+            0
+        } else {
+            (sigma * 3.0).ceil().clamp(0.0, 128.0) as u32
+        };
+        let params = GaussianUniforms {
+            width,
+            height,
+            radius,
+            vertical: u32::from(vertical),
+            sigma,
+            _pad0: 0.0,
+            _pad1: 0.0,
+            _pad2: 0.0,
+        };
+        let uniform_buf = self
+            .ctx
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("compute_gaussian_blur_uniforms"),
+                contents: bytemuck_cast(&[params]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let bg = self
+            .ctx
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("compute_gaussian_blur_bg"),
+                layout: self.ctx.compute.bind_group_layout(&self.ctx.device),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(src_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(dst_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: uniform_buf.as_entire_binding(),
+                    },
+                ],
+            });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(if vertical {
+                "compute_gaussian_blur_v"
+            } else {
+                "compute_gaussian_blur_h"
+            }),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(
+            &self
+                .ctx
+                .compute
+                .photo_fx(&self.ctx.device, self.ctx.pipeline_cache())
+                .gaussian_blur_pipeline,
+        );
+        pass.set_bind_group(0, &bg, &[]);
+        pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_surface_blur_compute(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        src_view: &wgpu::TextureView,
+        dst_view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        radius: u32,
+        threshold: f32,
+    ) {
+        let params = SurfaceBlurUniforms {
+            width,
+            height,
+            radius,
+            _pad0: 0,
+            threshold,
+            _pad1: 0.0,
+            _pad2: 0.0,
+            _pad3: 0.0,
+        };
+        let uniform_buf = self
+            .ctx
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("compute_surface_blur_uniforms"),
+                contents: bytemuck_cast(&[params]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let bg = self
+            .ctx
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("compute_surface_blur_bg"),
+                layout: self.ctx.compute.bind_group_layout(&self.ctx.device),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(src_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(dst_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: uniform_buf.as_entire_binding(),
+                    },
+                ],
+            });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("compute_surface_blur"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(
+            &self
+                .ctx
+                .compute
+                .photo_fx(&self.ctx.device, self.ctx.pipeline_cache())
+                .surface_blur_pipeline,
+        );
+        pass.set_bind_group(0, &bg, &[]);
+        pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_sharpen_combine_compute(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        orig_view: &wgpu::TextureView,
+        blur_view: &wgpu::TextureView,
+        dst_view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        mode: u32,
+        param0: f32,
+        param1: f32,
+    ) {
+        let am = self
+            .ctx
+            .compute
+            .apply_mask(&self.ctx.device, self.ctx.pipeline_cache());
+        let pfx = self
+            .ctx
+            .compute
+            .photo_fx(&self.ctx.device, self.ctx.pipeline_cache());
+        let params = SharpenCombineUniforms {
+            width,
+            height,
+            mode,
+            _pad0: 0,
+            param0,
+            param1,
+            _pad1: 0.0,
+            _pad2: 0.0,
+        };
+        let uniform_buf = self
+            .ctx
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("compute_sharpen_combine_uniforms"),
+                contents: bytemuck_cast(&[params]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let bg = self
+            .ctx
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("compute_sharpen_combine_bg"),
+                layout: &am.bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(orig_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(blur_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(dst_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: uniform_buf.as_entire_binding(),
+                    },
+                ],
+            });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("compute_sharpen_combine"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&pfx.sharpen_combine_pipeline);
+        pass.set_bind_group(0, &bg, &[]);
+        pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
     }
 
     pub(crate) fn encode_color_matrix_compute(

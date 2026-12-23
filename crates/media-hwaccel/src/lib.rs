@@ -374,6 +374,27 @@ impl HardwareVideoEncoder {
         }
     }
 
+    /// Acquire a pooled `IOSurface`-backed bi-planar `NV12` (`420v`/`420f`) hardware
+    /// pixel buffer matching the configured even dimensions, tagged as BT.709.
+    pub fn acquire_nv12_pixel_buffer(
+        &self,
+        full_range: bool,
+    ) -> Result<HardwarePixelBuffer, MediaError> {
+        #[cfg(target_os = "macos")]
+        {
+            Ok(HardwarePixelBuffer {
+                inner: self.inner.acquire_nv12_pixel_buffer(full_range)?,
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = full_range;
+            Err(MediaError::Unsupported(
+                "hardware NV12 pixel buffer pool is only available on macOS".into(),
+            ))
+        }
+    }
+
     /// Submit a GPU-populated [`HardwarePixelBuffer`] directly to VideoToolbox with zero CPU copy.
     pub fn encode_pixel_buffer(
         &mut self,

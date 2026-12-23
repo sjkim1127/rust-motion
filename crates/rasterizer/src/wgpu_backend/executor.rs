@@ -4,8 +4,13 @@ use super::*;
 use crate::render_ir::{
     decode_lut3d_params, lower_scene_to_plan, shader_inline_opacity_supported, CapabilityFlags,
     ClearOp, ExecutionError, ExecutionPlan, ExecutionReport, ExecutorCapabilities, LowerOptions,
-    PassId, PassOp, PixelFormat, RenderExecutor, ResourceId, KERNEL_COLOR_MATRIX, KERNEL_LUT_3D,
-    KERNEL_RESAMPLE, KERNEL_SEPARABLE_BOX_BLUR_H, KERNEL_SEPARABLE_BOX_BLUR_V,
+    PassId, PassOp, PixelFormat, RenderExecutor, ResourceId, DISPLACEMENT_HEADER_LEN,
+    KERNEL_APPLY_MASK, KERNEL_CHROMATIC_ABERRATION, KERNEL_COLOR_MATRIX, KERNEL_DISPLACEMENT_MAP,
+    KERNEL_DISTORT, KERNEL_FILM_GRAIN, KERNEL_GAUSSIAN_BLUR, KERNEL_HALATION_BLEND,
+    KERNEL_HALATION_BLUR, KERNEL_HALATION_EXTRACT, KERNEL_LENS_CORRECTION, KERNEL_LUT_3D,
+    KERNEL_MOTION_BLUR, KERNEL_OPTICAL_GLOW_ACC, KERNEL_OPTICAL_GLOW_BLEND,
+    KERNEL_OPTICAL_GLOW_EXTRACT, KERNEL_RADIAL_BLUR, KERNEL_RESAMPLE, KERNEL_SEPARABLE_BOX_BLUR_H,
+    KERNEL_SEPARABLE_BOX_BLUR_V, KERNEL_SHADOW_TINT, KERNEL_SHARPEN_COMBINE, KERNEL_SURFACE_BLUR,
     RESAMPLE_MODE_BILINEAR,
 };
 use crate::scene::Color;
@@ -474,11 +479,13 @@ impl WgpuBackend {
                                 self.composite_external_texture_view(
                                     &slot.texture_view,
                                     &dst_surf.view,
+                                    Some(&dst_surf.texture),
                                     dst_w,
                                     dst_h,
                                     None,
                                     1.0,
                                     true,
+                                    crate::scene::BlendMode::Normal,
                                 )?;
                             }
                         }
@@ -520,11 +527,13 @@ impl WgpuBackend {
                                 self.composite_external_texture_view(
                                     &tmp_view,
                                     &dst_surf.view,
+                                    Some(&dst_surf.texture),
                                     dst_w,
                                     dst_h,
                                     None,
                                     1.0,
                                     true,
+                                    crate::scene::BlendMode::Normal,
                                 )?;
                             }
                         }
@@ -543,6 +552,24 @@ impl WgpuBackend {
                             | KERNEL_COLOR_MATRIX
                             | KERNEL_LUT_3D
                             | KERNEL_RESAMPLE
+                            | KERNEL_APPLY_MASK
+                            | KERNEL_SHADOW_TINT
+                            | KERNEL_CHROMATIC_ABERRATION
+                            | KERNEL_DISTORT
+                            | KERNEL_GAUSSIAN_BLUR
+                            | KERNEL_SHARPEN_COMBINE
+                            | KERNEL_SURFACE_BLUR
+                            | KERNEL_RADIAL_BLUR
+                            | KERNEL_MOTION_BLUR
+                            | KERNEL_LENS_CORRECTION
+                            | KERNEL_DISPLACEMENT_MAP
+                            | KERNEL_OPTICAL_GLOW_EXTRACT
+                            | KERNEL_OPTICAL_GLOW_ACC
+                            | KERNEL_OPTICAL_GLOW_BLEND
+                            | KERNEL_FILM_GRAIN
+                            | KERNEL_HALATION_EXTRACT
+                            | KERNEL_HALATION_BLUR
+                            | KERNEL_HALATION_BLEND
                     ) {
                         return Err(ExecutionError::UnsupportedCapability {
                             backend: "wgpu",
@@ -583,6 +610,7 @@ impl WgpuBackend {
                     match kernel.as_str() {
                         KERNEL_SEPARABLE_BOX_BLUR_H | KERNEL_SEPARABLE_BOX_BLUR_V => {
                             let radius = params.first().copied().unwrap_or(0.0).max(0.0) as u32;
+                            let edge_repeat = params.get(1).copied().unwrap_or(0.0) >= 0.5;
                             let vertical = kernel == KERNEL_SEPARABLE_BOX_BLUR_V;
                             self.encode_box_blur_compute(
                                 &mut encoder,
@@ -592,16 +620,183 @@ impl WgpuBackend {
                                 src_surf.height,
                                 radius,
                                 vertical,
+                                edge_repeat,
+                            );
+                        }
+                        KERNEL_APPLY_MASK => {
+                            let mask_id = pass.reads.get(1).copied().ok_or_else(|| {
+                                ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "apply_mask requires a mask read resource".into(),
+                                }
+                            })?;
+                            let Some(Surface::GpuTexture(mask_surf)) = surfaces.get(&mask_id)
+                            else {
+                                return Err(ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "apply_mask mask must be a color texture resource"
+                                        .into(),
+                                });
+                            };
+                            if mask_surf.width != dst_surf.width
+                                || mask_surf.height != dst_surf.height
+                            {
+                                return Err(ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "apply_mask mask dimensions must match destination"
+                                        .into(),
+                                });
+                            }
+                            let mode = params
+                                .first()
+                                .copied()
+                                .unwrap_or(0.0)
+                                .round()
+                                .clamp(0.0, 3.0) as u32;
+                            self.encode_apply_mask_compute(
+                                &mut encoder,
+                                &src_surf.view,
+                                &mask_surf.view,
+                                &dst_surf.view,
+                                src_surf.width,
+                                src_surf.height,
+                                mode,
+                            );
+                        }
+                        KERNEL_SHADOW_TINT => {
+                            let color = [
+                                params.first().copied().unwrap_or(0.0),
+                                params.get(1).copied().unwrap_or(0.0),
+                                params.get(2).copied().unwrap_or(0.0),
+                                params.get(3).copied().unwrap_or(1.0),
+                            ];
+                            self.encode_shadow_tint_compute(
+                                &mut encoder,
+                                &src_surf.view,
+                                &dst_surf.view,
+                                src_surf.width,
+                                src_surf.height,
+                                color,
+                            );
+                        }
+                        KERNEL_CHROMATIC_ABERRATION => {
+                            let dx = params.first().copied().unwrap_or(0.0);
+                            let dy = params.get(1).copied().unwrap_or(0.0);
+                            self.encode_chromatic_aberration_compute(
+                                &mut encoder,
+                                &src_surf.view,
+                                &dst_surf.view,
+                                src_surf.width,
+                                src_surf.height,
+                                dx,
+                                dy,
+                            );
+                        }
+                        KERNEL_DISTORT => {
+                            let mode = params
+                                .first()
+                                .copied()
+                                .unwrap_or(0.0)
+                                .round()
+                                .clamp(0.0, 3.0) as u32;
+                            let p0 = params.get(1).copied().unwrap_or(0.0);
+                            let p1 = params.get(2).copied().unwrap_or(0.0);
+                            self.encode_distort_compute(
+                                &mut encoder,
+                                &src_surf.view,
+                                &dst_surf.view,
+                                src_surf.width,
+                                src_surf.height,
+                                mode,
+                                p0,
+                                p1,
+                            );
+                        }
+                        KERNEL_GAUSSIAN_BLUR => {
+                            let sigma = params.first().copied().unwrap_or(0.0).max(0.0);
+                            let vertical = params.get(1).copied().unwrap_or(0.0) >= 0.5;
+                            self.encode_gaussian_blur_compute(
+                                &mut encoder,
+                                &src_surf.view,
+                                &dst_surf.view,
+                                src_surf.width,
+                                src_surf.height,
+                                sigma,
+                                vertical,
+                            );
+                        }
+                        KERNEL_SURFACE_BLUR => {
+                            let radius =
+                                params.first().copied().unwrap_or(0.0).max(0.0).round() as u32;
+                            let threshold = params.get(1).copied().unwrap_or(1e-4).max(1e-4);
+                            self.encode_surface_blur_compute(
+                                &mut encoder,
+                                &src_surf.view,
+                                &dst_surf.view,
+                                src_surf.width,
+                                src_surf.height,
+                                radius,
+                                threshold,
+                            );
+                        }
+                        KERNEL_SHARPEN_COMBINE => {
+                            let blur_id = pass.reads.get(1).copied().ok_or_else(|| {
+                                ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "sharpen_combine requires a blurred read resource"
+                                        .into(),
+                                }
+                            })?;
+                            let Some(Surface::GpuTexture(blur_surf)) = surfaces.get(&blur_id)
+                            else {
+                                return Err(ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "sharpen_combine blur must be a color texture".into(),
+                                });
+                            };
+                            if blur_surf.width != dst_surf.width
+                                || blur_surf.height != dst_surf.height
+                            {
+                                return Err(ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason:
+                                        "sharpen_combine blur dimensions must match destination"
+                                            .into(),
+                                });
+                            }
+                            let mode = params
+                                .first()
+                                .copied()
+                                .unwrap_or(0.0)
+                                .round()
+                                .clamp(0.0, 2.0) as u32;
+                            let p0 = params.get(1).copied().unwrap_or(0.0);
+                            let p1 = params.get(2).copied().unwrap_or(0.0);
+                            self.encode_sharpen_combine_compute(
+                                &mut encoder,
+                                &src_surf.view,
+                                &blur_surf.view,
+                                &dst_surf.view,
+                                src_surf.width,
+                                src_surf.height,
+                                mode,
+                                p0,
+                                p1,
                             );
                         }
                         KERNEL_COLOR_MATRIX => {
-                            if params.len() < 12 {
+                            let Some(matrix_slice) = params.get(..12) else {
                                 return Err(ExecutionError::SubmissionFailed {
                                     pass: pid,
                                     reason: "color_matrix requires 12 float parameters".into(),
                                 });
-                            }
-                            let matrix: [f32; 12] = params[..12].try_into().unwrap();
+                            };
+                            let Ok(matrix): Result<[f32; 12], _> = matrix_slice.try_into() else {
+                                return Err(ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "color_matrix requires 12 float parameters".into(),
+                                });
+                            };
                             self.encode_color_matrix_compute(
                                 &mut encoder,
                                 &src_surf.view,
@@ -636,6 +831,256 @@ impl WgpuBackend {
                                 dst_surf.width,
                                 dst_surf.height,
                                 bicubic,
+                            );
+                        }
+                        KERNEL_RADIAL_BLUR => {
+                            let amount = params.first().copied().unwrap_or(0.0);
+                            let spin = params.get(1).copied().unwrap_or(0.0) >= 0.5;
+                            let center_x = params.get(2).copied().unwrap_or(0.5);
+                            let center_y = params.get(3).copied().unwrap_or(0.5);
+                            self.encode_radial_blur_compute(
+                                &mut encoder,
+                                &src_surf.view,
+                                &dst_surf.view,
+                                src_surf.width,
+                                src_surf.height,
+                                amount,
+                                spin,
+                                center_x,
+                                center_y,
+                            );
+                        }
+                        KERNEL_MOTION_BLUR => {
+                            let dx_total = params.first().copied().unwrap_or(0.0);
+                            let dy_total = params.get(1).copied().unwrap_or(0.0);
+                            let samples = params.get(2).copied().unwrap_or(16.0).round() as u32;
+                            let kernel_kind = params.get(3).copied().unwrap_or(0.0).round() as u32;
+                            self.encode_motion_blur_compute(
+                                &mut encoder,
+                                &src_surf.view,
+                                &dst_surf.view,
+                                src_surf.width,
+                                src_surf.height,
+                                dx_total,
+                                dy_total,
+                                samples,
+                                kernel_kind,
+                            );
+                        }
+                        KERNEL_LENS_CORRECTION => {
+                            let distortion = [
+                                params.first().copied().unwrap_or(0.0),
+                                params.get(1).copied().unwrap_or(0.0),
+                                params.get(2).copied().unwrap_or(0.0),
+                                params.get(3).copied().unwrap_or(0.0),
+                            ];
+                            let vignette = [
+                                params.get(4).copied().unwrap_or(0.0),
+                                params.get(5).copied().unwrap_or(0.0),
+                                params.get(6).copied().unwrap_or(0.0),
+                            ];
+                            let tca = [
+                                params.get(7).copied().unwrap_or(0.0),
+                                params.get(8).copied().unwrap_or(0.0),
+                            ];
+                            let center = [
+                                params.get(9).copied().unwrap_or(0.5),
+                                params.get(10).copied().unwrap_or(0.5),
+                            ];
+                            self.encode_lens_correction_compute(
+                                &mut encoder,
+                                &src_surf.view,
+                                &dst_surf.view,
+                                src_surf.width,
+                                src_surf.height,
+                                distortion,
+                                vignette,
+                                tca,
+                                center,
+                            );
+                        }
+                        KERNEL_DISPLACEMENT_MAP => {
+                            let map_w = params.first().copied().unwrap_or(0.0).max(0.0) as u32;
+                            let map_h = params.get(1).copied().unwrap_or(0.0).max(0.0) as u32;
+                            let ch_x = params.get(2).copied().unwrap_or(0.0).round() as u32;
+                            let ch_y = params.get(3).copied().unwrap_or(0.0).round() as u32;
+                            let wrap = params.get(4).copied().unwrap_or(0.0).round() as u32;
+                            let max_h = params.get(5).copied().unwrap_or(0.0);
+                            let max_v = params.get(6).copied().unwrap_or(0.0);
+                            let has_map = params.get(7).copied().unwrap_or(0.0) >= 0.5;
+                            let mut map_words = Vec::new();
+                            if has_map && params.len() > DISPLACEMENT_HEADER_LEN {
+                                let pairs = &params[DISPLACEMENT_HEADER_LEN..];
+                                map_words.reserve(pairs.len() / 2);
+                                for chunk in pairs.chunks_exact(2) {
+                                    let lo = chunk[0].clamp(0.0, 65535.0) as u32;
+                                    let hi = chunk[1].clamp(0.0, 65535.0) as u32;
+                                    map_words.push(lo | (hi << 16));
+                                }
+                            }
+                            self.encode_displacement_map_compute(
+                                &mut encoder,
+                                &src_surf.view,
+                                &dst_surf.view,
+                                src_surf.width,
+                                src_surf.height,
+                                map_w,
+                                map_h,
+                                ch_x,
+                                ch_y,
+                                wrap,
+                                max_h,
+                                max_v,
+                                &map_words,
+                            );
+                        }
+                        KERNEL_OPTICAL_GLOW_EXTRACT => {
+                            let threshold = params.first().copied().unwrap_or(0.5);
+                            self.encode_optical_glow_extract_compute(
+                                &mut encoder,
+                                &src_surf.view,
+                                &dst_surf.view,
+                                src_surf.width,
+                                src_surf.height,
+                                threshold,
+                            );
+                        }
+                        KERNEL_OPTICAL_GLOW_ACC => {
+                            let oct_id = pass.reads.get(1).copied().ok_or_else(|| {
+                                ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "optical_glow_acc requires an octave read resource"
+                                        .into(),
+                                }
+                            })?;
+                            let Some(Surface::GpuTexture(oct_surf)) = surfaces.get(&oct_id) else {
+                                return Err(ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "optical_glow_acc octave must be a color texture"
+                                        .into(),
+                                });
+                            };
+                            let weight = params.first().copied().unwrap_or(1.0);
+                            let init = params.get(1).copied().unwrap_or(0.0) >= 0.5;
+                            self.encode_optical_glow_acc_compute(
+                                &mut encoder,
+                                &src_surf.view,
+                                &oct_surf.view,
+                                &dst_surf.view,
+                                src_surf.width,
+                                src_surf.height,
+                                weight,
+                                init,
+                            );
+                        }
+                        KERNEL_OPTICAL_GLOW_BLEND => {
+                            let glow_id = pass.reads.get(1).copied().ok_or_else(|| {
+                                ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "optical_glow_blend requires a glow read resource"
+                                        .into(),
+                                }
+                            })?;
+                            let Some(Surface::GpuTexture(glow_surf)) = surfaces.get(&glow_id)
+                            else {
+                                return Err(ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "optical_glow_blend glow must be a color texture"
+                                        .into(),
+                                });
+                            };
+                            let intensity = params.first().copied().unwrap_or(1.0);
+                            let blend_screen = params.get(1).copied().unwrap_or(0.0) >= 0.5;
+                            let tint = [
+                                params.get(2).copied().unwrap_or(1.0),
+                                params.get(3).copied().unwrap_or(1.0),
+                                params.get(4).copied().unwrap_or(1.0),
+                                params.get(5).copied().unwrap_or(1.0),
+                            ];
+                            self.encode_optical_glow_blend_compute(
+                                &mut encoder,
+                                &src_surf.view,
+                                &glow_surf.view,
+                                &dst_surf.view,
+                                src_surf.width,
+                                src_surf.height,
+                                intensity,
+                                blend_screen,
+                                tint,
+                            );
+                        }
+                        KERNEL_FILM_GRAIN => {
+                            let amount = params.first().copied().unwrap_or(0.0);
+                            let size = params.get(1).copied().unwrap_or(25.0);
+                            let roughness = params.get(2).copied().unwrap_or(50.0);
+                            let seed = params.get(3).copied().unwrap_or(0.0).max(0.0) as u32;
+                            self.encode_film_grain_compute(
+                                &mut encoder,
+                                &src_surf.view,
+                                &dst_surf.view,
+                                src_surf.width,
+                                src_surf.height,
+                                amount,
+                                size,
+                                roughness,
+                                seed,
+                            );
+                        }
+                        KERNEL_HALATION_EXTRACT => {
+                            let threshold = params.first().copied().unwrap_or(0.8);
+                            self.encode_halation_extract_compute(
+                                &mut encoder,
+                                &src_surf.view,
+                                &dst_surf.view,
+                                src_surf.width,
+                                src_surf.height,
+                                threshold,
+                            );
+                        }
+                        KERNEL_HALATION_BLUR => {
+                            let radius =
+                                params.first().copied().unwrap_or(1.0).max(1.0).round() as u32;
+                            let vertical = params.get(1).copied().unwrap_or(0.0) >= 0.5;
+                            self.encode_halation_blur_compute(
+                                &mut encoder,
+                                &src_surf.view,
+                                &dst_surf.view,
+                                src_surf.width,
+                                src_surf.height,
+                                radius,
+                                vertical,
+                            );
+                        }
+                        KERNEL_HALATION_BLEND => {
+                            let glow_id = pass.reads.get(1).copied().ok_or_else(|| {
+                                ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "halation_blend requires a glow read resource".into(),
+                                }
+                            })?;
+                            let Some(Surface::GpuTexture(glow_surf)) = surfaces.get(&glow_id)
+                            else {
+                                return Err(ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "halation_blend glow must be a color texture".into(),
+                                });
+                            };
+                            let intensity = params.first().copied().unwrap_or(0.0);
+                            let tint = [
+                                params.get(1).copied().unwrap_or(1.0),
+                                params.get(2).copied().unwrap_or(0.25),
+                                params.get(3).copied().unwrap_or(0.1),
+                                params.get(4).copied().unwrap_or(1.0),
+                            ];
+                            self.encode_halation_blend_compute(
+                                &mut encoder,
+                                &src_surf.view,
+                                &glow_surf.view,
+                                &dst_surf.view,
+                                src_surf.width,
+                                src_surf.height,
+                                intensity,
+                                tint,
                             );
                         }
                         _ => {
@@ -723,11 +1168,13 @@ impl WgpuBackend {
                             self.composite_external_texture_view(
                                 &tmp_view,
                                 &dst_surf.view,
+                                Some(&dst_surf.texture),
                                 dst_surf.width,
                                 dst_surf.height,
                                 None,
                                 1.0,
                                 false,
+                                crate::scene::BlendMode::Normal,
                             )?;
                         }
                     }
@@ -737,8 +1184,8 @@ impl WgpuBackend {
                 PassOp::Composite {
                     source,
                     opacity,
+                    blend_mode,
                     region,
-                    ..
                 } => {
                     let (src_surf, dst_surf) = match (surfaces.get(source), surfaces.get(&dst_id)) {
                         (Some(Surface::GpuTexture(s)), Some(Surface::GpuTexture(d))) => (s, d),
@@ -752,11 +1199,13 @@ impl WgpuBackend {
                     self.composite_external_texture_view(
                         &src_surf.view,
                         &dst_surf.view,
+                        Some(&dst_surf.texture),
                         dst_surf.width,
                         dst_surf.height,
                         *region,
                         *opacity,
                         true,
+                        *blend_mode,
                     )?;
 
                     gpu_passes += 1;
@@ -805,6 +1254,7 @@ impl WgpuBackend {
                     config: noise,
                     origin,
                     size,
+                    transform,
                 } => {
                     let Some(Surface::GpuTexture(dst_surf)) = surfaces.get(&dst_id) else {
                         return Err(ExecutionError::SubmissionFailed {
@@ -826,6 +1276,7 @@ impl WgpuBackend {
                         noise,
                         *origin,
                         *size,
+                        *transform,
                     );
                     self.ctx.queue.submit(Some(encoder.finish()));
 
@@ -1252,6 +1703,7 @@ impl RenderExecutor for WgpuBackend {
             .union(CapabilityFlags::PATH_MASK)
             .union(CapabilityFlags::SHADER_PASS)
             .union(CapabilityFlags::COMPUTE_PASS)
+            .union(CapabilityFlags::EXTENDED_KERNELS)
             .union(CapabilityFlags::COPY_OP)
             .union(CapabilityFlags::CPU_ISLAND)
             .union(CapabilityFlags::PROCEDURAL_NOISE);

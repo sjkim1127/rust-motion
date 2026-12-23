@@ -30,12 +30,31 @@ pub(super) fn mesh_command(
     opacity: f32,
     transform: Transform,
 ) -> Option<DrawCommand> {
+    mesh_command_with_rule(
+        path,
+        color,
+        opacity,
+        transform,
+        lyon_tessellation::FillRule::NonZero,
+    )
+}
+
+pub(super) fn mesh_command_with_rule(
+    path: &TinyPath,
+    color: Color,
+    opacity: f32,
+    transform: Transform,
+    fill_rule: lyon_tessellation::FillRule,
+) -> Option<DrawCommand> {
     let lyon_path = tiny_path_to_lyon(path)?;
     let mut geometry: VertexBuffers<GpuVertex, u32> = VertexBuffers::new();
+    let options = FillOptions::default()
+        .with_fill_rule(fill_rule)
+        .with_tolerance(0.1);
     FillTessellator::new()
         .tessellate_path(
             &lyon_path,
-            &FillOptions::non_zero().with_tolerance(0.1),
+            &options,
             &mut BuffersBuilder::new(&mut geometry, PositionConstructor),
         )
         .ok()?;

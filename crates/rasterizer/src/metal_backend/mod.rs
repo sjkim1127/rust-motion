@@ -4,7 +4,7 @@
 //! `CVMetalTextureCache` to bind `IOSurface`-backed `CVPixelBuffer` targets directly
 //! into Metal compute shaders without CPU readback or swizzling copies.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -98,37 +98,43 @@ kernel void cs_box_blur(
     constant BlurParams& p [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]])
 {
-    if (gid.x >= p.width || gid.y >= p.height) {
+    bool horizontal = (p.axis == 0u);
+    int axis_len = horizontal ? int(p.width) : int(p.height);
+    uint lines = horizontal ? p.height : p.width;
+    uint segment = horizontal ? gid.x : gid.y;
+    uint line = horizontal ? gid.y : gid.x;
+    int start = int(segment) * 64;
+    if (line >= lines || start >= axis_len) {
         return;
     }
+    int row = int(line);
+    int end = min(start + 64, axis_len);
     int r = int(p.radius);
-    uint k = 2u * p.radius + 1u;
+    uint4 kernel_size = uint4(2u * p.radius + 1u);
     uint4 acc = uint4(0u);
-    if (p.axis == 0u) {
-        int w = int(p.width);
-        int y = int(gid.y);
-        int cx = int(gid.x);
-        for (int dx = -r; dx <= r; dx++) {
-            int sx = cx + dx;
-            if (sx >= 0 && sx < w) {
-                float4 px = clamp(src_tex.read(uint2(uint(sx), uint(y))), 0.0, 1.0);
-                acc += uint4(round(px * 255.0));
-            }
-        }
-    } else {
-        int h = int(p.height);
-        int x = int(gid.x);
-        int cy = int(gid.y);
-        for (int dy = -r; dy <= r; dy++) {
-            int sy = cy + dy;
-            if (sy >= 0 && sy < h) {
-                float4 px = clamp(src_tex.read(uint2(uint(x), uint(sy))), 0.0, 1.0);
-                acc += uint4(round(px * 255.0));
-            }
+    for (int i = start - r; i <= start + r; i++) {
+        if (i >= 0 && i < axis_len) {
+            uint2 coord = horizontal ? uint2(uint(i), uint(row)) : uint2(uint(row), uint(i));
+            float4 px = clamp(src_tex.read(coord), 0.0, 1.0);
+            acc += uint4(round(px * 255.0));
         }
     }
-    uint4 avg = acc / uint4(k);
-    dst_tex.write(float4(avg) / 255.0, gid);
+    for (int i = start; i < end; i++) {
+        uint2 coord = horizontal ? uint2(uint(i), uint(row)) : uint2(uint(row), uint(i));
+        dst_tex.write(float4(acc / kernel_size) / 255.0, coord);
+        int add_idx = i + r + 1;
+        if (add_idx >= 0 && add_idx < axis_len) {
+            uint2 add_coord = horizontal ? uint2(uint(add_idx), uint(row)) : uint2(uint(row), uint(add_idx));
+            float4 px = clamp(src_tex.read(add_coord), 0.0, 1.0);
+            acc += uint4(round(px * 255.0));
+        }
+        int sub_idx = i - r;
+        if (sub_idx >= 0 && sub_idx < axis_len) {
+            uint2 sub_coord = horizontal ? uint2(uint(sub_idx), uint(row)) : uint2(uint(row), uint(sub_idx));
+            float4 px = clamp(src_tex.read(sub_coord), 0.0, 1.0);
+            acc -= uint4(round(px * 255.0));
+        }
+    }
 }
 
 kernel void cs_color_matrix(
@@ -267,24 +273,11 @@ static inline float2 rgb_to_cbcr709(float3 rgb) {
     return float2((rgb.b - y) / 1.8556, (rgb.r - y) / 1.5748);
 }
 
-kernel void cs_rgba_to_nv12_y(
+// Fused single-pass 2x2 BT.709 RGBA -> NV12 (reads each source pixel once, writes 4 Y + 1 UV).
+kernel void cs_rgba_to_nv12(
     texture2d<float, access::read> src_tex [[texture(0)]],
     texture2d<float, access::write> dst_y [[texture(1)]],
-    constant YuvOutParams& yp [[buffer(0)]],
-    uint2 gid [[thread_position_in_grid]])
-{
-    if (gid.x >= yp.width || gid.y >= yp.height) {
-        return;
-    }
-    float3 rgb = clamp(src_tex.read(gid).rgb, 0.0, 1.0);
-    float y = rgb_to_y709(rgb);
-    float y8 = (yp.full_range != 0u) ? (y * 255.0) : (16.0 + y * 219.0);
-    dst_y.write(float4(clamp(y8 / 255.0, 0.0, 1.0), 0.0, 0.0, 1.0), gid);
-}
-
-kernel void cs_rgba_to_nv12_uv(
-    texture2d<float, access::read> src_tex [[texture(0)]],
-    texture2d<float, access::write> dst_uv [[texture(1)]],
+    texture2d<float, access::write> dst_uv [[texture(2)]],
     constant YuvOutParams& yp [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]])
 {
@@ -298,6 +291,14 @@ kernel void cs_rgba_to_nv12_uv(
     float3 c10 = clamp(src_tex.read(base + uint2(1u, 0u)).rgb, 0.0, 1.0);
     float3 c01 = clamp(src_tex.read(base + uint2(0u, 1u)).rgb, 0.0, 1.0);
     float3 c11 = clamp(src_tex.read(base + uint2(1u, 1u)).rgb, 0.0, 1.0);
+
+    float y_scale = (yp.full_range != 0u) ? 255.0 : 219.0;
+    float y_off = (yp.full_range != 0u) ? 0.0 : 16.0;
+    dst_y.write(float4(clamp((y_off + rgb_to_y709(c00) * y_scale) / 255.0, 0.0, 1.0), 0.0, 0.0, 1.0), base);
+    dst_y.write(float4(clamp((y_off + rgb_to_y709(c10) * y_scale) / 255.0, 0.0, 1.0), 0.0, 0.0, 1.0), base + uint2(1u, 0u));
+    dst_y.write(float4(clamp((y_off + rgb_to_y709(c01) * y_scale) / 255.0, 0.0, 1.0), 0.0, 0.0, 1.0), base + uint2(0u, 1u));
+    dst_y.write(float4(clamp((y_off + rgb_to_y709(c11) * y_scale) / 255.0, 0.0, 1.0), 0.0, 0.0, 1.0), base + uint2(1u, 1u));
+
     float3 avg_rgb = 0.25 * (c00 + c10 + c01 + c11);
     float2 cbcr = rgb_to_cbcr709(avg_rgb);
     float2 uv8 = (yp.full_range != 0u) ? (128.0 + cbcr * 255.0) : (128.0 + cbcr * 224.0);
@@ -305,26 +306,11 @@ kernel void cs_rgba_to_nv12_uv(
     dst_uv.write(float4(norm.x, norm.y, 0.0, 1.0), gid);
 }
 
-// P010 stores 10-bit limited-range values in the upper 10 bits of uint16 (<< 6).
-kernel void cs_rgba_to_p010_y(
+// Fused single-pass 2x2 BT.709 RGBA -> P010 (10-bit limited-range in upper 10 bits of uint16).
+kernel void cs_rgba_to_p010(
     texture2d<float, access::read> src_tex [[texture(0)]],
     texture2d<float, access::write> dst_y [[texture(1)]],
-    constant YuvOutParams& yp [[buffer(0)]],
-    uint2 gid [[thread_position_in_grid]])
-{
-    if (gid.x >= yp.width || gid.y >= yp.height) {
-        return;
-    }
-    float3 rgb = clamp(src_tex.read(gid).rgb, 0.0, 1.0);
-    float y = rgb_to_y709(rgb);
-    float y10 = clamp(round(64.0 + y * 876.0), 0.0, 1023.0);
-    float norm16 = (y10 * 64.0) / 65535.0;
-    dst_y.write(float4(norm16, 0.0, 0.0, 1.0), gid);
-}
-
-kernel void cs_rgba_to_p010_uv(
-    texture2d<float, access::read> src_tex [[texture(0)]],
-    texture2d<float, access::write> dst_uv [[texture(1)]],
+    texture2d<float, access::write> dst_uv [[texture(2)]],
     constant YuvOutParams& yp [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]])
 {
@@ -338,6 +324,16 @@ kernel void cs_rgba_to_p010_uv(
     float3 c10 = clamp(src_tex.read(base + uint2(1u, 0u)).rgb, 0.0, 1.0);
     float3 c01 = clamp(src_tex.read(base + uint2(0u, 1u)).rgb, 0.0, 1.0);
     float3 c11 = clamp(src_tex.read(base + uint2(1u, 1u)).rgb, 0.0, 1.0);
+
+    float y00 = clamp(round(64.0 + rgb_to_y709(c00) * 876.0), 0.0, 1023.0) * (64.0 / 65535.0);
+    float y10 = clamp(round(64.0 + rgb_to_y709(c10) * 876.0), 0.0, 1023.0) * (64.0 / 65535.0);
+    float y01 = clamp(round(64.0 + rgb_to_y709(c01) * 876.0), 0.0, 1023.0) * (64.0 / 65535.0);
+    float y11 = clamp(round(64.0 + rgb_to_y709(c11) * 876.0), 0.0, 1023.0) * (64.0 / 65535.0);
+    dst_y.write(float4(y00, 0.0, 0.0, 1.0), base);
+    dst_y.write(float4(y10, 0.0, 0.0, 1.0), base + uint2(1u, 0u));
+    dst_y.write(float4(y01, 0.0, 0.0, 1.0), base + uint2(0u, 1u));
+    dst_y.write(float4(y11, 0.0, 0.0, 1.0), base + uint2(1u, 1u));
+
     float3 avg_rgb = 0.25 * (c00 + c10 + c01 + c11);
     float2 cbcr = rgb_to_cbcr709(avg_rgb);
     float2 uv10 = clamp(round(512.0 + cbcr * 896.0), 0.0, 1023.0);
@@ -411,10 +407,14 @@ struct YuvOutUniforms {
     _pad: u32,
 }
 
+const BLUR_SEGMENT: u32 = 64;
+const MAX_POOLED_TEXTURES_PER_KEY: usize = 16;
+
 struct MetalSurface {
     texture: Texture,
     width: u32,
     height: u32,
+    format: MTLPixelFormat,
     is_mask: bool,
 }
 
@@ -429,10 +429,9 @@ pub struct MetalComputeExecutor {
     lut3d_pipeline: ComputePipelineState,
     composite_over_pipeline: ComputePipelineState,
     surface_out_pipeline: ComputePipelineState,
-    nv12_y_pipeline: ComputePipelineState,
-    nv12_uv_pipeline: ComputePipelineState,
-    p010_y_pipeline: ComputePipelineState,
-    p010_uv_pipeline: ComputePipelineState,
+    nv12_pipeline: ComputePipelineState,
+    p010_pipeline: ComputePipelineState,
+    texture_pool: Mutex<HashMap<(u32, u32, u64), Vec<Texture>>>,
     texture_cache: Mutex<MetalTextureCache>,
     cpu_ref: TinySkiaBackend,
     gpu_frames: AtomicU64,
@@ -474,10 +473,8 @@ impl MetalComputeExecutor {
         let lut3d_pipeline = make_pso("cs_lut_3d")?;
         let composite_over_pipeline = make_pso("cs_composite_over")?;
         let surface_out_pipeline = make_pso("cs_rgba_to_bgra_surface")?;
-        let nv12_y_pipeline = make_pso("cs_rgba_to_nv12_y")?;
-        let nv12_uv_pipeline = make_pso("cs_rgba_to_nv12_uv")?;
-        let p010_y_pipeline = make_pso("cs_rgba_to_p010_y")?;
-        let p010_uv_pipeline = make_pso("cs_rgba_to_p010_uv")?;
+        let nv12_pipeline = make_pso("cs_rgba_to_nv12")?;
+        let p010_pipeline = make_pso("cs_rgba_to_p010")?;
 
         let device_ptr: *mut c_void = device.as_ptr().cast();
         let texture_cache = MetalTextureCache::new(device_ptr).map_err(|e| {
@@ -493,10 +490,9 @@ impl MetalComputeExecutor {
             lut3d_pipeline,
             composite_over_pipeline,
             surface_out_pipeline,
-            nv12_y_pipeline,
-            nv12_uv_pipeline,
-            p010_y_pipeline,
-            p010_uv_pipeline,
+            nv12_pipeline,
+            p010_pipeline,
+            texture_pool: Mutex::new(HashMap::new()),
             texture_cache: Mutex::new(texture_cache),
             // Raster passes draw text, so this needs the bundled default font.
             cpu_ref: TinySkiaBackend::new(),
@@ -552,7 +548,15 @@ impl MetalComputeExecutor {
         self.gpu_submit_readback_ns.fetch_add(ns, Ordering::Relaxed);
     }
 
-    fn create_shared_texture(&self, width: u32, height: u32, format: MTLPixelFormat) -> Texture {
+    fn acquire_shared_texture(&self, width: u32, height: u32, format: MTLPixelFormat) -> Texture {
+        let key = (width, height, format as u64);
+        if let Ok(mut pool) = self.texture_pool.lock() {
+            if let Some(bucket) = pool.get_mut(&key) {
+                if let Some(tex) = bucket.pop() {
+                    return tex;
+                }
+            }
+        }
         let desc = TextureDescriptor::new();
         desc.set_texture_type(MTLTextureType::D2);
         desc.set_pixel_format(format);
@@ -566,6 +570,22 @@ impl MetalComputeExecutor {
                 | MTLTextureUsage::RenderTarget,
         );
         self.device.new_texture(&desc)
+    }
+
+    fn release_surfaces(
+        &self,
+        surfaces: BTreeMap<ResourceId, MetalSurface>,
+        extra: Vec<MetalSurface>,
+    ) {
+        if let Ok(mut pool) = self.texture_pool.lock() {
+            for surf in surfaces.into_values().chain(extra) {
+                let key = (surf.width, surf.height, surf.format as u64);
+                let bucket = pool.entry(key).or_default();
+                if bucket.len() < MAX_POOLED_TEXTURES_PER_KEY {
+                    bucket.push(surf.texture);
+                }
+            }
+        }
     }
 
     fn upload_rgba(&self, tex: &Texture, width: u32, height: u32, bytes: &[u8]) {
@@ -651,6 +671,7 @@ impl MetalComputeExecutor {
         enc.end_encoding();
     }
 
+    #[allow(clippy::type_complexity)]
     fn execute_plan_to_surface(
         &self,
         plan: &ExecutionPlan,
@@ -658,8 +679,11 @@ impl MetalComputeExecutor {
     ) -> Result<
         (
             BTreeMap<ResourceId, MetalSurface>,
+            Vec<MetalSurface>,
+            Vec<metal::Buffer>,
             ResourceId,
             ExecutionReport,
+            Option<CommandBuffer>,
         ),
         ExecutionError,
     > {
@@ -675,8 +699,11 @@ impl MetalComputeExecutor {
         }
 
         let mut surfaces: BTreeMap<ResourceId, MetalSurface> = BTreeMap::new();
+        let mut scratch_surfaces: Vec<MetalSurface> = Vec::new();
+        let mut used_buffers: Vec<metal::Buffer> = Vec::new();
         for res in &plan.graph.resources {
             if res.width == 0 || res.height == 0 {
+                self.release_surfaces(surfaces, scratch_surfaces);
                 return Err(ExecutionError::ResourceAllocation {
                     resource: res.id,
                     reason: format!("invalid resource dimensions {}x{}", res.width, res.height),
@@ -687,13 +714,14 @@ impl MetalComputeExecutor {
             } else {
                 MTLPixelFormat::RGBA8Unorm
             };
-            let tex = self.create_shared_texture(res.width, res.height, fmt);
+            let tex = self.acquire_shared_texture(res.width, res.height, fmt);
             surfaces.insert(
                 res.id,
                 MetalSurface {
                     texture: tex,
                     width: res.width,
                     height: res.height,
+                    format: fmt,
                     is_mask: res.format.is_mask(),
                 },
             );
@@ -786,7 +814,7 @@ impl MetalComputeExecutor {
                         if let Some(instances) = raster2d::try_compile_nodes(&scene.nodes) {
                             let cmd = pending_cmd
                                 .get_or_insert_with(|| self.queue.new_command_buffer().to_owned());
-                            self.raster2d_pipeline.encode(
+                            if let Some(buf) = self.raster2d_pipeline.encode(
                                 &self.device,
                                 cmd,
                                 dst.texture.as_ref(),
@@ -794,7 +822,9 @@ impl MetalComputeExecutor {
                                 h,
                                 *clear,
                                 &instances,
-                            );
+                            ) {
+                                used_buffers.push(buf);
+                            }
                             self.native_raster2d_passes.fetch_add(1, Ordering::Relaxed);
                             report.gpu_passes += 1;
                             report.passes_executed += 1;
@@ -1034,13 +1064,18 @@ impl MetalComputeExecutor {
                                     std::mem::size_of::<BlurUniforms>(),
                                 )
                             };
+                            let (dispatch_w, dispatch_h) = if axis == 0 {
+                                (dst.width.div_ceil(BLUR_SEGMENT), dst.height)
+                            } else {
+                                (dst.width, dst.height.div_ceil(BLUR_SEGMENT))
+                            };
                             self.dispatch_2d(
                                 cmd,
                                 &self.box_blur_pipeline,
                                 &[src.texture.as_ref(), dst.texture.as_ref()],
                                 u_bytes,
-                                dst.width,
-                                dst.height,
+                                dispatch_w,
+                                dispatch_h,
                             );
                         }
                         KERNEL_COLOR_MATRIX => {
@@ -1175,7 +1210,7 @@ impl MetalComputeExecutor {
                     if *blend_mode == BlendMode::Normal {
                         let cmd = pending_cmd
                             .get_or_insert_with(|| self.queue.new_command_buffer().to_owned());
-                        let dst_snap = self.create_shared_texture(
+                        let dst_snap = self.acquire_shared_texture(
                             dst.width,
                             dst.height,
                             MTLPixelFormat::RGBA8Unorm,
@@ -1227,6 +1262,13 @@ impl MetalComputeExecutor {
                             dst.width,
                             dst.height,
                         );
+                        scratch_surfaces.push(MetalSurface {
+                            texture: dst_snap,
+                            width: dst.width,
+                            height: dst.height,
+                            format: MTLPixelFormat::RGBA8Unorm,
+                            is_mask: false,
+                        });
                         report.gpu_passes += 1;
                     } else {
                         flush_gpu(&mut pending_cmd);
@@ -1293,13 +1335,18 @@ impl MetalComputeExecutor {
             report.passes_executed += 1;
         }
 
-        flush_gpu(&mut pending_cmd);
-
         let out_id = plan
             .graph
             .output
             .ok_or(crate::render_ir::GraphValidationError::MissingOutput)?;
-        Ok((surfaces, out_id, report))
+        Ok((
+            surfaces,
+            scratch_surfaces,
+            used_buffers,
+            out_id,
+            report,
+            pending_cmd,
+        ))
     }
 
     /// Lower a `Scene` and execute it directly on Apple Silicon Metal into an
@@ -1336,23 +1383,42 @@ impl MetalComputeExecutor {
         config: &FrameConfig,
         pb: &HardwarePixelBuffer,
     ) -> Result<ExecutionReport, ExecutionError> {
-        let (surfaces, out_id, report) = self.execute_plan_to_surface(plan, config)?;
-        let out_surf = surfaces
-            .get(&out_id)
-            .ok_or_else(|| ExecutionError::ResourceAllocation {
-                resource: out_id,
-                reason: "missing Metal output surface".into(),
-            })?;
+        let (surfaces, scratch_surfaces, used_buffers, out_id, report, pending_cmd) =
+            self.execute_plan_to_surface(plan, config)?;
+        let out_surf = match surfaces.get(&out_id) {
+            Some(s) => s,
+            None => {
+                if let Some(cmd) = pending_cmd {
+                    cmd.commit();
+                    cmd.wait_until_completed();
+                }
+                self.raster2d_pipeline
+                    .release_instance_buffers(used_buffers);
+                self.release_surfaces(surfaces, scratch_surfaces);
+                return Err(ExecutionError::ResourceAllocation {
+                    resource: out_id,
+                    reason: "missing Metal output surface".into(),
+                });
+            }
+        };
         if out_surf.width != pb.width() || out_surf.height != pb.height() {
+            let reason = format!(
+                "output surface {}x{} does not match HardwarePixelBuffer {}x{}",
+                out_surf.width,
+                out_surf.height,
+                pb.width(),
+                pb.height()
+            );
+            if let Some(cmd) = pending_cmd {
+                cmd.commit();
+                cmd.wait_until_completed();
+            }
+            self.raster2d_pipeline
+                .release_instance_buffers(used_buffers);
+            self.release_surfaces(surfaces, scratch_surfaces);
             return Err(ExecutionError::SubmissionFailed {
                 pass: crate::render_ir::PassId(0),
-                reason: format!(
-                    "output surface {}x{} does not match HardwarePixelBuffer {}x{}",
-                    out_surf.width,
-                    out_surf.height,
-                    pb.width(),
-                    pb.height()
-                ),
+                reason,
             });
         }
 
@@ -1384,9 +1450,9 @@ impl MetalComputeExecutor {
                 std::mem::size_of::<SurfaceOutUniforms>(),
             )
         };
-        let cmd = self.queue.new_command_buffer();
+        let cmd = pending_cmd.unwrap_or_else(|| self.queue.new_command_buffer().to_owned());
         self.dispatch_2d(
-            cmd,
+            &cmd,
             &self.surface_out_pipeline,
             &[out_surf.texture.as_ref(), dst_tex_ref],
             sp_bytes,
@@ -1397,6 +1463,9 @@ impl MetalComputeExecutor {
         cmd.wait_until_completed();
         drop(bound);
         cache.flush();
+        self.raster2d_pipeline
+            .release_instance_buffers(used_buffers);
+        self.release_surfaces(surfaces, scratch_surfaces);
 
         Ok(report)
     }
@@ -1435,16 +1504,10 @@ impl MetalComputeExecutor {
         config: &FrameConfig,
         pb: &HardwarePixelBuffer,
     ) -> Result<ExecutionReport, ExecutionError> {
-        let (y_pipe, uv_pipe, full_range) = match pb.pixel_format() {
-            HardwarePixelFormat::Nv12VideoRange => {
-                (&self.nv12_y_pipeline, &self.nv12_uv_pipeline, 0u32)
-            }
-            HardwarePixelFormat::Nv12FullRange => {
-                (&self.nv12_y_pipeline, &self.nv12_uv_pipeline, 1u32)
-            }
-            HardwarePixelFormat::P010VideoRange => {
-                (&self.p010_y_pipeline, &self.p010_uv_pipeline, 0u32)
-            }
+        let (pipe, full_range) = match pb.pixel_format() {
+            HardwarePixelFormat::Nv12VideoRange => (&self.nv12_pipeline, 0u32),
+            HardwarePixelFormat::Nv12FullRange => (&self.nv12_pipeline, 1u32),
+            HardwarePixelFormat::P010VideoRange => (&self.p010_pipeline, 0u32),
             HardwarePixelFormat::Bgra8 => {
                 return Err(ExecutionError::SubmissionFailed {
                     pass: crate::render_ir::PassId(0),
@@ -1452,32 +1515,59 @@ impl MetalComputeExecutor {
                 });
             }
         };
-        let (surfaces, out_id, report) = self.execute_plan_to_surface(plan, config)?;
-        let out_surf = surfaces
-            .get(&out_id)
-            .ok_or_else(|| ExecutionError::ResourceAllocation {
-                resource: out_id,
-                reason: "missing Metal output surface".into(),
-            })?;
+        let (surfaces, scratch_surfaces, used_buffers, out_id, report, pending_cmd) =
+            self.execute_plan_to_surface(plan, config)?;
+        let out_surf = match surfaces.get(&out_id) {
+            Some(s) => s,
+            None => {
+                if let Some(cmd) = pending_cmd {
+                    cmd.commit();
+                    cmd.wait_until_completed();
+                }
+                self.raster2d_pipeline
+                    .release_instance_buffers(used_buffers);
+                self.release_surfaces(surfaces, scratch_surfaces);
+                return Err(ExecutionError::ResourceAllocation {
+                    resource: out_id,
+                    reason: "missing Metal output surface".into(),
+                });
+            }
+        };
         if out_surf.width != pb.width() || out_surf.height != pb.height() {
+            let reason = format!(
+                "output surface {}x{} does not match HardwarePixelBuffer {}x{}",
+                out_surf.width,
+                out_surf.height,
+                pb.width(),
+                pb.height()
+            );
+            if let Some(cmd) = pending_cmd {
+                cmd.commit();
+                cmd.wait_until_completed();
+            }
+            self.raster2d_pipeline
+                .release_instance_buffers(used_buffers);
+            self.release_surfaces(surfaces, scratch_surfaces);
             return Err(ExecutionError::SubmissionFailed {
                 pass: crate::render_ir::PassId(0),
-                reason: format!(
-                    "output surface {}x{} does not match HardwarePixelBuffer {}x{}",
-                    out_surf.width,
-                    out_surf.height,
-                    pb.width(),
-                    pb.height()
-                ),
+                reason,
             });
         }
         if !out_surf.width.is_multiple_of(2) || !out_surf.height.is_multiple_of(2) {
+            let reason = format!(
+                "4:2:0 bi-planar conversion requires even dimensions, got {}x{}",
+                out_surf.width, out_surf.height
+            );
+            if let Some(cmd) = pending_cmd {
+                cmd.commit();
+                cmd.wait_until_completed();
+            }
+            self.raster2d_pipeline
+                .release_instance_buffers(used_buffers);
+            self.release_surfaces(surfaces, scratch_surfaces);
             return Err(ExecutionError::SubmissionFailed {
                 pass: crate::render_ir::PassId(0),
-                reason: format!(
-                    "4:2:0 bi-planar conversion requires even dimensions, got {}x{}",
-                    out_surf.width, out_surf.height
-                ),
+                reason,
             });
         }
 
@@ -1513,19 +1603,11 @@ impl MetalComputeExecutor {
                 std::mem::size_of::<YuvOutUniforms>(),
             )
         };
-        let cmd = self.queue.new_command_buffer();
+        let cmd = pending_cmd.unwrap_or_else(|| self.queue.new_command_buffer().to_owned());
         self.dispatch_2d(
-            cmd,
-            y_pipe,
-            &[out_surf.texture.as_ref(), y_ref],
-            yp_bytes,
-            out_surf.width,
-            out_surf.height,
-        );
-        self.dispatch_2d(
-            cmd,
-            uv_pipe,
-            &[out_surf.texture.as_ref(), uv_ref],
+            &cmd,
+            pipe,
+            &[out_surf.texture.as_ref(), y_ref, uv_ref],
             yp_bytes,
             out_surf.width / 2,
             out_surf.height / 2,
@@ -1535,6 +1617,9 @@ impl MetalComputeExecutor {
         drop(bound_uv);
         drop(bound_y);
         cache.flush();
+        self.raster2d_pipeline
+            .release_instance_buffers(used_buffers);
+        self.release_surfaces(surfaces, scratch_surfaces);
 
         Ok(report)
     }
@@ -1572,20 +1657,32 @@ impl RenderExecutor for MetalComputeExecutor {
         plan: &ExecutionPlan,
         config: &FrameConfig,
     ) -> Result<(RgbaImage, ExecutionReport), ExecutionError> {
-        let (surfaces, out_id, report) = self.execute_plan_to_surface(plan, config)?;
-        let out = surfaces
-            .get(&out_id)
-            .ok_or_else(|| ExecutionError::ResourceAllocation {
-                resource: out_id,
-                reason: "graph output missing from Metal surface map".into(),
-            })?;
+        let (surfaces, scratch_surfaces, used_buffers, out_id, report, pending_cmd) =
+            self.execute_plan_to_surface(plan, config)?;
+        if let Some(cmd) = pending_cmd {
+            cmd.commit();
+            cmd.wait_until_completed();
+        }
+        self.raster2d_pipeline
+            .release_instance_buffers(used_buffers);
+        let out = match surfaces.get(&out_id) {
+            Some(s) => s,
+            None => {
+                self.release_surfaces(surfaces, scratch_surfaces);
+                return Err(ExecutionError::ResourceAllocation {
+                    resource: out_id,
+                    reason: "graph output missing from Metal surface map".into(),
+                });
+            }
+        };
         let raw = self.readback_rgba(&out.texture, out.width, out.height);
         let img = RgbaImage::from_raw(out.width, out.height, raw).ok_or_else(|| {
             ExecutionError::Raster(RasterError::ImageEncode(
                 "failed to assemble RgbaImage from Metal shared texture".into(),
             ))
-        })?;
-        Ok((img, report))
+        });
+        self.release_surfaces(surfaces, scratch_surfaces);
+        Ok((img?, report))
     }
 }
 
@@ -2126,6 +2223,187 @@ mod tests {
         );
     }
 
+    #[test]
+    #[ignore = "1080p60/4K60 Metal stage breakdown benchmark; run via cargo test --release --features metal -- --ignored --nocapture"]
+    fn metal_zero_copy_stage_breakdown_benchmark() {
+        let metal_exec = MetalComputeExecutor::new().unwrap();
+        let frames = 120usize;
+        for (label, w, h, codec) in [
+            ("1080p-HEVC", 1920u32, 1080u32, VideoCodecId::Hevc),
+            ("1080p-H264", 1920u32, 1080u32, VideoCodecId::H264),
+            ("4K-HEVC", 3840u32, 2160u32, VideoCodecId::Hevc),
+        ] {
+            let mut graph = RenderGraph::new(w, h);
+            let make_desc = |id, lbl: &str| ResourceDesc {
+                id: ResourceId(id),
+                label: lbl.into(),
+                width: w,
+                height: h,
+                format: PixelFormat::Rgba8Unorm,
+                color: ColorMetadata::srgb_premultiplied(),
+                sample_count: 1,
+                usage: TextureUsage::STORAGE
+                    .union(TextureUsage::SAMPLED)
+                    .union(TextureUsage::RENDER_TARGET)
+                    .union(TextureUsage::COPY_SRC)
+                    .union(TextureUsage::COPY_DST),
+                lifetime: if id == 3 {
+                    ResourceLifetime::Output
+                } else {
+                    ResourceLifetime::Transient
+                },
+            };
+            graph.add_resource(make_desc(0, "src"));
+            graph.add_resource(make_desc(1, "blur_h"));
+            graph.add_resource(make_desc(2, "blur_v"));
+            graph.add_resource(make_desc(3, "graded"));
+            graph.set_output(ResourceId(3));
+
+            let mut base = Scene::new();
+            for i in 0..40u32 {
+                let fx = (i % 8) as f32 * (w as f32 / 8.0);
+                let fy = (i / 8) as f32 * (h as f32 / 5.0);
+                base.push(SceneNode::Rect {
+                    x: fx,
+                    y: fy,
+                    w: w as f32 * 0.35,
+                    h: h as f32 * 0.35,
+                    fill: Color::rgba((i * 37) as u8, (i * 73) as u8, 220, 140),
+                    stroke: None,
+                    stroke_width: 0.0,
+                    corner_radius: 16.0,
+                });
+            }
+            graph.add_pass(crate::render_ir::PassNode {
+                id: crate::render_ir::PassId(0),
+                label: "fill".into(),
+                op: PassOp::Raster2D {
+                    scene: base,
+                    clear: ClearOp::Clear(Color::rgb(12, 18, 32)),
+                    path_mask: None,
+                },
+                reads: vec![],
+                writes: vec![ResourceId(0)],
+                order_deps: vec![],
+                required_capabilities: CapabilityFlags::RASTER_2D_ANALYTIC,
+            });
+            graph.add_pass(crate::render_ir::PassNode {
+                id: crate::render_ir::PassId(1),
+                label: "blur_h".into(),
+                op: PassOp::Compute {
+                    kernel: KERNEL_SEPARABLE_BOX_BLUR_H.into(),
+                    workgroups: [w.div_ceil(8), h.div_ceil(8), 1],
+                    params: vec![12.0],
+                },
+                reads: vec![ResourceId(0)],
+                writes: vec![ResourceId(1)],
+                order_deps: vec![crate::render_ir::PassId(0)],
+                required_capabilities: CapabilityFlags::COMPUTE_PASS,
+            });
+            graph.add_pass(crate::render_ir::PassNode {
+                id: crate::render_ir::PassId(2),
+                label: "blur_v".into(),
+                op: PassOp::Compute {
+                    kernel: KERNEL_SEPARABLE_BOX_BLUR_V.into(),
+                    workgroups: [w.div_ceil(8), h.div_ceil(8), 1],
+                    params: vec![12.0],
+                },
+                reads: vec![ResourceId(1)],
+                writes: vec![ResourceId(2)],
+                order_deps: vec![crate::render_ir::PassId(1)],
+                required_capabilities: CapabilityFlags::COMPUTE_PASS,
+            });
+            graph.add_pass(crate::render_ir::PassNode {
+                id: crate::render_ir::PassId(3),
+                label: "cm".into(),
+                op: PassOp::Compute {
+                    kernel: KERNEL_COLOR_MATRIX.into(),
+                    workgroups: [w.div_ceil(8), h.div_ceil(8), 1],
+                    params: vec![1.1, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.9, 0.0],
+                },
+                reads: vec![ResourceId(2)],
+                writes: vec![ResourceId(3)],
+                order_deps: vec![crate::render_ir::PassId(2)],
+                required_capabilities: CapabilityFlags::COMPUTE_PASS,
+            });
+            let plan = ExecutionPlan::compile(graph).unwrap();
+            let cfg = FrameConfig::new(w, h, 0, 60.0);
+
+            // 1. BGRA8 sync
+            let mut enc = HardwareVideoEncoder::new(codec).unwrap();
+            enc.configure(&VideoEncodeConfig {
+                width: w,
+                height: h,
+                fps: Rational::new(60, 1),
+                codec,
+                crf: 22,
+                preset: "fast".into(),
+                color: ColorDescription::bt709_limited(),
+            })
+            .unwrap();
+            let mut bgra_render_s = 0.0;
+            let mut bgra_encode_s = 0.0;
+            let t0 = Instant::now();
+            for f in 0..frames {
+                let pb = enc.acquire_pixel_buffer().unwrap();
+                let tr = Instant::now();
+                metal_exec
+                    .execute_plan_into_pixel_buffer(&plan, &cfg, &pb)
+                    .unwrap();
+                bgra_render_s += tr.elapsed().as_secs_f64();
+                let te = Instant::now();
+                let _ = enc.encode_pixel_buffer(&pb, f as i64, 1).unwrap();
+                bgra_encode_s += te.elapsed().as_secs_f64();
+            }
+            let _ = enc.flush().unwrap();
+            let bgra_total_s = t0.elapsed().as_secs_f64();
+
+            // 2. NV12 pooled sync
+            let mut enc2 = HardwareVideoEncoder::new(codec).unwrap();
+            enc2.configure(&VideoEncodeConfig {
+                width: w,
+                height: h,
+                fps: Rational::new(60, 1),
+                codec,
+                crf: 22,
+                preset: "fast".into(),
+                color: ColorDescription::bt709_limited(),
+            })
+            .unwrap();
+            let mut nv12_render_s = 0.0;
+            let mut nv12_encode_s = 0.0;
+            let t1 = Instant::now();
+            for f in 0..frames {
+                let pb = enc2.acquire_nv12_pixel_buffer(false).unwrap();
+                let tr = Instant::now();
+                metal_exec
+                    .execute_plan_into_biplanar_pixel_buffer(&plan, &cfg, &pb)
+                    .unwrap();
+                nv12_render_s += tr.elapsed().as_secs_f64();
+                let te = Instant::now();
+                let _ = enc2.encode_pixel_buffer(&pb, f as i64, 1).unwrap();
+                nv12_encode_s += te.elapsed().as_secs_f64();
+            }
+            let _ = enc2.flush().unwrap();
+            let nv12_total_s = t1.elapsed().as_secs_f64();
+
+            eprintln!(
+                "STAGE {label} BGRA8: {:.1} fps (total={bgra_total_s:.3}s, render={:.2}ms/f, vt_submit={:.2}ms/f, flush={:.3}s)",
+                frames as f64 / bgra_total_s,
+                bgra_render_s * 1000.0 / frames as f64,
+                bgra_encode_s * 1000.0 / frames as f64,
+                bgra_total_s - bgra_render_s - bgra_encode_s
+            );
+            eprintln!(
+                "STAGE {label} NV12 : {:.1} fps (total={nv12_total_s:.3}s, render={:.2}ms/f, vt_submit={:.2}ms/f, flush={:.3}s)",
+                frames as f64 / nv12_total_s,
+                nv12_render_s * 1000.0 / frames as f64,
+                nv12_encode_s * 1000.0 / frames as f64,
+                nv12_total_s - nv12_render_s - nv12_encode_s
+            );
+        }
+    }
+
     fn write_test_wav_sine(path: &std::path::Path, sample_rate: u32, duration_secs: f32) {
         let num_samples = (sample_rate as f32 * duration_secs) as u32;
         let channels: u16 = 2;
@@ -2637,6 +2915,333 @@ mod tests {
         assert!(
             max_diff <= 1,
             "Metal cs_lut_3d diverged from CpuReferenceExecutor by {max_diff} LSB"
+        );
+    }
+
+    /// Every effect the lowering can turn into compute passes must render on Metal
+    /// and match the CPU reference, whether Metal runs it natively or through a
+    /// CPU island.
+    #[test]
+    fn metal_renders_every_lowered_effect_like_the_cpu_reference() {
+        use crate::motion_blur::TemporalFilterKernel;
+        use crate::scene::{
+            BlendMode, ClipRegion, SceneNode, SceneShadow, TrackMatteMode, Transform2D,
+        };
+        use crate::vfx::{DisplacementChannel, DisplacementWrap, GlowBlendMode};
+        use rust_motion_doc::{FillRule, Knot, Path, PathOp, Subpath};
+
+        let rect = |x, y, w, h, fill| SceneNode::Rect {
+            x,
+            y,
+            w,
+            h,
+            fill,
+            stroke: None,
+            stroke_width: 0.0,
+            corner_radius: 0.0,
+        };
+        let backdrop = rect(0.0, 0.0, 64.0, 48.0, Color::rgb(30, 40, 60));
+        let subject = vec![
+            rect(10.0, 8.0, 28.0, 24.0, Color::rgb(235, 90, 60)),
+            rect(26.0, 18.0, 26.0, 22.0, Color::rgba(40, 200, 140, 180)),
+        ];
+        let layer = |filters: Vec<SceneFilter>,
+                     clip: Option<ClipRegion>,
+                     mask: Option<Vec<SceneNode>>,
+                     mask_mode: MaskMode,
+                     shadow: Option<SceneShadow>| SceneNode::Layer {
+            opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            clip,
+            mask,
+            mask_mode,
+            filters,
+            shadow,
+            children: subject.clone(),
+        };
+
+        let filters: Vec<(&str, SceneFilter)> = vec![
+            ("blur", SceneFilter::Blur { sigma: 2.0 }),
+            ("box_blur_small", SceneFilter::BoxBlur { radius: 3.0 }),
+            ("box_blur_large", SceneFilter::BoxBlur { radius: 8.0 }),
+            (
+                "chromatic_aberration",
+                SceneFilter::ChromaticAberration {
+                    offset_x: 3.0,
+                    offset_y: 1.0,
+                    angle_rad: 0.4,
+                },
+            ),
+            ("twirl", SceneFilter::Twirl { angle: 90.0 }),
+            ("pinch", SceneFilter::Pinch { amount: 40.0 }),
+            ("spherize", SceneFilter::Spherize { amount: 60.0 }),
+            (
+                "ripple",
+                SceneFilter::Ripple {
+                    amount: 60.0,
+                    size: 8.0,
+                },
+            ),
+            (
+                "surface_blur",
+                SceneFilter::SurfaceBlur {
+                    radius: 3.0,
+                    threshold: 20.0,
+                },
+            ),
+            (
+                "unsharp_mask",
+                SceneFilter::UnsharpMask {
+                    amount: 80.0,
+                    radius: 2.0,
+                    threshold: 0.0,
+                },
+            ),
+            ("high_pass", SceneFilter::HighPass { radius: 2.0 }),
+            (
+                "smart_sharpen",
+                SceneFilter::SmartSharpen {
+                    amount: 80.0,
+                    radius: 2.0,
+                    reduce_noise: 10.0,
+                },
+            ),
+            (
+                "radial_blur",
+                SceneFilter::RadialBlur {
+                    amount: 20.0,
+                    spin: true,
+                    center_x: 0.5,
+                    center_y: 0.5,
+                },
+            ),
+            (
+                "directional_motion_blur",
+                SceneFilter::DirectionalMotionBlur {
+                    angle_deg: 25.0,
+                    length: 8.0,
+                    samples: 8,
+                    kernel: TemporalFilterKernel::Box,
+                },
+            ),
+            (
+                "camera_motion_blur",
+                SceneFilter::CameraMotionBlur {
+                    shutter_angle: 180.0,
+                    samples: 8,
+                    shutter_phase: -90.0,
+                    angle_deg: Some(10.0),
+                    kernel: TemporalFilterKernel::Triangle,
+                },
+            ),
+            (
+                "lens_correction",
+                SceneFilter::LensCorrection {
+                    distortion: [0.18, -0.05, 0.0, 0.02],
+                    vignette: [-0.25, -0.1, 0.0],
+                    tca: [0.02, -0.02],
+                    center: [0.5, 0.5],
+                },
+            ),
+            (
+                "displacement_map",
+                SceneFilter::DisplacementMap {
+                    channel_x: DisplacementChannel::Red,
+                    channel_y: DisplacementChannel::Green,
+                    max_horizontal: 6.0,
+                    max_vertical: 4.0,
+                    wrap_mode: DisplacementWrap::Clamp,
+                    map_source: None,
+                    map_width: 0,
+                    map_height: 0,
+                },
+            ),
+            (
+                "optical_glow",
+                SceneFilter::OpticalGlow {
+                    threshold: 0.4,
+                    radius: 3.0,
+                    intensity: 0.9,
+                    anamorphic_ratio: 1.5,
+                    tint: None,
+                    blend_mode: GlowBlendMode::Add,
+                },
+            ),
+            (
+                "film_emulation",
+                SceneFilter::FilmEmulation {
+                    grain_amount: 35.0,
+                    grain_size: 30.0,
+                    grain_roughness: 50.0,
+                    grain_seed: 42,
+                    halation_intensity: 0.8,
+                    halation_threshold: 0.6,
+                    halation_radius: 4.0,
+                    halation_color: [255, 90, 40, 255],
+                },
+            ),
+        ];
+
+        let circle_mask = vec![SceneNode::Circle {
+            cx: 30.0,
+            cy: 22.0,
+            r: 14.0,
+            fill: Color::WHITE,
+            stroke: None,
+            stroke_width: 0.0,
+        }];
+        let mut cases: Vec<(&str, SceneNode)> = filters
+            .into_iter()
+            .map(|(name, filter)| {
+                let node = layer(vec![filter], None, None, MaskMode::Alpha, None);
+                (name, node)
+            })
+            .collect();
+        cases.push((
+            "drop_shadow",
+            layer(
+                vec![],
+                None,
+                None,
+                MaskMode::Alpha,
+                Some(SceneShadow {
+                    offset_x: 4.0,
+                    offset_y: 5.0,
+                    blur_sigma: 2.0,
+                    color: Color::rgba(0, 0, 0, 180),
+                }),
+            ),
+        ));
+        cases.push((
+            "layer_mask",
+            layer(
+                vec![],
+                None,
+                Some(circle_mask.clone()),
+                MaskMode::Alpha,
+                None,
+            ),
+        ));
+        cases.push((
+            "layer_mask_inverted",
+            layer(
+                vec![],
+                None,
+                Some(circle_mask.clone()),
+                MaskMode::AlphaInverted,
+                None,
+            ),
+        ));
+        cases.push((
+            "layer_clip",
+            layer(
+                vec![],
+                Some(ClipRegion::Rect {
+                    x: 8.0,
+                    y: 6.0,
+                    w: 36.0,
+                    h: 28.0,
+                    corner_radius: 8.0,
+                }),
+                None,
+                MaskMode::Alpha,
+                None,
+            ),
+        ));
+        // A natively supported blur combined with a clip or mask still needs the
+        // mask kernel.
+        cases.push((
+            "blurred_layer_clip",
+            layer(
+                vec![SceneFilter::Blur { sigma: 2.0 }],
+                Some(ClipRegion::Rect {
+                    x: 8.0,
+                    y: 6.0,
+                    w: 36.0,
+                    h: 28.0,
+                    corner_radius: 8.0,
+                }),
+                None,
+                MaskMode::Alpha,
+                None,
+            ),
+        ));
+        cases.push((
+            "blurred_layer_mask",
+            layer(
+                vec![SceneFilter::Blur { sigma: 2.0 }],
+                None,
+                Some(circle_mask.clone()),
+                MaskMode::Alpha,
+                None,
+            ),
+        ));
+        cases.push((
+            "track_matte",
+            SceneNode::TrackMatte {
+                target: Box::new(SceneNode::Group {
+                    transform: Transform2D::default(),
+                    opacity: 1.0,
+                    children: subject.clone(),
+                }),
+                matte: Box::new(circle_mask[0].clone()),
+                mode: TrackMatteMode::Alpha,
+            },
+        ));
+        cases.push((
+            "inverted_vector_shape",
+            SceneNode::VectorShape {
+                path: Path {
+                    subpaths: vec![Subpath {
+                        closed: true,
+                        op: PathOp::Combine,
+                        knots: vec![
+                            Knot::corner(16.0, 10.0),
+                            Knot::corner(48.0, 10.0),
+                            Knot::corner(48.0, 38.0),
+                            Knot::corner(16.0, 38.0),
+                        ],
+                    }],
+                    fill_rule: FillRule::NonZero,
+                    inverted: true,
+                },
+                fill: Some(Color::rgb(235, 130, 50)),
+                stroke_color: Some(Color::WHITE),
+                stroke_width: 2.0,
+                opacity: 0.85,
+            },
+        ));
+
+        let metal = MetalComputeExecutor::new().expect("Metal device required on macOS");
+        let cpu = TinySkiaBackend::headless();
+        let cfg = FrameConfig::new(64, 48, 0, 30.0);
+        let mut failures = Vec::new();
+        for (name, node) in cases {
+            let scene = Scene {
+                nodes: vec![backdrop.clone(), node],
+            };
+            let expected = cpu.render_frame(&scene, &cfg).unwrap();
+            match metal.render_frame(&scene, &cfg) {
+                Err(error) => failures.push(format!("{name}: {error}")),
+                Ok(actual) => {
+                    let max_diff = expected
+                        .as_raw()
+                        .iter()
+                        .zip(actual.as_raw())
+                        .map(|(a, b)| a.abs_diff(*b))
+                        .max()
+                        .unwrap_or(0);
+                    if max_diff > 2 {
+                        failures.push(format!("{name}: max_diff={max_diff}"));
+                    }
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{} Metal effect cases failed:\n{}",
+            failures.len(),
+            failures.join("\n")
         );
     }
 

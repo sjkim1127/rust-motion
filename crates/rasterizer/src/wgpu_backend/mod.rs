@@ -12,6 +12,7 @@ pub(crate) mod pipeline;
 pub(crate) mod resources;
 pub(crate) mod submit;
 pub(crate) mod types;
+pub(crate) mod vfx_compute;
 
 #[cfg(test)]
 mod sandbox_tests;

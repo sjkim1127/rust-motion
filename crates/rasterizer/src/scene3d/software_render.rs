@@ -235,7 +235,7 @@ pub fn render_scene3d_software(
     }
 }
 
-fn evaluate_face_color(
+pub(crate) fn evaluate_face_color(
     base_color: Color,
     normal: Vec3,
     point: Vec3,

@@ -18,6 +18,63 @@ pub(crate) const KERNEL_COLOR_MATRIX: &str = "color_matrix";
 pub(crate) const KERNEL_LUT_3D: &str = "lut_3d";
 /// Built-in compute kernel identifier for 2D image resampling (bilinear or Catmull-Rom bicubic).
 pub(crate) const KERNEL_RESAMPLE: &str = "resample";
+/// Built-in compute kernel identifier for applying an alpha/luminance mask surface to a color layer.
+pub(crate) const KERNEL_APPLY_MASK: &str = "apply_mask";
+/// Built-in compute kernel identifier for tinting a layer's alpha into a premultiplied drop-shadow buffer.
+pub(crate) const KERNEL_SHADOW_TINT: &str = "shadow_tint";
+/// Built-in compute kernel identifier for directional RGB chromatic aberration.
+pub(crate) const KERNEL_CHROMATIC_ABERRATION: &str = "chromatic_aberration";
+/// Built-in compute kernel identifier for distortion remaps (`Twirl`, `Pinch`, `Spherize`, `Ripple`).
+pub(crate) const KERNEL_DISTORT: &str = "distort";
+/// Built-in compute kernel identifier for 1D separable Gaussian blur (used by sharpen/high-pass chains).
+pub(crate) const KERNEL_GAUSSIAN_BLUR: &str = "gaussian_blur";
+/// Built-in compute kernel identifier for combining original and Gaussian-blurred textures
+/// (`UnsharpMask`, `HighPass`, `SmartSharpen`).
+pub(crate) const KERNEL_SHARPEN_COMBINE: &str = "sharpen_combine";
+/// Built-in compute kernel identifier for bilateral surface blur.
+pub(crate) const KERNEL_SURFACE_BLUR: &str = "surface_blur";
+/// Built-in compute kernel identifier for spin/zoom radial blur.
+pub(crate) const KERNEL_RADIAL_BLUR: &str = "radial_blur";
+/// Built-in compute kernel identifier for directional/camera motion blur.
+pub(crate) const KERNEL_MOTION_BLUR: &str = "motion_blur";
+/// Built-in compute kernel identifier for Brown-Conrady lens distortion & vignetting.
+pub(crate) const KERNEL_LENS_CORRECTION: &str = "lens_correction";
+/// Built-in compute kernel identifier for RGBA displacement map warping.
+pub(crate) const KERNEL_DISPLACEMENT_MAP: &str = "displacement_map";
+/// Built-in compute kernel identifier for extracting optical glow highlights.
+pub(crate) const KERNEL_OPTICAL_GLOW_EXTRACT: &str = "optical_glow_extract";
+/// Built-in compute kernel identifier for accumulating scaled optical glow octaves.
+pub(crate) const KERNEL_OPTICAL_GLOW_ACC: &str = "optical_glow_acc";
+/// Built-in compute kernel identifier for tinting and blending optical glow onto the source.
+pub(crate) const KERNEL_OPTICAL_GLOW_BLEND: &str = "optical_glow_blend";
+/// Built-in compute kernel identifier for procedural analog film grain.
+pub(crate) const KERNEL_FILM_GRAIN: &str = "film_grain";
+/// Built-in compute kernel identifier for extracting film halation highlights.
+pub(crate) const KERNEL_HALATION_EXTRACT: &str = "halation_extract";
+/// Built-in compute kernel identifier for edge-truncated separable box blur (film halation).
+pub(crate) const KERNEL_HALATION_BLUR: &str = "halation_blur";
+/// Built-in compute kernel identifier for blending film halation glow onto the source.
+pub(crate) const KERNEL_HALATION_BLEND: &str = "halation_blend";
+
+/// Header length in `f32` elements for [`KERNEL_DISPLACEMENT_MAP`] parameters.
+pub(crate) const DISPLACEMENT_HEADER_LEN: usize = 8;
+
+/// Mode selectors passed as `params[0]` for [`KERNEL_DISTORT`].
+pub(crate) const DISTORT_MODE_TWIRL: f32 = 0.0;
+pub(crate) const DISTORT_MODE_PINCH: f32 = 1.0;
+pub(crate) const DISTORT_MODE_SPHERIZE: f32 = 2.0;
+pub(crate) const DISTORT_MODE_RIPPLE: f32 = 3.0;
+
+/// Mode selectors passed as `params[0]` for [`KERNEL_SHARPEN_COMBINE`].
+pub(crate) const SHARPEN_MODE_UNSHARP: f32 = 0.0;
+pub(crate) const SHARPEN_MODE_HIGH_PASS: f32 = 1.0;
+pub(crate) const SHARPEN_MODE_SMART: f32 = 2.0;
+
+/// Mask mode selector passed as `params[0]` for [`KERNEL_APPLY_MASK`].
+pub(crate) const MASK_MODE_ALPHA: f32 = 0.0;
+pub(crate) const MASK_MODE_ALPHA_INVERTED: f32 = 1.0;
+pub(crate) const MASK_MODE_LUMINANCE: f32 = 2.0;
+pub(crate) const MASK_MODE_LUMINANCE_INVERTED: f32 = 3.0;
 
 /// Resample filter selector passed as `params[0]` for [`KERNEL_RESAMPLE`].
 pub(crate) const RESAMPLE_MODE_BILINEAR: f32 = 0.0;
@@ -333,6 +390,10 @@ impl CapabilityFlags {
     pub(crate) const RASTER_EXTENDED: Self = Self(1 << 13);
     /// Generates [`PassOp::FractalNoise`] itself, so noise nodes need no CPU island.
     pub(crate) const PROCEDURAL_NOISE: Self = Self(1 << 14);
+    /// Implements every built-in compute kernel. [`Self::COMPUTE_PASS`] alone only
+    /// promises the box blur, colour matrix and 3D LUT kernels, so lowering keeps
+    /// effects that need any other kernel, or repeated box blur edges, on the CPU.
+    pub(crate) const EXTENDED_KERNELS: Self = Self(1 << 15);
 
     pub(crate) const fn is_empty(self) -> bool {
         self.0 == 0
@@ -361,6 +422,7 @@ impl CapabilityFlags {
             (CapabilityFlags::OFFSCREEN_COMPOSITE, "offscreen_composite"),
             (CapabilityFlags::PATH_MASK, "path_mask"),
             (CapabilityFlags::SHADER_PASS, "shader_pass"),
+            (CapabilityFlags::EXTENDED_KERNELS, "extended_kernels"),
             (CapabilityFlags::COMPUTE_PASS, "compute_pass"),
             (CapabilityFlags::COPY_OP, "copy_op"),
             (CapabilityFlags::CPU_ISLAND, "cpu_island"),
@@ -420,11 +482,16 @@ pub(crate) enum PassOp {
     },
     /// Generate fractal noise into a color target. Target pixel `p` takes pixel
     /// `p + origin` of the `size` image [`crate::vfx::generate_fractal_noise_pixmap`]
-    /// makes from `config`; pixels outside that image are transparent.
+    /// makes from `config`; pixels outside that image are transparent. When `transform`
+    /// is `Some([sx, ky, kx, sy, tx, ty])`, the generated `size` image is placed using
+    /// that forward 2D affine transform (matching `tiny_skia::Transform::from_row` with
+    /// nearest-neighbor sampling).
     FractalNoise {
         config: crate::vfx::FractalNoise,
         origin: [i32; 2],
         size: [u32; 2],
+        #[serde(default)]
+        transform: Option<[f32; 6]>,
     },
     /// Bounded CPU reference island for operations unsupported on the active GPU executor.
     CpuIsland {

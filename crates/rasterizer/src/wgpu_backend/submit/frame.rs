@@ -541,7 +541,7 @@ impl WgpuBackend {
 /// result. A frame never starts with a reading run: the copy would see the
 /// previous frame, so an empty clearing run goes first.
 fn backdrop_segments(commands: &[DrawCommand]) -> Vec<(std::ops::Range<usize>, bool)> {
-    let reads = |command: &DrawCommand| matches!(command.instance().kind_data[2], 3..=25);
+    let reads = |command: &DrawCommand| matches!(command.instance().kind_data[2], 1 | 3..=25);
     let mut segments: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
     let mut drawn: Vec<[f32; 4]> = Vec::new();
     for (index, command) in commands.iter().enumerate() {
