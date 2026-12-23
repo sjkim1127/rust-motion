@@ -37,6 +37,15 @@ pub enum Geometry3D {
         segs_minor: usize,
     },
     /// Extruded 2D SVG vector path (After Effects 3D text / shape extrusion).
+    ///
+    /// The path data is filled with the nonzero rule, holes included, flipped so that it
+    /// looks on screen as in SVG (y points up in 3D), centred on the origin and extruded
+    /// along z from `-depth / 2` to `depth / 2`; the front cap faces `+z`. One SVG unit is
+    /// one world unit. `bevel_radius` rounds the cap edges in `bevel_segments` steps (at
+    /// most 32), and either being 0 leaves them sharp. The radius is clamped to half the
+    /// depth and to 95% of the first inset at which the mitered outline would split, touch
+    /// itself or lose a contour; edges that only shrink to nothing are merged. Invalid path
+    /// data, a depth that is not positive or a path without any area draws nothing.
     ExtrudedPath {
         svg_path: String,
         depth: f32,
@@ -173,10 +182,12 @@ impl Geometry3D {
                 segments,
             } => generate_cylinder_mesh(*radius, *height, *segments),
             Self::Mesh(mesh) => (**mesh).clone(),
-            Self::ExtrudedPath { .. } => {
-                // In Phase 1/3: basic fallback cuboid matching depth or empty mesh
-                Mesh3D::cube(100.0)
-            }
+            Self::ExtrudedPath {
+                svg_path,
+                depth,
+                bevel_radius,
+                bevel_segments,
+            } => super::extrude::extrude(svg_path, *depth, *bevel_radius, *bevel_segments),
             Self::GltfAsset { .. } => Mesh3D::cube(100.0),
         }
     }

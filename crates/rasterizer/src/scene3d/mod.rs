@@ -5,6 +5,7 @@
 
 pub mod camera;
 pub mod document;
+pub(crate) mod extrude;
 pub(crate) mod frame;
 pub mod geometry;
 pub mod instancing;
