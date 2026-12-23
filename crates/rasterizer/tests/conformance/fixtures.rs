@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use rust_motion_rasterizer::mesh3d::Vec3;
 use rust_motion_rasterizer::scene::{ClipRegion, ImageFit, SceneShadow, TrackMatteMode};
 use rust_motion_rasterizer::scene3d::{
-    Geometry3D, Material3D, Node3D, Scene3D, Scene3DCamera, Scene3DLight,
+    Geometry3D, InstancingBuffer, Material3D, Node3D, PbrMaterial, Scene3D, Scene3DCamera,
+    Scene3DLight, Transform3D,
 };
 use rust_motion_rasterizer::{
     BlendMode, Color, GradientStop, MaskMode, Scene, SceneFilter, SceneNode, Transform2D,
@@ -59,6 +60,13 @@ pub const COLOR: Tolerance = Tolerance {
     outlier_above: 8,
     outliers: 0.02,
     rationale: "per-pixel color math is evaluated in float on the GPU and in 8-bit on the CPU",
+};
+/// Native 3D viewports: lit in float on both sides, four coverage samples per pixel.
+pub const SCENE_3D: Tolerance = Tolerance {
+    mean: 0.5,
+    outlier_above: 8,
+    outliers: 0.01,
+    rationale: "3D shading is float on both sides; a few edge samples can differ",
 };
 /// Image sampling and blur kernels.
 pub const SAMPLING: Tolerance = Tolerance {
@@ -284,6 +292,151 @@ fn scene3d(frame: u32) -> SceneNode {
         scene: Box::new(content),
         opacity: 1.0,
     }
+}
+
+/// A 3D viewport at `[x, y, w, h]` around `content`.
+fn viewport3d([x, y, w, h]: [f32; 4], content: Scene3D) -> SceneNode {
+    SceneNode::Scene3D {
+        x,
+        y,
+        w,
+        h,
+        scene: Box::new(content),
+        opacity: 1.0,
+    }
+}
+
+fn placed(geometry: Geometry3D, material: Material3D, [x, y, z]: [f32; 3], yaw: f32) -> Node3D {
+    let mut transform = Transform3D::from_euler(0.35, yaw, 0.0);
+    transform.translation = Vec3::new(x, y, z);
+    Node3D::new(geometry, material).with_transform(transform)
+}
+
+fn sphere(radius: f32) -> Geometry3D {
+    Geometry3D::Sphere {
+        radius,
+        rings: 16,
+        sectors: 24,
+    }
+}
+
+/// A camera, ambient light and one directional light.
+fn stage(position: [f32; 3]) -> Scene3D {
+    let [x, y, z] = position;
+    let mut content = Scene3D::new().with_camera(Scene3DCamera::perspective(
+        Vec3::new(x, y, z),
+        Vec3::new(0.0, 0.0, 0.0),
+        40.0,
+    ));
+    content.add_light(Scene3DLight::ambient(Color::WHITE, 0.25));
+    content.add_light(Scene3DLight::directional(
+        Vec3::new(-0.4, -0.8, -0.5),
+        Color::WHITE,
+        1.0,
+    ));
+    content
+}
+
+fn lit_spheres(frame: u32) -> SceneNode {
+    let mut content = stage([0.0, 80.0, 260.0]);
+    content.add_light(Scene3DLight::point(
+        Vec3::new(80.0, 60.0, 100.0),
+        Color::rgb(90, 160, 255),
+        1.5,
+        400.0,
+    ));
+    content.add_node(placed(
+        sphere(38.0),
+        Material3D::pbr(Color::rgb(220, 80, 60), 0.0, 0.35),
+        [-60.0, 0.0, 0.0],
+        0.0,
+    ));
+    content.add_node(placed(
+        sphere(32.0),
+        Material3D::pbr(Color::rgb(240, 200, 120), 1.0, 0.2),
+        [55.0, 10.0, -20.0],
+        0.0,
+    ));
+    content.add_node(placed(
+        Geometry3D::Cube { size: 40.0 },
+        Material3D::pbr(Color::rgb(70, 190, 110), 0.3, 0.6),
+        [5.0, -30.0, 40.0],
+        0.6 + shift(frame) * 0.05,
+    ));
+    viewport3d([4.0, 4.0, 184.0, 120.0], content)
+}
+
+fn translucent_3d(frame: u32) -> SceneNode {
+    let mut content = stage([0.0, 60.0, 260.0]);
+    content.add_node(placed(
+        Geometry3D::Cube { size: 45.0 },
+        Material3D::pbr(Color::rgb(230, 180, 40), 0.0, 0.5),
+        [0.0, 0.0, -30.0],
+        0.7,
+    ));
+    let two_sided = PbrMaterial::new(Color::rgba(80, 130, 255, 120), 0.1, 0.4).double_sided(true);
+    content.add_node(placed(
+        sphere(36.0),
+        Material3D::Pbr(two_sided),
+        [30.0, 0.0, 20.0],
+        0.0,
+    ));
+    content.add_node(placed(
+        Geometry3D::Cube { size: 50.0 },
+        Material3D::unlit(Color::rgba(250, 90, 150, 100)),
+        [-40.0, 0.0, 30.0],
+        0.3 + shift(frame) * 0.05,
+    ));
+    viewport3d([16.0, 8.0, 160.0, 112.0], content)
+}
+
+fn shadowed_3d(frame: u32) -> SceneNode {
+    let mut content = stage([0.0, 170.0, 220.0]);
+    content.lights[1].casts_shadows = true;
+    let mut lamp = Scene3DLight::point(Vec3::new(-50.0, 90.0, 20.0), Color::WHITE, 1.2, 400.0);
+    lamp.casts_shadows = true;
+    content.add_light(lamp);
+    let matte = |color| Material3D::pbr(color, 0.0, 0.8);
+    content.add_node(Node3D::new(
+        Geometry3D::Plane {
+            width: 260.0,
+            height: 200.0,
+            subdivisions: 1,
+        },
+        matte(Color::rgb(210, 210, 200)),
+    ));
+    content.add_node(placed(
+        Geometry3D::Cube { size: 40.0 },
+        matte(Color::rgb(220, 80, 60)),
+        [-20.0, 35.0, 0.0],
+        0.5 + shift(frame) * 0.05,
+    ));
+    content.add_node(placed(
+        sphere(22.0),
+        matte(Color::rgb(70, 130, 230)),
+        [50.0, 25.0, 30.0],
+        0.0,
+    ));
+    viewport3d([0.0, 0.0, 192.0, 128.0], content)
+}
+
+fn wireframe_instances(frame: u32) -> SceneNode {
+    let mut content = stage([60.0, 110.0, 280.0]);
+    content.add_node(
+        Node3D::new(
+            Geometry3D::Cube { size: 18.0 },
+            Material3D::wireframe(Color::rgb(90, 255, 140), 2.0),
+        )
+        .with_instancing(InstancingBuffer::grid_3d(4, 2, 2, 42.0)),
+    );
+    content.add_node(
+        Node3D::new(
+            sphere(9.0),
+            Material3D::pbr(Color::rgb(240, 120, 60), 0.2, 0.4),
+        )
+        .with_instancing(InstancingBuffer::ring(9, 90.0 + shift(frame))),
+    );
+    viewport3d([8.0, 4.0, 176.0, 120.0], content)
 }
 
 macro_rules! fixture {
@@ -708,13 +861,48 @@ pub fn all() -> Vec<Fixture> {
                 },
             ])
         }),
-        fixture!("mixed", "scene3d_between_2d", Cpu, SAMPLING, |f, _| {
+        fixture!("mixed", "scene3d_between_2d", Native, SCENE_3D, |f, _| {
             scene(vec![
                 base(),
                 scene3d(f),
                 rect(8.0, 96.0, 80.0, 24.0, Color::rgba(235, 95, 45, 200)),
             ])
         }),
+        fixture!(
+            "mixed",
+            "scene3d_in_translucent_group",
+            Native,
+            SCENE_3D,
+            |f, _| {
+                scene(vec![
+                    base(),
+                    SceneNode::Group {
+                        transform: Transform2D::translate(12.0 + shift(f), 6.0),
+                        opacity: 0.6,
+                        children: vec![
+                            rect(0.0, 0.0, 60.0, 40.0, Color::rgb(235, 95, 45)),
+                            lit_spheres(f),
+                        ],
+                    },
+                ])
+            }
+        ),
+        fixture!("scene3d", "pbr_lights", Native, SCENE_3D, |f, _| {
+            scene(vec![base(), lit_spheres(f)])
+        }),
+        fixture!("scene3d", "transparency", Native, SCENE_3D, |f, _| {
+            scene(vec![base(), translucent_3d(f)])
+        }),
+        fixture!("scene3d", "shadows", Native, SCENE_3D, |f, _| {
+            scene(vec![base(), shadowed_3d(f)])
+        }),
+        fixture!(
+            "scene3d",
+            "wireframe_instances",
+            Native,
+            SCENE_3D,
+            |f, _| { scene(vec![base(), wireframe_instances(f)]) }
+        ),
         fixture!(
             "mixed",
             "fractal_noise_between_2d",
