@@ -1,5 +1,6 @@
 //! 3D Virtual Camera for Scene3D graph.
 
+use super::types::unit_or;
 use crate::camera3d::{Camera3D as AeCamera3D, CameraType, DepthOfField};
 use crate::mesh3d::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
@@ -68,18 +69,27 @@ impl Scene3DCamera {
 
     /// Computes the look-at 4x4 view matrix.
     pub fn view_matrix(&self) -> Mat4 {
-        let forward = Vec3::new(
-            self.target.x - self.position.x,
-            self.target.y - self.position.y,
-            self.target.z - self.position.z,
-        )
-        .normalize();
+        let forward = unit_or(
+            Vec3::new(
+                self.target.x - self.position.x,
+                self.target.y - self.position.y,
+                self.target.z - self.position.z,
+            ),
+            Vec3::new(0.0, 1.0, 0.0),
+        );
 
         // If camera looks straight up or down parallel to up vector, adjust up
-        let up = if forward.cross(self.up).length() < 1e-4 {
-            Vec3::new(0.0, 0.0, 1.0)
+        let up = unit_or(self.up, Vec3::default());
+        let up = if forward.cross(up).length() < 1e-4 {
+            // `+Z`, unless that lies along the view direction too.
+            let z = Vec3::new(0.0, 0.0, 1.0);
+            if forward.cross(z).length() < 1e-4 {
+                Vec3::new(0.0, 1.0, 0.0)
+            } else {
+                z
+            }
         } else {
-            self.up.normalize()
+            up
         };
 
         let right = forward.cross(up).normalize();

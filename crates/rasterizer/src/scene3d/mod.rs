@@ -21,6 +21,8 @@ pub mod software_render;
 pub mod types;
 
 #[cfg(test)]
+mod adversarial_tests;
+#[cfg(test)]
 mod tests;
 
 pub use camera::Scene3DCamera;

@@ -22,6 +22,7 @@ use super::material::Material3D;
 use super::mesh_data::{self, TriMesh};
 use super::scene::{Scene3D, Scene3DBackground};
 use super::shading::{srgb_to_linear, MIN_ROUGHNESS};
+use super::types::unit_or;
 use crate::mesh3d::{Mat4, Vec3};
 use crate::scene::Color;
 use std::collections::HashMap;
@@ -43,7 +44,11 @@ pub(crate) fn prepare(scene: &Scene3D, viewport: &Viewport3D) -> Scene3DFrame {
     let camera = &scene.camera;
     let view = camera.view_matrix();
     let view_proj = crop_matrix(viewport) * projection(camera, viewport) * view;
-    let forward = sub(camera.target, camera.position).normalize();
+    let forward = unit_or(
+        sub(camera.target, camera.position),
+        Vec3::new(0.0, 1.0, 0.0),
+    );
+    let lift = line_lift(camera);
 
     let mut frame = Scene3DFrame {
         width: viewport.crop_width,
@@ -92,6 +97,7 @@ pub(crate) fn prepare(scene: &Scene3D, viewport: &Viewport3D) -> Scene3DFrame {
                     edges,
                     wire.line_width,
                     color,
+                    lift,
                 );
                 continue;
             }
@@ -101,7 +107,10 @@ pub(crate) fn prepare(scene: &Scene3D, viewport: &Viewport3D) -> Scene3DFrame {
             let data = instance_data(&model, materials.index(surface.data, &mut frame));
             let mirrored = determinant(&model) < 0.0;
             let source = &meshes.list[mesh.index];
-            bounds.add(&model, source.min, source.max);
+            // Only surfaces that cast or receive shadows set the extent of the shadow maps.
+            if surface.casts_shadow || surface.data.kind[0] != MATERIAL_UNLIT {
+                bounds.add(&model, source.min, source.max);
+            }
             if surface.data.base[3] < 1.0 {
                 let center = scale(add(source.min, source.max), 0.5);
                 let world = model.transform_point(center);
@@ -176,20 +185,50 @@ pub(crate) fn prepare(scene: &Scene3D, viewport: &Viewport3D) -> Scene3DFrame {
 
 fn projection(camera: &Scene3DCamera, viewport: &Viewport3D) -> Mat4 {
     let aspect = viewport.width as f32 / viewport.height as f32;
-    let near = finite_or(camera.near_clip, 0.1).clamp(0.001, 1.0e9);
-    let far = finite_or(camera.far_clip, 10_000.0)
-        .max(near * 1.001 + 0.1)
-        .min(1.0e12);
+    let (near, far) = depth_range(camera);
     if camera.is_orthographic {
-        let half_height = match camera.ortho_scale {
-            s if s.is_finite() && s > 0.0 => s,
-            _ => 500.0,
-        };
+        let half_height = ortho_half_height(camera);
         orthographic(half_height * aspect, half_height, near, far)
     } else {
         let fov = finite_or(camera.fov_y_deg, 45.0).clamp(1.0, 179.0);
         perspective(fov.to_radians(), aspect, near, far)
     }
+}
+
+/// Distances of the near and far planes.
+fn depth_range(camera: &Scene3DCamera) -> (f32, f32) {
+    let near = finite_or(camera.near_clip, 0.1).clamp(0.001, 1.0e9);
+    // An infinite far plane is as far as depth values reach. Orthographic depth is linear
+    // over the range, so there it would lose all precision and means the default instead.
+    let far = if camera.far_clip == f32::INFINITY && !camera.is_orthographic {
+        f32::MAX
+    } else {
+        finite_or(camera.far_clip, 10_000.0)
+    };
+    (near, far.max(near * 1.001 + 0.1).min(1.0e12))
+}
+
+fn ortho_half_height(camera: &Scene3DCamera) -> f32 {
+    match camera.ortho_scale {
+        s if s.is_finite() && s > 0.0 => s,
+        _ => 500.0,
+    }
+}
+
+/// Moves the depth of wireframe lines towards the eye, as `[scale, offset]`.
+///
+/// Perspective depth is inverse to the distance, so scaling it lifts a line by a fraction of
+/// its distance. Orthographic depth is linear over the whole near-to-far range, so lines are
+/// lifted by a fraction of the view height instead.
+fn line_lift(camera: &Scene3DCamera) -> [f32; 2] {
+    if !camera.is_orthographic {
+        return [LINE_DEPTH_LIFT, 0.0];
+    }
+    let (near, far) = depth_range(camera);
+    let fraction = LINE_DEPTH_LIFT - 1.0;
+    let offset = fraction * 2.0 * ortho_half_height(camera) / (far - near);
+    // At least a few units in the last place, at most the fraction of the whole range.
+    [1.0, offset.clamp(4.0 * f32::EPSILON, fraction)]
 }
 
 /// Reverse-Z perspective projection: depth `1` at `near`, `0` at `far`.
@@ -452,7 +491,7 @@ fn surface_of(material: &Material3D, color_override: Option<Color>) -> Option<Su
 }
 
 fn instance_data(model: &Mat4, material: u32) -> InstanceData {
-    let [a, b, c] = basis(model);
+    let [a, b, c] = unit_basis(model);
     // The cofactor matrix is the inverse transpose up to the determinant, whose sign has to
     // be kept and whose size the shader's normalisation removes.
     let sign = if determinant(model) < 0.0 { -1.0 } else { 1.0 };
@@ -474,9 +513,28 @@ fn basis(m: &Mat4) -> [Vec3; 3] {
     ]
 }
 
-fn determinant(m: &Mat4) -> f32 {
-    let [a, b, c] = basis(m);
-    a.dot(b.cross(c))
+/// The basis vectors scaled together so that their largest component is 1: their products
+/// then neither overflow nor vanish, whatever units the model is in.
+fn unit_basis(m: &Mat4) -> [Vec3; 3] {
+    let basis = basis(m);
+    let largest = basis
+        .iter()
+        .flat_map(|v| [v.x, v.y, v.z])
+        .fold(0.0f32, |largest, c| largest.max(c.abs()));
+    if largest > 0.0 {
+        basis.map(|v| Vec3::new(v.x / largest, v.y / largest, v.z / largest))
+    } else {
+        basis
+    }
+}
+
+/// The determinant of the upper 3×3 matrix, in `f64`, where products of `f32` values
+/// neither overflow nor vanish.
+fn determinant(m: &Mat4) -> f64 {
+    let [a, b, c] = basis(m).map(|v| [f64::from(v.x), f64::from(v.y), f64::from(v.z)]);
+    a[0] * (b[1] * c[2] - b[2] * c[1])
+        + a[1] * (b[2] * c[0] - b[0] * c[2])
+        + a[2] * (b[0] * c[1] - b[1] * c[0])
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -541,7 +599,7 @@ fn light_data(light: &Scene3DLight) -> LightData {
         Light3DType::Spot => LIGHT_SPOT,
     };
     let position = finite_vec(light.position);
-    let direction = finite_vec(light.direction).normalize();
+    let direction = unit_or(finite_vec(light.direction), Vec3::new(0.0, 1.0, 0.0));
     let range = if light.range.is_nan() {
         0.0
     } else {
@@ -644,14 +702,14 @@ fn push_shadow_views(frame: &mut Scene3DFrame, lights: &[Scene3DLight], bounds: 
             Light3DType::Spot => {
                 let outer = finite_or(lights[index].outer_cone_angle_deg, 45.0);
                 let fov = (2.0 * outer).clamp(1.0, 170.0).to_radians();
-                let near = (range * 0.001).max(1.0e-3);
+                let near = shadow_near(range);
                 let view_proj = perspective(fov, 1.0, near, range.max(near * 2.0))
                     * look_to(position, direction, up);
                 let texel = 2.0 * (fov * 0.5).tan() / size as f32;
                 push(view_proj, position, texel, direction, [0.0, 0.002]);
             }
             Light3DType::Point => {
-                let near = (range * 0.001).max(1.0e-3);
+                let near = shadow_near(range);
                 let projection = perspective(
                     std::f32::consts::FRAC_PI_2,
                     1.0,
@@ -676,6 +734,13 @@ fn push_shadow_views(frame: &mut Scene3DFrame, lights: &[Scene3DLight], bounds: 
         frame.lights[index].kind[1] = first;
         frame.lights[index].kind[2] = count;
     }
+}
+
+/// Near plane of the shadow views of a point or spot light. Casters closer to the light
+/// than this cast no shadow, so it stays small however far the light reaches; reverse-Z
+/// depth keeps its precision.
+fn shadow_near(range: f32) -> f32 {
+    (range * 0.001).clamp(1.0e-3, 1.0e-2)
 }
 
 /// World-space bounds of the surfaces.
@@ -709,6 +774,7 @@ fn push_wireframe(
     edges: &[[Vec3; 2]],
     line_width: f32,
     color: Color,
+    lift: [f32; 2],
 ) {
     let width = finite_or(line_width, 0.0).min(16_384.0);
     if width <= 0.0 || color.a == 0 {
@@ -737,7 +803,7 @@ fn push_wireframe(
             [
                 (v[0] / v[3] * 0.5 + 0.5) * cw,
                 (0.5 - v[1] / v[3] * 0.5) * ch,
-                (v[2] / v[3] * LINE_DEPTH_LIFT).min(1.0),
+                (v[2] / v[3] * lift[0] + lift[1]).min(1.0),
             ]
         };
         let (p, q) = (screen(p), screen(q));

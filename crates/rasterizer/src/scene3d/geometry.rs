@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 use std::sync::Arc;
 
+/// Most segments of a procedural shape in one direction. Requests above it are clamped, which
+/// keeps any shape below about three million triangles.
+pub(crate) const MAX_SEGMENTS: usize = 1024;
+
 /// 3D Geometry representations supported by Scene3D.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
@@ -157,6 +161,9 @@ impl Geometry3D {
     /// Scene3D renderer's backface culling and lighting expect. [`Mesh3D::cube`] and
     /// [`Mesh3D::torus`] wind the other way for the legacy screen-space renderer, so they are
     /// flipped here.
+    ///
+    /// Segment counts of procedural shapes are clamped to what closes the shape and to at
+    /// most 1024 in each direction.
     pub fn to_mesh(&self) -> Mesh3D {
         match self {
             Self::Cube { size } => outward(Mesh3D::cube(*size)),
@@ -164,13 +171,22 @@ impl Geometry3D {
                 radius,
                 rings,
                 sectors,
-            } => Mesh3D::sphere(*radius, *rings, *sectors),
+            } => Mesh3D::sphere(
+                *radius,
+                (*rings).clamp(2, MAX_SEGMENTS),
+                (*sectors).clamp(3, MAX_SEGMENTS),
+            ),
             Self::Torus {
                 r_major,
                 r_minor,
                 segs_major,
                 segs_minor,
-            } => outward(Mesh3D::torus(*r_major, *r_minor, *segs_major, *segs_minor)),
+            } => outward(Mesh3D::torus(
+                *r_major,
+                *r_minor,
+                (*segs_major).clamp(3, MAX_SEGMENTS),
+                (*segs_minor).clamp(3, MAX_SEGMENTS),
+            )),
             Self::Plane {
                 width,
                 height,
@@ -202,7 +218,7 @@ fn outward(mut mesh: Mesh3D) -> Mesh3D {
 }
 
 fn generate_plane_mesh(width: f32, height: f32, subdivisions: u32) -> Mesh3D {
-    let subs = subdivisions.max(1);
+    let subs = subdivisions.clamp(1, MAX_SEGMENTS as u32);
     let mut vertices = Vec::new();
     let mut faces = Vec::new();
 
@@ -234,7 +250,7 @@ fn generate_plane_mesh(width: f32, height: f32, subdivisions: u32) -> Mesh3D {
 }
 
 fn generate_cylinder_mesh(radius: f32, height: f32, segments: usize) -> Mesh3D {
-    let segs = segments.max(3);
+    let segs = segments.clamp(3, MAX_SEGMENTS);
     let mut vertices = Vec::new();
     let mut faces = Vec::new();
 
