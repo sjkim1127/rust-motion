@@ -217,7 +217,8 @@ fn incident(light: &LightData, world: V3) -> Option<(V3, f32)> {
         return None;
     }
     let l = scale(to_light, 1.0 / distance);
-    let remaining = (1.0 - distance / range.max(1.0)).max(0.0);
+    // Here range ≥ distance > 0.
+    let remaining = (1.0 - distance / range).max(0.0);
     let mut attenuation = if remaining > 0.0 {
         remaining.powf(light.direction_decay[3])
     } else {

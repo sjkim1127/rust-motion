@@ -38,7 +38,15 @@ pub(crate) fn build(mesh: &Mesh3D) -> TriMesh {
         return out;
     }
     let extent = (max.x - min.x).max(max.y - min.y).max(max.z - min.z);
-    let welded = weld(mesh, extent.max(1.0e-3) * 1.0e-5);
+    let welded = weld(mesh, (extent * 1.0e-5).max(f32::MIN_POSITIVE));
+    // Normals are computed on a unit-sized copy of the mesh, so that they do not depend on
+    // the units it is modelled in.
+    let to_unit = 1.0 / extent.max(f32::MIN_POSITIVE);
+    let unit: Vec<Vec3> = mesh
+        .vertices
+        .iter()
+        .map(|&v| scale(sub(v, min), to_unit))
+        .collect();
 
     // Faces as cycles of welded ids paired with their source vertex.
     let mut faces: Vec<(Vec<(u32, usize)>, Vec3)> = Vec::with_capacity(mesh.faces.len());
@@ -61,9 +69,9 @@ pub(crate) fn build(mesh: &Mesh3D) -> TriMesh {
         if cycle.len() < 3 {
             continue;
         }
-        let normal = newell_normal(mesh, &cycle);
+        let normal = newell_normal(&unit, &cycle);
         let length = normal.length();
-        if length <= extent * extent * 1.0e-12 {
+        if length <= 1.0e-12 {
             continue;
         }
         faces.push((cycle, scale(normal, 1.0 / length)));
@@ -74,9 +82,9 @@ pub(crate) fn build(mesh: &Mesh3D) -> TriMesh {
     for (f, (cycle, _)) in faces.iter().enumerate() {
         let n = cycle.len();
         for k in 0..n {
-            let here = mesh.vertices[cycle[k].1];
-            let prev = sub(mesh.vertices[cycle[(k + n - 1) % n].1], here).normalize();
-            let next = sub(mesh.vertices[cycle[(k + 1) % n].1], here).normalize();
+            let here = unit[cycle[k].1];
+            let prev = sub(unit[cycle[(k + n - 1) % n].1], here).normalize();
+            let next = sub(unit[cycle[(k + 1) % n].1], here).normalize();
             let angle = prev.dot(next).clamp(-1.0, 1.0).acos();
             around.entry(cycle[k].0).or_default().push((f, angle));
         }
@@ -167,12 +175,12 @@ fn weld(mesh: &Mesh3D, tolerance: f32) -> Vec<u32> {
 }
 
 /// Newell's method: twice the area-weighted normal of a polygon.
-fn newell_normal(mesh: &Mesh3D, cycle: &[(u32, usize)]) -> Vec3 {
-    let origin = mesh.vertices[cycle[0].1];
+fn newell_normal(vertices: &[Vec3], cycle: &[(u32, usize)]) -> Vec3 {
+    let origin = vertices[cycle[0].1];
     let mut sum = Vec3::default();
     for k in 1..cycle.len() - 1 {
-        let a = sub(mesh.vertices[cycle[k].1], origin);
-        let b = sub(mesh.vertices[cycle[k + 1].1], origin);
+        let a = sub(vertices[cycle[k].1], origin);
+        let b = sub(vertices[cycle[k + 1].1], origin);
         sum = add(sum, a.cross(b));
     }
     sum

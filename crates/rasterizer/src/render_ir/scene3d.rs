@@ -6,6 +6,9 @@
 //! their transform and opacity down, and a normal-blend layer without clip, mask, filters
 //! or shadow can be split when it is opaque, or when the viewport is all it draws.
 //! Viewports under a rotation, skew or flip stay where they are.
+//!
+//! What follows a viewport is composited source-over from surfaces of its own, so a scene
+//! in which it has a blend mode is not split at all.
 
 use crate::scene::{BlendMode, SceneNode};
 use crate::scene3d::frame::{place_viewport, Placement3D};
@@ -36,7 +39,37 @@ pub(crate) fn split_scene3d(
 ) -> Option<Vec<Segment<'_>>> {
     let canvas = [canvas_width, canvas_height];
     let (segments, split) = split_nodes(nodes, Transform::identity(), 1.0, canvas);
-    split.then_some(segments)
+    let loses_blending = segments
+        .iter()
+        .skip_while(|segment| !matches!(segment, Segment::Scene3D { .. }))
+        .any(|segment| matches!(segment, Segment::Node(node) if blends_with_backdrop(node)));
+    (split && !loses_blending).then_some(segments)
+}
+
+/// Whether `node` mixes with the content below it other than by source-over.
+fn blends_with_backdrop(node: &SceneNode) -> bool {
+    match node {
+        SceneNode::Group { children, .. } | SceneNode::NullObject { children, .. } => {
+            children.iter().any(blends_with_backdrop)
+        }
+        // An opaque layer without compositing features draws straight through.
+        SceneNode::Layer {
+            opacity,
+            blend_mode: BlendMode::Normal,
+            clip: None,
+            mask: None,
+            filters,
+            shadow: None,
+            children,
+            ..
+        } if filters.is_empty() && (opacity - 1.0).abs() <= f32::EPSILON => {
+            children.iter().any(blends_with_backdrop)
+        }
+        SceneNode::Layer { blend_mode, .. } => {
+            !matches!(blend_mode, BlendMode::Normal | BlendMode::PassThrough)
+        }
+        _ => false,
+    }
 }
 
 /// Split each node, and report whether any of them was.
@@ -303,6 +336,39 @@ mod tests {
         assert_eq!(
             describe(&[layer(0.5, vec![group(1.0, 1.0, vec![viewport(2.0, 0.5)])])]),
             Some(vec!["[3, 0.25]".into()])
+        );
+    }
+
+    #[test]
+    fn content_that_blends_after_a_viewport_keeps_the_scene_whole() {
+        let multiply = |children| SceneNode::Layer {
+            opacity: 1.0,
+            blend_mode: BlendMode::Multiply,
+            clip: None,
+            mask: None,
+            mask_mode: Default::default(),
+            filters: Vec::new(),
+            shadow: None,
+            children,
+        };
+        // Before the viewport it blends with what is already on the canvas.
+        assert_eq!(
+            describe(&[multiply(vec![rect()]), viewport(2.0, 1.0)]),
+            Some(vec!["n".into(), "[2, 1]".into()])
+        );
+        let after = [
+            multiply(vec![rect()]),
+            group(0.0, 1.0, vec![multiply(vec![rect()])]),
+            layer(1.0, vec![multiply(vec![rect()])]),
+        ];
+        for node in after {
+            assert_eq!(describe(&[viewport(2.0, 1.0), node]), None);
+        }
+        // A translucent layer composites as a whole, and so do the blends inside it.
+        let isolated = layer(0.5, vec![multiply(vec![rect()])]);
+        assert_eq!(
+            describe(&[viewport(2.0, 1.0), isolated]),
+            Some(vec!["[2, 1]".into(), "n".into()])
         );
     }
 

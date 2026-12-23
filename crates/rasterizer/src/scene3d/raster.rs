@@ -120,14 +120,15 @@ fn assemble_frame(frame: &Scene3DFrame) -> Vec<Triangle> {
     let size = [frame.width as f32, frame.height as f32];
     let view_proj = &frame.view.view_proj;
     let mut out = Vec::new();
+    let mut push = |triangle| out.push(triangle);
     for batch in &frame.opaque {
-        assemble_batch(frame, batch, view_proj, size, batch.cull, false, &mut out);
+        assemble_batch(frame, batch, view_proj, size, batch.cull, false, &mut push);
     }
-    assemble_lines(&frame.opaque_lines, size, false, &mut out);
+    assemble_lines(&frame.opaque_lines, size, false, &mut push);
     for batch in &frame.transparent {
-        assemble_batch(frame, batch, view_proj, size, batch.cull, true, &mut out);
+        assemble_batch(frame, batch, view_proj, size, batch.cull, true, &mut push);
     }
-    assemble_lines(&frame.transparent_lines, size, true, &mut out);
+    assemble_lines(&frame.transparent_lines, size, true, &mut push);
     out
 }
 
@@ -169,7 +170,7 @@ fn assemble_batch(
     size: [f32; 2],
     cull: Cull3D,
     blend: bool,
-    out: &mut Vec<Triangle>,
+    sink: &mut impl FnMut(Triangle),
 ) {
     let first_vertex = batch.first_vertex as usize;
     let vertices = &frame.vertices[first_vertex..][..batch.vertex_count as usize];
@@ -192,12 +193,17 @@ fn assemble_batch(
                 back,
                 blend,
             };
-            clipper.emit(corners, size, cull, batch.mirrored, paint, out);
+            clipper.emit(corners, size, cull, batch.mirrored, paint, sink);
         }
     }
 }
 
-fn assemble_lines(lines: &[LineVertex], size: [f32; 2], blend: bool, out: &mut Vec<Triangle>) {
+fn assemble_lines(
+    lines: &[LineVertex],
+    size: [f32; 2],
+    blend: bool,
+    sink: &mut impl FnMut(Triangle),
+) {
     let mut clipper = Clipper::default();
     for triangle in lines.chunks_exact(3) {
         let corners = [0, 1, 2].map(|i| ClipVertex {
@@ -206,7 +212,7 @@ fn assemble_lines(lines: &[LineVertex], size: [f32; 2], blend: bool, out: &mut V
         });
         let color = triangle[0].color;
         let paint = |_: bool| Paint::Line { color, blend };
-        clipper.emit(corners, size, Cull3D::None, false, paint, out);
+        clipper.emit(corners, size, Cull3D::None, false, paint, sink);
     }
 }
 
@@ -230,7 +236,7 @@ struct Clipper {
 }
 
 impl Clipper {
-    /// Clip a triangle to the frustum and push the screen triangles it leaves.
+    /// Clip a triangle to the frustum and hand the screen triangles it leaves to `sink`.
     fn emit(
         &mut self,
         triangle: [ClipVertex; 3],
@@ -238,7 +244,7 @@ impl Clipper {
         cull: Cull3D,
         mirrored: bool,
         paint: impl Fn(bool) -> Paint,
-        out: &mut Vec<Triangle>,
+        sink: &mut impl FnMut(Triangle),
     ) {
         if !triangle
             .iter()
@@ -278,7 +284,7 @@ impl Clipper {
         for i in 1..self.polygon.len().saturating_sub(1) {
             let fan = [self.polygon[0], self.polygon[i], self.polygon[i + 1]];
             if let Some(triangle) = setup(fan, size, cull, mirrored, &paint) {
-                out.push(triangle);
+                sink(triangle);
             }
         }
     }
@@ -301,9 +307,12 @@ fn setup(
     let mut y = [0; 3];
     let mut z = [0.0; 3];
     for i in 0..3 {
-        x[i] = snap((v[i].clip[0] * inv_w[i] * 0.5 + 0.5) * size[0]);
-        y[i] = snap((0.5 - v[i].clip[1] * inv_w[i] * 0.5) * size[1]);
-        z[i] = v[i].clip[2] * inv_w[i];
+        // Clipped positions are inside the frustum only up to rounding, which is large next
+        // to the eye for huge triangles; fixed-point coordinates have to stay in range.
+        let ndc = |k: usize| v[i].clip[k] * inv_w[i];
+        x[i] = snap((ndc(0).clamp(-1.0, 1.0) * 0.5 + 0.5) * size[0]);
+        y[i] = snap((0.5 - ndc(1).clamp(-1.0, 1.0) * 0.5) * size[1]);
+        z[i] = ndc(2).clamp(0.0, 1.0);
     }
     let area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
     if area == 0 {
@@ -537,10 +546,13 @@ impl ShadowMaps {
             .shadow_views
             .par_iter()
             .map(|view| {
-                let mut triangles = Vec::new();
                 let pixels = [size as f32; 2];
+                let mut depth = vec![0.0f32; size * size];
+                // Each triangle is drawn as it is assembled: keeping them for up to
+                // sixteen views at once would take memory many times the size of the maps.
                 for batch in frame.opaque.iter().filter(|b| b.casts_shadow) {
                     let cull = Cull3D::None;
+                    let mut draw = |t| draw_depth(&mut depth, size, &t);
                     assemble_batch(
                         frame,
                         batch,
@@ -548,27 +560,28 @@ impl ShadowMaps {
                         pixels,
                         cull,
                         false,
-                        &mut triangles,
+                        &mut draw,
                     );
-                }
-                let mut depth = vec![0.0f32; size * size];
-                for t in &triangles {
-                    let edges = Edges::new(t);
-                    let [x0, x1, y0, y1] = pixel_bounds(t, 0, size as i64, 0, size as i64);
-                    for py in y0..=y1 {
-                        for px in x0..=x1 {
-                            let e = edges.at((px << 8) + CENTER.0, (py << 8) + CENTER.1);
-                            if edges.covers(e) {
-                                let slot = &mut depth[py as usize * size + px as usize];
-                                *slot = slot.max(edges.interpolate(e, t.z));
-                            }
-                        }
-                    }
                 }
                 depth
             })
             .collect();
         ShadowMaps { size, layers }
+    }
+}
+
+/// One sample per texel centre, keeping the depth nearest the light.
+fn draw_depth(depth: &mut [f32], size: usize, t: &Triangle) {
+    let edges = Edges::new(t);
+    let [x0, x1, y0, y1] = pixel_bounds(t, 0, size as i64, 0, size as i64);
+    for py in y0..=y1 {
+        for px in x0..=x1 {
+            let e = edges.at((px << 8) + CENTER.0, (py << 8) + CENTER.1);
+            if edges.covers(e) {
+                let slot = &mut depth[py as usize * size + px as usize];
+                *slot = slot.max(edges.interpolate(e, t.z));
+            }
+        }
     }
 }
 
