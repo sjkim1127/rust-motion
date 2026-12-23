@@ -259,3 +259,44 @@ fn test_cli_inspect_project_file() {
     assert_eq!(val["settings"]["width"], 1920);
     assert_eq!(val["settings"]["fps"], 60.0);
 }
+
+#[test]
+fn font_build_writes_a_font_that_renders() {
+    let dir = tmp_dir("font_build");
+    let font = dir.join("Mine.ttf");
+    let output = Command::new(cli_bin())
+        .args([
+            "font", "build", "--weight", "700", "--width", "90", "--name", "Mine", "--json",
+        ])
+        .arg("--output")
+        .arg(&font)
+        .output()
+        .expect("font build executes");
+    assert!(output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["weight"], 700);
+    let bytes = fs::read(&font).unwrap();
+    assert_eq!(report["bytes"], bytes.len());
+    let cache = rust_motion_rasterizer::FontCache::bundled();
+    cache
+        .register_font_bytes("mine", bytes)
+        .expect("the font loads");
+
+    for (arguments, code) in [
+        (vec!["font", "build", "--weight", "50"], 2),
+        (vec!["font", "build", "--name", "Bad/Name", "--json"], 1),
+        (
+            vec!["font", "build", "--json", "--output", "missing/dir/a.ttf"],
+            1,
+        ),
+    ] {
+        let output = Command::new(cli_bin())
+            .current_dir(&dir)
+            .args(&arguments)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{arguments:?}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

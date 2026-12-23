@@ -138,11 +138,11 @@ impl WgpuBackend {
                 resource: instances.as_entire_binding(),
             }],
         });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("offscreen_layer_sampler"),
-            ..Default::default()
-        });
-        let source_bg = self.image_bind_group(source_view, &sampler, "offscreen_layer_texture_bg");
+        let source_bg = self.image_bind_group(
+            source_view,
+            &self.ctx.default_sampler,
+            "offscreen_layer_texture_bg",
+        );
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("layer_composite_encoder"),
         });
@@ -160,9 +160,9 @@ impl WgpuBackend {
                 ..Default::default()
             });
             let pipeline = if premultiplied {
-                &self.ctx.premultiplied_composite_pipeline
+                self.ctx.premultiplied_composite_pipeline()
             } else {
-                &self.ctx.image_composite_pipeline
+                self.ctx.image_composite_pipeline()
             };
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &globals_bg, &[]);
@@ -186,10 +186,11 @@ impl WgpuBackend {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("layer_composite_readback_encoder"),
             });
+        let readback = slot.readback(&self.ctx.device);
         encoder.copy_texture_to_buffer(
             slot.texture.as_image_copy(),
             wgpu::ImageCopyBuffer {
-                buffer: &slot.readback,
+                buffer: readback,
                 layout: wgpu::ImageDataLayout {
                     offset: 0,
                     bytes_per_row: Some(slot.bytes_per_row),
@@ -204,7 +205,7 @@ impl WgpuBackend {
         );
         let submission = self.ctx.queue.submit(Some(encoder.finish()));
         let (tx, rx) = std::sync::mpsc::channel();
-        slot.readback
+        readback
             .slice(..)
             .map_async(wgpu::MapMode::Read, move |result| {
                 let _ = tx.send(result);
@@ -214,7 +215,7 @@ impl WgpuBackend {
         rx.recv()
             .map_err(|error| RasterError::Scene(format!("layer readback channel failed: {error}")))?
             .map_err(|error| RasterError::Scene(format!("layer readback map failed: {error}")))?;
-        let slice = slot.readback.slice(..);
+        let slice = readback.slice(..);
         let mapped = slice.get_mapped_range();
         let mut pixels = Vec::with_capacity((width * height * 4) as usize);
         for row in 0..height {
@@ -222,7 +223,7 @@ impl WgpuBackend {
             pixels.extend_from_slice(&mapped[start..start + (width * 4) as usize]);
         }
         drop(mapped);
-        slot.readback.unmap();
+        readback.unmap();
         RgbaImage::from_raw(width, height, pixels)
             .ok_or_else(|| RasterError::ImageEncode("Invalid layer composite readback".into()))
     }
@@ -269,16 +270,14 @@ impl WgpuBackend {
                 })
                 .clone()
         };
-        let mut resources = resource
+        let resources = resource
             .lock()
             .map_err(|_| RasterError::Init("GPU frame resource mutex poisoned".into()))?;
-        let output_index = resources.active_index % RING_BUFFER_SIZE;
-        resources.active_index = resources.active_index.wrapping_add(1);
         let layer_slot = self.offscreen_layer_slot(config.width, config.height);
         let layer_slot = layer_slot
             .lock()
             .map_err(|_| RasterError::Init("GPU layer resource mutex poisoned".into()))?;
-        let output_slot = &resources.slots[output_index];
+        let output_slot = resources.slot(&self.ctx.device, 0);
         let base_frame = self.submit_frame_to_slot(FrameSubmission {
             commands: &base_commands,
             path_mask: None,

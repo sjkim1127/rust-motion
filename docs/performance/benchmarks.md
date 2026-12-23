@@ -60,3 +60,67 @@ python3 scripts/ci/bench_compare.py --base base-*.json --head head-*.json
 
 Quote a speedup only with the artifacts that back it, and against the CPU reference or the
 previous commit, not against another machine.
+
+## Hardware validation (Google Colab NVIDIA Tesla T4)
+
+Because GitHub-hosted CI runners have no hardware GPU, NVIDIA/Vulkan validation and disk
+`PipelineCache` (`RMPC`) measurements were run on a Google Colab **Tesla T4** runtime
+(Ubuntu 24.04.5, 2 vCPU, 12 GiB RAM, driver `580.82.07`, Vulkan `1.4.312`, commit `7dccc2c`).
+L4 allocation timed out waiting on `/tun/m/assign` (>3 min), so these measurements are from T4.
+
+### Vulkan ICD setup on Colab Ubuntu 24.04
+
+The Colab container mounts `/usr/lib64-nvidia/libGLX_nvidia.so.0` without exporting a usable
+`vkCreateInstance` entry point, while `/usr/lib64-nvidia/libEGL_nvidia.so.0` exposes Vulkan 1.4.
+Point the loader at `libEGL_nvidia.so.0`:
+
+```bash
+apt-get install -y vulkan-tools libvulkan1 libvulkan-dev pkg-config build-essential
+mkdir -p /etc/vulkan/icd.d
+cat > /etc/vulkan/icd.d/nvidia_icd.json <<'ICD'
+{
+    "file_format_version" : "1.0.1",
+    "ICD": {
+        "library_path": "/usr/lib64-nvidia/libEGL_nvidia.so.0",
+        "api_version" : "1.4.312"
+    }
+}
+ICD
+export LD_LIBRARY_PATH=/usr/lib64-nvidia
+export VK_ICD_FILENAMES=/etc/vulkan/icd.d/nvidia_icd.json
+vulkaninfo --summary
+```
+
+### Correctness checks (`RUST_MOTION_REQUIRE_GPU=1`)
+
+- `cargo test --locked -p rust-motion-rasterizer --features gpu --test conformance`: **3 passed, 0 failed** (`12.91s`)
+- `cargo test --locked -p rust-motion-rasterizer --features gpu --test gpu_cpu_parity`: **4 passed, 0 failed** (`5.30s`)
+- Key WGPU unit tests (`pipeline_cache_envelope_round_trips_and_rejects_corruption`,
+  `device_lost_marks_backend_and_returns_error`, `dag_texture_pool_enforces_byte_budget`,
+  `gpu_separable_blend_modes_match_cpu`, `plan_cache_handles_sequential_reverse_and_random_access`):
+  **5 passed, 0 failed** (`1.56s`)
+
+### Vulkan `PipelineCache` (`RMPC`) cold-start measurements
+
+Measured with release `gpu_profile --resolutions 1080p --frames 5 --runs 1`,
+`__GL_SHADER_DISK_CACHE=0`, and 5 fresh processes per mode (cache cleared before each cold run,
+reusing `wgpu_pipeline_cache_vulkan_4318_7864.wgpu-cache` = `233,255 bytes` for warm-cache runs):
+
+| Scene (`cold_wall_ms`) | No disk cache (median, range) | Reused `RMPC` cache (median, range) | Speedup |
+|---|---:|---:|---:|
+| `media_images` | `202.61 ms` (`199.78–312.60`) | `28.93 ms` (`28.30–30.39`) | `7.00×` |
+| `text_80` | `250.52 ms` (`241.22–384.25`) | `98.22 ms` (`96.95–145.55`) | `2.55×` |
+| `vfx_blur_layer` | `102.25 ms` (`100.36–130.95`) | `40.00 ms` (`39.19–55.05`) | `2.56×` |
+| `vector_grid` | `25.11 ms` (`21.97–25.77`) | `25.21 ms` (`24.34–30.45`) | `1.00×` (eager analytic PSO only) |
+
+Device creation (`init_ms`) remained `181–193 ms` in both modes (`VkDevice` fixed overhead); the
+speedup comes from skipping lazy PSO driver compilation on the first frame.
+
+### Paired throughput on Tesla T4 vs 2 vCPU (`1080p`, 20 frames × 3 runs, 100.0% GPU coverage)
+
+| Scene | CPU (2 vCPU) | Tesla T4 (Vulkan) | Speedup | Verdict |
+|---|---:|---:|---:|---|
+| `media_images` | `5.7 fps` (`4.5–7.1`) | `182.9 fps` (`182.3–868.4`) | `31.86×` | `gpu_faster` |
+| `vector_grid` | `35.7 fps` (`35.2–36.7`) | `823.4 fps` (`806.6–825.0`) | `23.09×` | `gpu_faster` |
+| `text_80` | `54.3 fps` (`53.7–56.6`) | `773.4 fps` (`738.7–828.1`) | `14.23×` | `gpu_faster` |
+| `vfx_blur_layer` | `14.7 fps` (`8.1–14.8`) | `167.7 fps` (`51.5–456.4`) | `11.42×` | `gpu_faster` |

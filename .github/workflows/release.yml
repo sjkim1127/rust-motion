@@ -196,7 +196,7 @@ jobs:
               --show-error \
               --location \
               --max-time 15 \
-              --user-agent "Rust Motion-release/${version} (+https://github.com/sjkim1127/Rust Motion)" \
+              --user-agent "rust-motion-release/${version} (+https://github.com/rust-motion/rust-motion)" \
               "https://crates.io/api/v1/crates/${package}/${version}" \
               >/dev/null 2>&1
           }

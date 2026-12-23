@@ -30,10 +30,10 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/sjkim1127/rust-motion"
-Documentation = "https://github.com/sjkim1127/rust-motion#readme"
-Repository = "https://github.com/sjkim1127/rust-motion"
-Issues = "https://github.com/sjkim1127/rust-motion/issues"
+Homepage = "https://github.com/rust-motion/rust-motion"
+Documentation = "https://github.com/rust-motion/rust-motion#readme"
+Repository = "https://github.com/rust-motion/rust-motion"
+Issues = "https://github.com/rust-motion/rust-motion/issues"
 
 [tool.maturin]
 features = ["pyo3/extension-module"]

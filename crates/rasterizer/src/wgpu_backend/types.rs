@@ -237,6 +237,11 @@ pub(crate) enum DrawCommand {
         key: String,
         image: Arc<image::RgbaImage>,
     },
+    AnimatedStroke {
+        instance: GpuInstance,
+        key: String,
+        image: Arc<image::RgbaImage>,
+    },
     Text {
         instance: GpuInstance,
         entry: crate::text_atlas::AtlasEntry,
@@ -260,6 +265,7 @@ impl DrawCommand {
             | Self::Gif { instance, .. }
             | Self::Emoji { instance, .. }
             | Self::AudioVisualizer { instance, .. }
+            | Self::AnimatedStroke { instance, .. }
             | Self::Text { instance, .. } => instance,
         }
     }
@@ -274,6 +280,7 @@ impl DrawCommand {
             | Self::Gif { instance, .. }
             | Self::Emoji { instance, .. }
             | Self::AudioVisualizer { instance, .. }
+            | Self::AnimatedStroke { instance, .. }
             | Self::Text { instance, .. } => instance,
         }
     }

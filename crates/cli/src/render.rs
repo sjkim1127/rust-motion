@@ -563,48 +563,64 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
                     render_still_fallible_scaled, render_to_video_fallible, PipeConfig, WgpuBackend,
                 };
 
-                let profile_enabled = std::env::var("RUST_MOTION_PROFILE")
-                    .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-                    .unwrap_or(false);
-
-                let rasterizer = match preinit_gpu.take() {
-                    Some(backend) => backend,
-                    None => WgpuBackend::new().map_err(|error| {
-                        anyhow::anyhow!(
-                            "GPU backend init failed: {error}\n  \
-                             Use `--backend auto` to fall back to the CPU backend, or \
-                             `--backend native`."
+                #[cfg_attr(not(all(target_os = "macos", feature = "metal")), allow(unused_mut))]
+                let mut handled_by_metal = false;
+                #[cfg(all(target_os = "macos", feature = "metal"))]
+                if request.codec.still_format().is_none() && !control.strict_gpu() {
+                    let video_codec = request.codec.video_codec().expect("video codec validated");
+                    let use_metal_zero_copy = request.hw_accel
+                        == rust_motion_rasterizer::HwAccel::VideoToolbox
+                        && matches!(
+                            video_codec,
+                            rust_motion_rasterizer::VideoCodec::H264
+                                | rust_motion_rasterizer::VideoCodec::H265
                         )
-                    })?,
-                }
-                .with_image_cache_bytes(
-                    native_image_cache_bytes()
-                        .unwrap_or(rust_motion_rasterizer::DEFAULT_IMAGE_CACHE_BYTES),
-                )
-                .with_security_policy(security_policy.clone())
-                .with_profiling(profile_enabled)
-                .with_strict_gpu(control.strict_gpu());
-                if control.strict_gpu() && rasterizer.adapter_info().is_software {
-                    let info = rasterizer.adapter_info();
-                    anyhow::bail!(
-                        "--strict-gpu needs a hardware GPU, but adapter '{}' ({}) renders on the CPU",
-                        info.name,
-                        info.backend
-                    );
-                }
-                if let Some(format) = request.codec.still_format() {
-                    let first_scene = std::sync::Arc::clone(&first_scene_cache);
-                    render_still_fallible_scaled(
-                        &rasterizer,
-                        request.width,
-                        request.height,
-                        request.fps,
-                        frame_start,
-                        &request.output,
-                        format,
-                        &control,
-                        request.scale,
-                        |frame| {
+                        && matches!(
+                            request.encoder,
+                            rust_motion_rasterizer::EncoderBackend::Auto
+                                | rust_motion_rasterizer::EncoderBackend::Native
+                        );
+                    if use_metal_zero_copy {
+                        use rust_motion_rasterizer::{
+                            EncoderBackend, MetalComputeExecutor, RasterizerBackend,
+                        };
+                        let metal = MetalComputeExecutor::new()
+                            .map_err(|error| {
+                                anyhow::anyhow!("Metal zero-copy backend init failed: {error}")
+                            })?
+                            .with_image_cache_bytes(
+                                native_image_cache_bytes()
+                                    .unwrap_or(rust_motion_rasterizer::DEFAULT_IMAGE_CACHE_BYTES),
+                            )
+                            .with_security_policy(security_policy.clone());
+
+                        let first_scene = std::sync::Arc::clone(&first_scene_cache);
+                        let pipe_config = PipeConfig::new(
+                            request.width,
+                            request.height,
+                            request.fps,
+                            output_frame_count,
+                            &request.output,
+                        )
+                        .with_scale(request.scale)
+                        .with_concurrency(
+                            request.effective_concurrency(
+                                std::thread::available_parallelism()
+                                    .map(|n| n.get())
+                                    .unwrap_or(4),
+                            ),
+                        )
+                        .with_frame_start(frame_start)
+                        .with_frame_step(request.frame_step)
+                        .with_codec(video_codec)
+                        .with_hw_accel(request.hw_accel)
+                        .with_encoder_backend(EncoderBackend::Native)
+                        .with_quality(request.crf, &request.preset)
+                        .with_audio_tracks(audio_tracks.clone())
+                        .with_control(control.clone())
+                        .with_security_policy(security_policy.clone());
+
+                        render_to_video_fallible(&metal, &pipe_config, |frame| {
                             if frame == 0 {
                                 let mut cached = first_scene
                                     .lock()
@@ -614,63 +630,137 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
                                 }
                             }
                             prepared.render(frame)
-                        },
-                    )?;
-                    report_gpu_fallback_diagnostics(&rasterizer, &control);
-                } else {
-                    let first_scene = std::sync::Arc::clone(&first_scene_cache);
-                    let pipe_config = PipeConfig::new(
-                        request.width,
-                        request.height,
-                        request.fps,
-                        output_frame_count,
-                        &request.output,
+                        })?;
+                        let mstats = metal.render_stats();
+                        gpu_report = Some(serde_json::json!({
+                            "adapter": {
+                                "name": metal.device_name(),
+                                "backend": "metal",
+                                "device_type": "integrated",
+                                "driver": "",
+                                "is_software": false,
+                            },
+                            "strict": false,
+                            "gpu_frames": mstats.gpu_frames,
+                            "cpu_fallback_frames": mstats.cpu_fallback_frames,
+                            "zero_copy_frames": metal.zero_copy_frames(),
+                            "native_raster2d_passes": metal.native_raster2d_passes(),
+                            "cpu_raster2d_passes": metal.cpu_raster2d_passes(),
+                        }));
+                        handled_by_metal = true;
+                    }
+                }
+
+                if !handled_by_metal {
+                    let profile_enabled = std::env::var("RUST_MOTION_PROFILE")
+                        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                        .unwrap_or(false);
+
+                    let rasterizer = match preinit_gpu.take() {
+                        Some(backend) => backend,
+                        None => WgpuBackend::new().map_err(|error| {
+                            anyhow::anyhow!(
+                                "GPU backend init failed: {error}\n  \
+                             Use `--backend auto` to fall back to the CPU backend, or \
+                             `--backend native`."
+                            )
+                        })?,
+                    }
+                    .with_image_cache_bytes(
+                        native_image_cache_bytes()
+                            .unwrap_or(rust_motion_rasterizer::DEFAULT_IMAGE_CACHE_BYTES),
                     )
-                    .with_scale(request.scale)
-                    .with_concurrency(
-                        request.effective_concurrency(
-                            std::thread::available_parallelism()
-                                .map(|n| n.get())
-                                .unwrap_or(4),
-                        ),
-                    )
-                    .with_frame_start(frame_start)
-                    .with_frame_step(request.frame_step)
-                    .with_codec(request.codec.video_codec().expect("video codec validated"))
-                    .with_hw_accel(request.hw_accel)
-                    .with_encoder_backend(request.encoder)
-                    .with_quality(request.crf, &request.preset)
-                    .with_audio_tracks(audio_tracks.clone())
-                    .with_control(control.clone())
-                    .with_security_policy(security_policy.clone());
-                    render_to_video_fallible(&rasterizer, &pipe_config, move |frame| {
-                        if frame == 0 {
-                            let mut cached = first_scene
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner());
-                            if let Some(scene) = cached.take() {
-                                return Ok(scene);
+                    .with_security_policy(security_policy.clone())
+                    .with_profiling(profile_enabled)
+                    .with_strict_gpu(control.strict_gpu());
+                    if control.strict_gpu() && rasterizer.adapter_info().is_software {
+                        let info = rasterizer.adapter_info();
+                        anyhow::bail!(
+                        "--strict-gpu needs a hardware GPU, but adapter '{}' ({}) renders on the CPU",
+                        info.name,
+                        info.backend
+                    );
+                    }
+                    if let Some(format) = request.codec.still_format() {
+                        let first_scene = std::sync::Arc::clone(&first_scene_cache);
+                        render_still_fallible_scaled(
+                            &rasterizer,
+                            request.width,
+                            request.height,
+                            request.fps,
+                            frame_start,
+                            &request.output,
+                            format,
+                            &control,
+                            request.scale,
+                            |frame| {
+                                if frame == 0 {
+                                    let mut cached = first_scene
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                    if let Some(scene) = cached.take() {
+                                        return Ok(scene);
+                                    }
+                                }
+                                prepared.render(frame)
+                            },
+                        )?;
+                        report_gpu_fallback_diagnostics(&rasterizer, &control);
+                    } else {
+                        let first_scene = std::sync::Arc::clone(&first_scene_cache);
+                        let pipe_config = PipeConfig::new(
+                            request.width,
+                            request.height,
+                            request.fps,
+                            output_frame_count,
+                            &request.output,
+                        )
+                        .with_scale(request.scale)
+                        .with_concurrency(
+                            request.effective_concurrency(
+                                std::thread::available_parallelism()
+                                    .map(|n| n.get())
+                                    .unwrap_or(4),
+                            ),
+                        )
+                        .with_frame_start(frame_start)
+                        .with_frame_step(request.frame_step)
+                        .with_codec(request.codec.video_codec().expect("video codec validated"))
+                        .with_hw_accel(request.hw_accel)
+                        .with_encoder_backend(request.encoder)
+                        .with_quality(request.crf, &request.preset)
+                        .with_audio_tracks(audio_tracks.clone())
+                        .with_control(control.clone())
+                        .with_security_policy(security_policy.clone());
+                        render_to_video_fallible(&rasterizer, &pipe_config, move |frame| {
+                            if frame == 0 {
+                                let mut cached = first_scene
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                if let Some(scene) = cached.take() {
+                                    return Ok(scene);
+                                }
                             }
-                        }
-                        prepared.render(frame)
-                    })?;
+                            prepared.render(frame)
+                        })?;
+                    }
+                    if profile_enabled {
+                        let summary = rasterizer.profile_summary();
+                        eprintln!("\n{}", summary.render_table());
+                        gpu_profile_summary = Some(summary);
+                    }
+                    let stats = rasterizer.render_stats();
+                    gpu_report = Some(serde_json::json!({
+                        "adapter": rasterizer.adapter_info(),
+                        "strict": rasterizer.is_strict_gpu(),
+                        "gpu_frames": stats.gpu_frames,
+                        "cpu_fallback_frames": stats.cpu_fallback_frames,
+                        "fallback": rasterizer.fallback_breakdown(),
+                        "last_fallback_reason": rasterizer.last_cpu_fallback_reason(),
+                        "cpu_island_frames": rasterizer.cpu_island_frames(),
+                        "cpu_island_pixels": rasterizer.cpu_island_pixels(),
+                    }));
                 }
-                if profile_enabled {
-                    let summary = rasterizer.profile_summary();
-                    eprintln!("\n{}", summary.render_table());
-                    gpu_profile_summary = Some(summary);
-                }
-                let stats = rasterizer.render_stats();
-                gpu_report = Some(serde_json::json!({
-                    "adapter": rasterizer.adapter_info(),
-                    "strict": rasterizer.is_strict_gpu(),
-                    "gpu_frames": stats.gpu_frames,
-                    "cpu_fallback_frames": stats.cpu_fallback_frames,
-                    "fallback": rasterizer.fallback_breakdown(),
-                    "last_fallback_reason": rasterizer.last_cpu_fallback_reason(),
-                    "cpu_island_frames": rasterizer.cpu_island_frames(),
-                    "cpu_island_pixels": rasterizer.cpu_island_pixels(),
-                }));
             }
         }
         RenderBackend::Metal => {

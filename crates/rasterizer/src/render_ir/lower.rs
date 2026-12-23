@@ -234,7 +234,28 @@ pub(crate) fn required_capabilities_for_nodes(nodes: &[SceneNode]) -> Capability
                     BlendMode::Multiply
                     | BlendMode::Screen
                     | BlendMode::Darken
-                    | BlendMode::Lighten => {
+                    | BlendMode::Lighten
+                    | BlendMode::Overlay
+                    | BlendMode::HardLight
+                    | BlendMode::ColorDodge
+                    | BlendMode::ColorBurn
+                    | BlendMode::SoftLight
+                    | BlendMode::Difference
+                    | BlendMode::Exclusion
+                    | BlendMode::LinearBurn
+                    | BlendMode::LinearDodge
+                    | BlendMode::VividLight
+                    | BlendMode::LinearLight
+                    | BlendMode::PinLight
+                    | BlendMode::HardMix
+                    | BlendMode::Subtract
+                    | BlendMode::Divide
+                    | BlendMode::DarkerColor
+                    | BlendMode::LighterColor
+                    | BlendMode::Hue
+                    | BlendMode::Saturation
+                    | BlendMode::Color
+                    | BlendMode::Luminosity => {
                         caps = caps.union(CapabilityFlags::BLEND_BASIC);
                     }
                     _ => {
@@ -263,8 +284,13 @@ pub(crate) fn required_capabilities_for_nodes(nodes: &[SceneNode]) -> Capability
                 )));
             }
             SceneNode::Audio { .. } => {}
+            SceneNode::AnimatedStroke { .. } => {
+                caps = caps.union(CapabilityFlags::RASTER_2D_IMAGE);
+            }
+            SceneNode::VectorShape { path, .. } if doc_path_is_gpu_compatible(path) => {
+                caps = caps.union(CapabilityFlags::RASTER_2D_MESH);
+            }
             SceneNode::FractalNoise { .. }
-            | SceneNode::AnimatedStroke { .. }
             | SceneNode::VectorShape { .. }
             | SceneNode::Scene3D { .. } => {
                 caps = caps.union(CapabilityFlags::RASTER_EXTENDED);
@@ -314,6 +340,76 @@ fn gpu_blur_layer_parts<'a>(
     }
     let radius = (sigma * 1.5).ceil().clamp(0.0, 128.0) as u32;
     Some((*opacity, radius, children.as_slice()))
+}
+
+fn resolve_lut3d_for_gpu(cube_content: &str) -> Option<crate::lut3d::Lut3d> {
+    let lut = if let Some(registered) = crate::lut3d::get(cube_content) {
+        (*registered).clone()
+    } else if cube_content.starts_with("3DMESH") || cube_content.contains("Mesh") {
+        crate::lut3d::Lut3d::parse_3dl(cube_content).ok()?
+    } else {
+        crate::lut3d::Lut3d::parse_cube(cube_content).ok()?
+    };
+    if !(2..=MAX_GPU_LUT_SIZE).contains(&lut.size) {
+        return None;
+    }
+    if lut
+        .domain_min
+        .iter()
+        .chain(&lut.domain_max)
+        .any(|v| !v.is_finite())
+    {
+        return None;
+    }
+    Some(lut)
+}
+
+fn gpu_lut_layer_parts<'a>(
+    node: &'a SceneNode,
+    opts: &LowerOptions,
+) -> Option<(f32, Vec<f32>, &'a [SceneNode])> {
+    if !opts
+        .capabilities
+        .contains(CapabilityFlags::COMPUTE_PASS.union(CapabilityFlags::OFFSCREEN_COMPOSITE))
+    {
+        return None;
+    }
+    let SceneNode::Layer {
+        opacity,
+        blend_mode: BlendMode::Normal,
+        clip: None,
+        mask: None,
+        filters,
+        shadow: None,
+        children,
+        ..
+    } = node
+    else {
+        return None;
+    };
+    if !opacity.is_finite() || !(0.0..=1.0).contains(opacity) {
+        return None;
+    }
+    let [SceneFilter::Lut3D {
+        cube_content,
+        amount,
+        tetrahedral,
+    }] = filters.as_slice()
+    else {
+        return None;
+    };
+    if !amount.is_finite() {
+        return None;
+    }
+    let child_caps = required_capabilities_for_nodes(children);
+    if child_caps.contains(CapabilityFlags::SHADER_PASS)
+        || !child_caps.missing(opts.capabilities).is_empty()
+    {
+        return None;
+    }
+    let lut = resolve_lut3d_for_gpu(cube_content)?;
+    let params = encode_lut3d_params(&lut, *amount, *tetrahedral);
+    Some((*opacity, params, children.as_slice()))
 }
 
 /// A top-level fractal noise node the executor can generate itself.
@@ -401,26 +497,63 @@ fn gpu_noise_parts(
     }))
 }
 
-fn isolatable_cpu_node_bounds(
-    node: &SceneNode,
-    canvas_w: u32,
-    canvas_h: u32,
-) -> Option<RectBounds> {
-    let (x, y, w, h) = match node {
-        SceneNode::FractalNoise { x, y, w, h, .. } | SceneNode::Scene3D { x, y, w, h, .. } => {
-            (*x, *y, *w, *h)
-        }
-        _ => return None,
-    };
+fn transformed_rect_bounds(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    transform: Transform,
+) -> Option<[f32; 4]> {
     if ![x, y, w, h].iter().all(|v| v.is_finite()) || w <= 0.0 || h <= 0.0 {
         return None;
     }
+    let mut corners = [
+        tiny_skia::Point::from_xy(x, y),
+        tiny_skia::Point::from_xy(x + w, y),
+        tiny_skia::Point::from_xy(x, y + h),
+        tiny_skia::Point::from_xy(x + w, y + h),
+    ];
+    for c in &mut corners {
+        transform.map_point(c);
+    }
+    let min_x = corners.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+    let min_y = corners.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+    let max_x = corners
+        .iter()
+        .map(|p| p.x)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let max_y = corners
+        .iter()
+        .map(|p| p.y)
+        .fold(f32::NEG_INFINITY, f32::max);
+    if ![min_x, min_y, max_x, max_y].iter().all(|v| v.is_finite())
+        || max_x <= min_x
+        || max_y <= min_y
+    {
+        return None;
+    }
+    Some([min_x, min_y, max_x, max_y])
+}
+
+fn union_aabb(a: Option<[f32; 4]>, b: [f32; 4]) -> [f32; 4] {
+    match a {
+        None => b,
+        Some(a) => [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ],
+    }
+}
+
+fn clip_aabb_to_canvas(box_xyxy: [f32; 4], canvas_w: u32, canvas_h: u32) -> Option<RectBounds> {
     let max_w = canvas_w as f32;
     let max_h = canvas_h as f32;
-    let x0 = x.floor().clamp(0.0, max_w);
-    let y0 = y.floor().clamp(0.0, max_h);
-    let x1 = (x + w).ceil().clamp(0.0, max_w);
-    let y1 = (y + h).ceil().clamp(0.0, max_h);
+    let x0 = box_xyxy[0].floor().clamp(0.0, max_w);
+    let y0 = box_xyxy[1].floor().clamp(0.0, max_h);
+    let x1 = box_xyxy[2].ceil().clamp(0.0, max_w);
+    let y1 = box_xyxy[3].ceil().clamp(0.0, max_h);
     if x1 <= x0 || y1 <= y0 {
         return None;
     }
@@ -430,6 +563,286 @@ fn isolatable_cpu_node_bounds(
         w: x1 - x0,
         h: y1 - y0,
     })
+}
+
+/// Returns the conservative `[halo_x, halo_y]` expansion in pixels for a layer filter,
+/// or `None` if the filter depends on global canvas coordinates or unbounded sampling.
+fn filter_halo_px(filter: &SceneFilter) -> Option<[f32; 2]> {
+    match filter {
+        SceneFilter::Opacity { .. }
+        | SceneFilter::Brightness { .. }
+        | SceneFilter::Grayscale { .. }
+        | SceneFilter::Contrast { .. }
+        | SceneFilter::Saturation { .. }
+        | SceneFilter::HueRotate { .. }
+        | SceneFilter::Invert { .. }
+        | SceneFilter::Tint { .. }
+        | SceneFilter::Duotone { .. }
+        | SceneFilter::ColorGrading { .. }
+        | SceneFilter::ColorKey { .. }
+        | SceneFilter::Curves { .. }
+        | SceneFilter::Levels { .. }
+        | SceneFilter::Vibrance { .. }
+        | SceneFilter::ColorBalance { .. }
+        | SceneFilter::Adjustment(_)
+        | SceneFilter::Lut3D { .. } => Some([0.0, 0.0]),
+        SceneFilter::Blur { sigma } => {
+            if !sigma.is_finite() || !(0.0..=100.0).contains(sigma) {
+                return None;
+            }
+            let r = (sigma * 1.5).ceil().clamp(0.0, 128.0);
+            Some([r, r])
+        }
+        SceneFilter::BoxBlur { radius } => {
+            if !radius.is_finite() || *radius < 0.0 {
+                return None;
+            }
+            let r = radius.ceil();
+            Some([r, r])
+        }
+        SceneFilter::SurfaceBlur { radius, .. } => {
+            if !radius.is_finite() || *radius < 0.0 {
+                return None;
+            }
+            let r = radius.ceil() + 1.0;
+            Some([r, r])
+        }
+        SceneFilter::UnsharpMask { radius, .. }
+        | SceneFilter::SmartSharpen { radius, .. }
+        | SceneFilter::HighPass { radius } => {
+            if !radius.is_finite() || *radius < 0.0 {
+                return None;
+            }
+            let r = (radius * 3.0).ceil().max(1.0);
+            Some([r, r])
+        }
+        SceneFilter::ChromaticAberration {
+            offset_x,
+            offset_y,
+            angle_rad,
+        } => {
+            if !offset_x.is_finite() || !offset_y.is_finite() || !angle_rad.is_finite() {
+                return None;
+            }
+            let cos_a = angle_rad.cos();
+            let sin_a = angle_rad.sin();
+            let dx = (offset_x * cos_a - offset_y * sin_a).abs().ceil() + 1.0;
+            let dy = (offset_x * sin_a + offset_y * cos_a).abs().ceil() + 1.0;
+            Some([dx, dy])
+        }
+        SceneFilter::DirectionalMotionBlur {
+            angle_deg, length, ..
+        } => {
+            if !angle_deg.is_finite() || !length.is_finite() {
+                return None;
+            }
+            let rad = angle_deg.to_radians();
+            let len = length.abs();
+            Some([
+                (len * rad.cos().abs()).ceil() + 1.0,
+                (len * rad.sin().abs()).ceil() + 1.0,
+            ])
+        }
+        _ => None,
+    }
+}
+
+/// Conservatively compute the canvas-space AABB of `nodes`, returning `None` if any node
+/// has unknown bounds or reads the backdrop / global canvas coordinates.
+/// Returns `Some(None)` when the nodes draw nothing (e.g. only audio).
+fn isolatable_nodes_aabb(
+    nodes: &[SceneNode],
+    transform: Transform,
+    canvas_w: u32,
+    canvas_h: u32,
+) -> Option<Option<[f32; 4]>> {
+    let mut acc: Option<[f32; 4]> = None;
+    for node in nodes {
+        let node_box = match node {
+            SceneNode::Audio { .. } => None,
+            SceneNode::Rect {
+                x,
+                y,
+                w,
+                h,
+                stroke,
+                stroke_width,
+                ..
+            } => {
+                // Default tiny-skia miter limit is 4.0, so a stroke extends up to 2x stroke_width.
+                let pad = if stroke.is_some() && *stroke_width > 0.0 && stroke_width.is_finite() {
+                    *stroke_width * 2.0
+                } else {
+                    0.0
+                };
+                Some(transformed_rect_bounds(
+                    x - pad,
+                    y - pad,
+                    w + pad * 2.0,
+                    h + pad * 2.0,
+                    transform,
+                )?)
+            }
+            SceneNode::Circle {
+                cx,
+                cy,
+                r,
+                stroke,
+                stroke_width,
+                ..
+            } => {
+                if !r.is_finite() || *r <= 0.0 {
+                    None
+                } else {
+                    let pad = if stroke.is_some() && *stroke_width > 0.0 && stroke_width.is_finite()
+                    {
+                        *stroke_width * 0.5
+                    } else {
+                        0.0
+                    };
+                    let rad = *r + pad;
+                    Some(transformed_rect_bounds(
+                        cx - rad,
+                        cy - rad,
+                        rad * 2.0,
+                        rad * 2.0,
+                        transform,
+                    )?)
+                }
+            }
+            SceneNode::LinearGradient { x, y, w, h, .. }
+            | SceneNode::Image { x, y, w, h, .. }
+            | SceneNode::Video { x, y, w, h, .. }
+            | SceneNode::Lottie { x, y, w, h, .. }
+            | SceneNode::Gif { x, y, w, h, .. }
+            | SceneNode::FractalNoise { x, y, w, h, .. }
+            | SceneNode::Scene3D { x, y, w, h, .. } => {
+                Some(transformed_rect_bounds(*x, *y, *w, *h, transform)?)
+            }
+            SceneNode::RadialGradient { cx, cy, r, .. } => {
+                if !r.is_finite() || *r <= 0.0 {
+                    None
+                } else {
+                    Some(transformed_rect_bounds(
+                        cx - *r,
+                        cy - *r,
+                        *r * 2.0,
+                        *r * 2.0,
+                        transform,
+                    )?)
+                }
+            }
+            SceneNode::Group {
+                transform: group_transform,
+                children,
+                ..
+            } => isolatable_nodes_aabb(
+                children,
+                transform.post_concat(group_transform.to_tiny_skia()),
+                canvas_w,
+                canvas_h,
+            )?,
+            SceneNode::NullObject { children, .. } => {
+                isolatable_nodes_aabb(children, transform, canvas_w, canvas_h)?
+            }
+            SceneNode::Layer {
+                opacity,
+                blend_mode,
+                clip,
+                mask,
+                filters,
+                shadow,
+                children,
+                ..
+            } => {
+                if !opacity.is_finite()
+                    || *blend_mode != BlendMode::Normal
+                    || clip.is_some()
+                    || mask.is_some()
+                {
+                    return None;
+                }
+                if *opacity <= 0.0 {
+                    None
+                } else {
+                    let Some(child_box) =
+                        isolatable_nodes_aabb(children, transform, canvas_w, canvas_h)?
+                    else {
+                        continue;
+                    };
+                    // Match tiny-skia: layer pixels are clipped to the canvas before filters/shadow.
+                    let clipped = clip_aabb_to_canvas(child_box, canvas_w, canvas_h)?;
+                    let mut hx = 0.0f32;
+                    let mut hy = 0.0f32;
+                    for filter in filters {
+                        let [fhx, fhy] = filter_halo_px(filter)?;
+                        hx += fhx;
+                        hy += fhy;
+                    }
+                    let mut content_box = [
+                        clipped.x - hx,
+                        clipped.y - hy,
+                        clipped.x + clipped.w + hx,
+                        clipped.y + clipped.h + hy,
+                    ];
+                    if let Some(shadow) = shadow {
+                        if !shadow.blur_sigma.is_finite()
+                            || !(0.0..=100.0).contains(&shadow.blur_sigma)
+                            || !shadow.offset_x.is_finite()
+                            || !shadow.offset_y.is_finite()
+                        {
+                            return None;
+                        }
+                        let sr = (shadow.blur_sigma * 1.5).ceil().clamp(0.0, 128.0);
+                        let ox = shadow.offset_x.round();
+                        let oy = shadow.offset_y.round();
+                        // Include both the pre-shift blur halo (so `make_shadow` sees the
+                        // same edge taps inside the island as on the full canvas) and the
+                        // post-shift destination box.
+                        let shadow_unshifted = [
+                            content_box[0] - sr,
+                            content_box[1] - sr,
+                            content_box[2] + sr,
+                            content_box[3] + sr,
+                        ];
+                        let shadow_shifted = [
+                            shadow_unshifted[0] + ox,
+                            shadow_unshifted[1] + oy,
+                            shadow_unshifted[2] + ox,
+                            shadow_unshifted[3] + oy,
+                        ];
+                        content_box = union_aabb(Some(shadow_unshifted), shadow_shifted);
+                    }
+                    Some(content_box)
+                }
+            }
+            _ => return None,
+        };
+        if let Some(b) = node_box {
+            acc = Some(union_aabb(acc, b));
+        }
+    }
+    Some(acc)
+}
+
+fn isolatable_cpu_node_bounds(
+    node: &SceneNode,
+    canvas_w: u32,
+    canvas_h: u32,
+) -> Option<RectBounds> {
+    let raw = match node {
+        SceneNode::FractalNoise { x, y, w, h, .. } | SceneNode::Scene3D { x, y, w, h, .. } => {
+            transformed_rect_bounds(*x, *y, *w, *h, Transform::identity())?
+        }
+        SceneNode::Layer { .. } => isolatable_nodes_aabb(
+            std::slice::from_ref(node),
+            Transform::identity(),
+            canvas_w,
+            canvas_h,
+        )??,
+        _ => return None,
+    };
+    clip_aabb_to_canvas(raw, canvas_w, canvas_h)
 }
 
 fn color_output_desc(
@@ -832,6 +1245,11 @@ pub(crate) fn lower_scene_to_graph(
             radius: u32,
             children: &'a [SceneNode],
         },
+        GpuLutLayer {
+            opacity: f32,
+            params: Vec<f32>,
+            children: &'a [SceneNode],
+        },
         CpuIsland {
             node: &'a SceneNode,
             bounds: RectBounds,
@@ -841,6 +1259,7 @@ pub(crate) fn lower_scene_to_graph(
 
     let mut items = Vec::with_capacity(scene.nodes.len());
     let mut has_blur_layer = false;
+    let mut has_lut_layer = false;
     let mut has_bounded_island = false;
     let mut has_gpu_noise = false;
     let mut gpu_node_count = 0usize;
@@ -852,6 +1271,13 @@ pub(crate) fn lower_scene_to_graph(
             items.push(PartitionItem::GpuBlurLayer {
                 opacity,
                 radius,
+                children,
+            });
+        } else if let Some((opacity, params, children)) = gpu_lut_layer_parts(node, opts) {
+            has_lut_layer = true;
+            items.push(PartitionItem::GpuLutLayer {
+                opacity,
+                params,
                 children,
             });
         } else {
@@ -884,7 +1310,10 @@ pub(crate) fn lower_scene_to_graph(
     }
 
     if !non_isolatable
-        && (has_blur_layer || has_gpu_noise || (has_bounded_island && gpu_node_count > 0))
+        && (has_blur_layer
+            || has_lut_layer
+            || has_gpu_noise
+            || (has_bounded_island && gpu_node_count > 0))
     {
         let out = graph.add_resource(color_output_desc(
             ResourceId(0),
@@ -1136,6 +1565,98 @@ pub(crate) fn lower_scene_to_graph(
                     });
                     last_out_writer = Some(p_comp);
                 }
+                PartitionItem::GpuLutLayer {
+                    opacity,
+                    params,
+                    children,
+                } => {
+                    flush_gpu(
+                        &mut graph,
+                        &mut pending_gpu,
+                        &mut output_initialized,
+                        &mut last_out_writer,
+                        &mut next_res_id,
+                        &mut next_pass_id,
+                    );
+                    ensure_output_initialized(
+                        &mut graph,
+                        &mut output_initialized,
+                        &mut last_out_writer,
+                        &mut next_pass_id,
+                    );
+                    let layer_res = graph.add_resource(color_output_desc(
+                        ResourceId(next_res_id),
+                        "lut_layer_src",
+                        config.width,
+                        config.height,
+                        msaa,
+                        ResourceLifetime::Transient,
+                        TextureUsage::SAMPLED,
+                    ));
+                    next_res_id += 1;
+                    let p_layer = PassId(next_pass_id);
+                    next_pass_id += 1;
+                    let child_caps = required_capabilities_for_nodes(children);
+                    graph.add_pass(PassNode {
+                        id: p_layer,
+                        label: "lut_layer_raster".into(),
+                        op: PassOp::Raster2D {
+                            scene: Scene {
+                                nodes: children.to_vec(),
+                            },
+                            clear: ClearOp::Clear(Color::TRANSPARENT),
+                            path_mask: None,
+                        },
+                        reads: Vec::new(),
+                        writes: vec![layer_res],
+                        order_deps: Vec::new(),
+                        required_capabilities: child_caps,
+                    });
+                    let lut_res = graph.add_resource(ResourceDesc {
+                        id: ResourceId(next_res_id),
+                        label: "lut_layer_out".into(),
+                        width: config.width,
+                        height: config.height,
+                        format: PixelFormat::Rgba8Unorm,
+                        color: ColorMetadata::srgb_premultiplied(),
+                        sample_count: 1,
+                        usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
+                        lifetime: ResourceLifetime::Transient,
+                    });
+                    next_res_id += 1;
+                    let p_lut = PassId(next_pass_id);
+                    next_pass_id += 1;
+                    graph.add_pass(PassNode {
+                        id: p_lut,
+                        label: "compute_lut_3d".into(),
+                        op: PassOp::Compute {
+                            kernel: KERNEL_LUT_3D.into(),
+                            workgroups: [config.width.div_ceil(8), config.height.div_ceil(8), 1],
+                            params,
+                        },
+                        reads: vec![layer_res],
+                        writes: vec![lut_res],
+                        order_deps: vec![p_layer],
+                        required_capabilities: CapabilityFlags::COMPUTE_PASS,
+                    });
+                    let p_comp = PassId(next_pass_id);
+                    next_pass_id += 1;
+                    graph.add_pass(PassNode {
+                        id: p_comp,
+                        label: "composite_lut_layer".into(),
+                        op: PassOp::Composite {
+                            source: lut_res,
+                            opacity,
+                            blend_mode: BlendMode::Normal,
+                            region: None,
+                        },
+                        reads: vec![lut_res, out],
+                        writes: vec![out],
+                        order_deps: last_out_writer.into_iter().chain(Some(p_lut)).collect(),
+                        required_capabilities: CapabilityFlags::OFFSCREEN_COMPOSITE,
+                    });
+                    last_out_writer = Some(p_comp);
+                }
                 PartitionItem::GpuNoise(parts) => {
                     flush_gpu(
                         &mut graph,
@@ -1324,6 +1845,55 @@ pub(crate) fn lower_scene_to_graph(
 }
 
 /// Lower a [`Scene`] and validate/schedule it into an [`ExecutionPlan`].
+/// Returns `true` when a [`rust_motion_doc::Path`] can be tessellated directly
+/// on the GPU without boolean ops, inversion, or even-odd fill rules.
+pub(crate) fn doc_path_is_gpu_compatible(path: &rust_motion_doc::Path) -> bool {
+    !path.inverted
+        && path.fill_rule == rust_motion_doc::FillRule::NonZero
+        && !path.subpaths.is_empty()
+        && path.subpaths.iter().all(|sp| {
+            matches!(
+                sp.op,
+                rust_motion_doc::PathOp::Combine | rust_motion_doc::PathOp::Join
+            )
+        })
+}
+
+/// Convert a GPU-compatible [`rust_motion_doc::Path`] into a [`tiny_skia::Path`].
+pub(crate) fn doc_path_to_tiny_skia(path: &rust_motion_doc::Path) -> Option<tiny_skia::Path> {
+    if !doc_path_is_gpu_compatible(path) {
+        return None;
+    }
+    let mut pb = tiny_skia::PathBuilder::new();
+    let mut any = false;
+    for sp in &path.subpaths {
+        let segs = sp.segments();
+        if segs.is_empty() {
+            continue;
+        }
+        any = true;
+        let first = segs[0][0];
+        pb.move_to(first.x as f32, first.y as f32);
+        for [_, c1, c2, p1] in segs {
+            pb.cubic_to(
+                c1.x as f32,
+                c1.y as f32,
+                c2.x as f32,
+                c2.y as f32,
+                p1.x as f32,
+                p1.y as f32,
+            );
+        }
+        if sp.closed {
+            pb.close();
+        }
+    }
+    if !any {
+        return None;
+    }
+    pb.finish()
+}
+
 pub(crate) fn lower_scene_to_plan(
     scene: &Scene,
     config: &FrameConfig,

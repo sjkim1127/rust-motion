@@ -4,6 +4,7 @@
 
 #![allow(dead_code)]
 
+pub mod cache;
 pub(crate) mod executor;
 pub(crate) mod lower;
 pub(crate) mod types;
@@ -12,6 +13,8 @@ pub(crate) mod validate;
 #[cfg(test)]
 mod tests;
 
+#[allow(unused_imports)]
+pub(crate) use cache::*;
 #[allow(unused_imports)]
 pub(crate) use executor::*;
 #[allow(unused_imports)]

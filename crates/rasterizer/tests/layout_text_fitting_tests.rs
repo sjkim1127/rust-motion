@@ -7,10 +7,9 @@ use rust_motion_rasterizer::font::{
     RoundedTextBoxOptions, TextAlign, TextLineDimension,
 };
 
-const BUNDLED_FONT: &[u8] = include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf");
-
 fn get_test_font() -> FontVec {
-    FontVec::try_from_vec(BUNDLED_FONT.to_vec()).expect("bundled font is valid")
+    FontVec::try_from_vec(rust_motion_typeface::text_font(Default::default()))
+        .expect("bundled font is valid")
 }
 
 #[test]

@@ -3,11 +3,14 @@
 </p>
 
 <p align="center">
-  <sub>이 문서는 <a href="README.md"><code>README.md</code></a>의 커밋 <a href="https://github.com/sjkim1127/rust-motion/commit/bc5a64a0a5d620d85f985432aa8cd1bd3656c229"><code>bc5a64a</code></a>를 기준으로 번역했습니다. 내용이 다르면 영어 원문이 우선합니다.</sub>
+  <sub>이 문서는 <a href="README.md"><code>README.md</code></a>의 커밋 <a href="https://github.com/rust-motion/rust-motion/commit/bc5a64a0a5d620d85f985432aa8cd1bd3656c229"><code>bc5a64a</code></a>를 기준으로 번역했습니다. 내용이 다르면 영어 원문이 우선합니다.</sub>
 </p>
 
 <p align="center">
-  <img src="./assets/logo.svg" alt="Rust Motion" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/logo-dark.svg" />
+    <img src="./assets/logo.svg" alt="Rust Motion" width="560" />
+  </picture>
 </p>
 
 <p align="center">
@@ -15,7 +18,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sjkim1127/rust-motion/actions/workflows/ci.yml"><img src="https://github.com/sjkim1127/rust-motion/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/rust-motion/rust-motion/actions/workflows/ci.yml"><img src="https://github.com/rust-motion/rust-motion/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="#라이선스"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-4ec9b0?style=flat-square" alt="License" /></a>
   <img src="https://img.shields.io/badge/version-1.3.0-6c63ff?style=flat-square" alt="Version 1.3.0" />
   <a href="docs/specifications/stability.md"><img src="https://img.shields.io/badge/API-SemVer%201.x-22c55e?style=flat-square" alt="SemVer 1.x" /></a>
@@ -81,14 +84,16 @@ FFmpeg나 FFprobe는 필요 없습니다. H.264 비디오(AAC 오디오 포함)�
 
 ```bash
 # Prebuilt binary (installs to ~/.local/bin; set RUST_MOTION_INSTALL_DIR to change)
-curl -fsSL https://raw.githubusercontent.com/sjkim1127/rust-motion/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/rust-motion/rust-motion/main/scripts/install.sh | bash
 
 # From crates.io
 cargo install --locked rust-motion-cli
 
-# macOS (Homebrew)
-brew tap sjkim1127/tap && brew install rust-motion
+# Homebrew (macOS, Linux x86-64)
+brew install rust-motion/tap/rust-motion
 ```
+
+> **1.3.0에는 아직 없습니다:** `--codec lossless`, `rust-motion remotion`, `rust-motion vector`, 폰트 폴백 목록은 `main`에 있으며 다음 릴리스에 포함됩니다. 지금 쓰려면 소스에서 빌드하세요: `cargo install --locked --git https://github.com/rust-motion/rust-motion rust-motion-cli`.
 
 ### 라이브러리
 
@@ -102,21 +107,23 @@ Rust에서는 필요한 워크스페이스 crate(예: `rust-motion-composition`,
 
 ## 빠른 시작
 
-동봉된 Rhai 예제를 JSON props로 영상으로 렌더링합니다.
+내장 레지스트리의 컴포지션을 렌더링합니다. 다른 파일은 필요 없습니다.
 
 ```bash
-rust-motion render \
-  --script examples/hello.rhai \
-  --props examples/hello-props.json \
-  --output hello.mp4 \
-  --width 1280 --height 720 --fps 30 --duration 90
+rust-motion render --composition HelloWorld --output video.mp4
+rust-motion list-compositions
 ```
 
-또는 내장 레지스트리의 컴포지션을 렌더링합니다.
+또는 Rhai 예제와 JSON props를 내려받아 렌더링합니다.
 
 ```bash
-rust-motion list-compositions
-rust-motion render --composition HelloWorld --output video.mp4 --duration 150
+curl -fsSLO https://raw.githubusercontent.com/rust-motion/rust-motion/main/examples/hello.rhai
+curl -fsSLO https://raw.githubusercontent.com/rust-motion/rust-motion/main/examples/hello-props.json
+rust-motion render \
+  --script hello.rhai \
+  --props hello-props.json \
+  --output hello.mp4 \
+  --width 1280 --height 720 --fps 30 --duration 90
 ```
 
 유용한 플래그: `--codec`(`h264`, `h265`, `vp9`, `av1`, `prores`, `gif`, `lossless`, `png`, `jpeg`, `webp`), `--crf`, `--preset`, `--hw-accel`(기본값은 `auto`), `--concurrency`, `--frame-start` / `--frame-end`, `--audio <PATH>`(반복 가능), 그리고 미디어 에셋을 읽을 수 있는 디렉터리를 제한하는 `--sandbox-root <DIR>`. 전체 레퍼런스는 [docs/user-guide/cli.md](docs/user-guide/cli.md)에 있습니다. 단계별 안내는 [Quickstart](docs/user-guide/quickstart.md)와 [Hello World tutorial](docs/user-guide/hello-world.md)을 참고하세요.
@@ -241,7 +248,7 @@ rust_motion.render("HelloWorld", "clip.mp4", props={"title": "Hello"},
                    width=1920, height=1080, fps=30.0, duration=90)
 
 # Render a Rhai script
-rust_motion.render_script("examples/hello.rhai", "output.mp4",
+rust_motion.render_script("hello.rhai", "output.mp4",
                           props={"title": "Hello", "subtitle": "From Python",
                                  "background": "#0f172a", "accent": "#6c63ff55"},
                           width=3840, height=2160, fps=60.0, duration=180,
@@ -324,6 +331,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 | [`rust-motion-cli`](crates/cli) | `rust-motion` 바이너리: render, serve, validate, inspect, probe, doctor, migrate. Rhai 런타임 |
 | [`rust-motion-composition`](crates/composition) | `SceneEmitter`, 시퀀싱, 시간 이벤트, Taffy 레이아웃, 3D 씬 헬퍼 |
 | [`rust-motion-rasterizer`](crates/rasterizer) | Scene IR, CPU(`tiny-skia`) 및 GPU(`wgpu`) 래스터라이저, 필터, 텍스트 |
+| [`rust-motion-typeface`](crates/typeface) | 코드로 그리는 내장 서체: 폰트 파일 없이 라틴, 그리스, 키릴 문자와 한글, 기호 표시 |
 | [`rust-motion-animation`](crates/animation) | 보간, 스프링 물리, 이징, 색상 전환 |
 | [`rust-motion-transitions`](crates/transitions) | 페이드, 슬라이드, 와이프, 플립, 아이리스, 줌 |
 | [`rust-motion-shapes`](crates/shapes) / [`paths`](crates/paths) | 절차적 도형. SVG 경로 파싱, 길이, 대시, 모핑 |

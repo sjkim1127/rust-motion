@@ -20,26 +20,44 @@ pub enum TextRun {
     Emoji(String),
 }
 
-/// Checks whether a char belongs to common Unicode emoji code blocks.
-pub fn is_emoji_char(c: char) -> bool {
-    let u = c as u32;
+/// Emoji in the Miscellaneous Symbols and Dingbats blocks (⚡, ⚠️, ☕, ✨, etc.).
+///
+/// The other symbols of these blocks, such as ✓ and ♪, are text. So is ✔ without an emoji
+/// variation selector. ★ is not an emoji in Unicode, but this module has a drawing for it.
+fn is_symbol_emoji(u: u32) -> bool {
     matches!(
         u,
-        0x1F300..=0x1F5FF // Misc Symbols and Pictographs (🔥, 🚀, 💡, 💰, 🎬, 📈, 🚨, skin tones)
-        | 0x1F600..=0x1F64F // Emoticons (😀, 😱, 🤯, etc.)
-        | 0x1F680..=0x1F6FF // Transport and Map (🚀, 🛸, etc.)
-        | 0x1F700..=0x1F77F // Alchemical Symbols
-        | 0x1F780..=0x1F7FF // Geometric Shapes Extended
-        | 0x1F800..=0x1F8FF // Supplemental Arrows-C
-        | 0x1F900..=0x1F9FF // Supplemental Symbols and Pictographs (🤖, 🧠, 🦾, 🥳, etc.)
-        | 0x1FA00..=0x1FA6F // Chess Symbols
-        | 0x1FA70..=0x1FAFF // Symbols and Pictographs Extended-A (🪙, 🪓, 🪞, etc.)
-        | 0x2600..=0x26FF   // Misc Symbols (⚡, ⚠️, ⚓, ☕, etc.)
-        | 0x2700..=0x27BF   // Dingbats (✨, 🎯, ⭐, ✏️, etc.)
-        | 0x1F1E6..=0x1F1FF // Regional Indicator Symbols (Flags)
-        | 0xFE0F            // Variation Selector-16 (Emoji presentation)
-        | 0x200D            // Zero-Width Joiner (ZWJ)
+        0x2600..=0x2605 | 0x260E | 0x2611 | 0x2614..=0x2615 | 0x2618 | 0x261D | 0x2620
+        | 0x2622..=0x2623 | 0x2626 | 0x262A | 0x262E..=0x262F | 0x2638..=0x263A | 0x2640
+        | 0x2642 | 0x2648..=0x2653 | 0x265F..=0x2660 | 0x2663 | 0x2665..=0x2666 | 0x2668
+        | 0x267B | 0x267E..=0x267F | 0x2692..=0x2697 | 0x2699 | 0x269B..=0x269C
+        | 0x26A0..=0x26A1 | 0x26A7 | 0x26AA..=0x26AB | 0x26B0..=0x26B1 | 0x26BD..=0x26BE
+        | 0x26C4..=0x26C5 | 0x26C8 | 0x26CE..=0x26CF | 0x26D1 | 0x26D3..=0x26D4
+        | 0x26E9..=0x26EA | 0x26F0..=0x26F5 | 0x26F7..=0x26FA | 0x26FD | 0x2702 | 0x2705
+        | 0x2708..=0x270D | 0x270F | 0x2712 | 0x2716 | 0x271D | 0x2721 | 0x2728
+        | 0x2733..=0x2734 | 0x2744 | 0x2747 | 0x274C | 0x274E | 0x2753..=0x2755 | 0x2757
+        | 0x2763..=0x2764 | 0x2795..=0x2797 | 0x27A1 | 0x27B0 | 0x27BF
     )
+}
+
+/// Checks whether a char is an emoji or an emoji joiner.
+pub fn is_emoji_char(c: char) -> bool {
+    let u = c as u32;
+    is_symbol_emoji(u)
+        || matches!(
+            u,
+            0x1F300..=0x1F5FF // Misc Symbols and Pictographs (🔥, 🚀, 💡, 💰, 🎬, 📈, 🚨, skin tones)
+            | 0x1F600..=0x1F64F // Emoticons (😀, 😱, 🤯, etc.)
+            | 0x1F680..=0x1F6FF // Transport and Map (🚀, 🛸, etc.)
+            | 0x1F7E0..=0x1F7EB // Colored circles and squares (🟢, 🟦, etc.)
+            | 0x1F7F0           // Heavy equals sign (🟰)
+            | 0x1F900..=0x1F9FF // Supplemental Symbols and Pictographs (🤖, 🧠, 🦾, 🥳, etc.)
+            | 0x1FA00..=0x1FA6F // Chess Symbols
+            | 0x1FA70..=0x1FAFF // Symbols and Pictographs Extended-A (🪙, 🪓, 🪞, etc.)
+            | 0x1F1E6..=0x1F1FF // Regional Indicator Symbols (Flags)
+            | 0xFE0F            // Variation Selector-16 (Emoji presentation)
+            | 0x200D            // Zero-Width Joiner (ZWJ)
+        )
 }
 
 /// Checks whether a grapheme cluster contains an emoji sequence.
@@ -989,6 +1007,18 @@ mod tests {
         assert!(!is_emoji_char('A'));
         assert!(!is_emoji_char('가'));
         assert!(!is_emoji_char('1'));
+    }
+
+    /// These used to render as a smiley, the drawing for unknown emoji.
+    #[test]
+    fn text_symbols_are_not_emoji() {
+        for symbol in ['✓', '✔', '✕', '✗', '✘', '☆', '♪', '☐', '➜', '🡒'] {
+            assert!(!is_emoji_char(symbol), "{symbol}");
+        }
+        assert!(is_emoji_grapheme("✔\u{FE0F}"));
+        for emoji in ['✅', '❌', '☕', '⚠', '✨', '★', '🟢'] {
+            assert!(is_emoji_char(emoji), "{emoji}");
+        }
     }
 
     #[test]

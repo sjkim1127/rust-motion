@@ -62,7 +62,7 @@ Before any stable API is removed or replaced in future major versions:
 ## 4. Supported Platforms & Toolchains
 
 ### 4.1 Minimum Supported Rust Version (MSRV)
-- **Rust 1.80.0** or newer.
+- **Rust 1.92** or newer; a dependency of the rasterizer requires it. CI builds with the version in `rust-toolchain.toml`.
 - MSRV bumps will only occur in minor version releases (`1.x.0`) with clear release notes.
 
 ### 4.2 Python Compatibility
