@@ -38,6 +38,7 @@
 - **Extended checks** (`extended.yml`, weekly and on demand): test coverage with a per-crate table and an lcov artifact, Miri on the C ABI of the TypeScript bindings, and fuzzing of every `crates/*/fuzz` target.
 - **Fuzz targets for the file and bitstream parsers**: `cargo-fuzz` packages in `crates/<crate>/fuzz` for PSD, CFB, DNG (including lossless JPEG), MXF, H.264 (Annex B and avcC), HEVC (Annex B, hvcC and parameter sets), ISO BMFF demuxing and APV, next to the existing Affinity targets. `extended.yml` runs them weekly.
 - **Semver checks before publishing**: `release.yml` runs `cargo semver-checks` for every published crate against its latest crates.io release, and crates.io publishing waits for it.
+- **3D viewports on the GPU with the Metal backend**: `rust-motion render --backend metal` and `MetalComputeExecutor` draw `Scene3D` viewports natively, with 4x MSAA and shadow maps, instead of rendering them on the CPU. Tests compare the images with the CPU reference renderer.
 
 ### Changed
 
