@@ -832,6 +832,25 @@ fn validate_pass_semantics(
                 });
             }
         }
+        PassOp::Scene3D { viewport, .. } => {
+            if !dst.format.is_color() {
+                return Err(GraphValidationError::IncompatibleFormat {
+                    pass: pass.id,
+                    resource: dst_id,
+                    expected: "color",
+                    actual: dst.format,
+                });
+            }
+            if !viewport.is_valid()
+                || (dst.width, dst.height) != (viewport.crop_width, viewport.crop_height)
+                || dst.sample_count != 1
+            {
+                return Err(GraphValidationError::InvalidPassParams {
+                    pass: pass.id,
+                    reason: "3D viewport needs a single-sample target of its crop size".into(),
+                });
+            }
+        }
         PassOp::CpuIsland { bounds, .. } => {
             if !dst.format.is_color() {
                 return Err(GraphValidationError::IncompatibleFormat {

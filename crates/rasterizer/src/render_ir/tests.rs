@@ -1488,3 +1488,116 @@ fn adaptive_scheduler_respects_overrides_and_hysteresis() {
     }
     assert_eq!(tight.recommend(sig), SelectedBackend::Gpu);
 }
+
+/// A lit cube in front of the default camera.
+fn lit_cube() -> Box<crate::scene3d::Scene3D> {
+    use crate::mesh3d::{Quat, Vec3};
+    use crate::scene3d::{Geometry3D, Material3D, Node3D, Scene3D, Scene3DLight, Transform3D};
+
+    let mut scene = Scene3D::new();
+    let cube = Node3D::new(
+        Geometry3D::Cube { size: 150.0 },
+        Material3D::pbr(Color::rgb(220, 90, 40), 0.2, 0.4),
+    )
+    .with_transform(Transform3D {
+        rotation: Quat::from_euler(0.5, 0.6, 0.0),
+        ..Transform3D::default()
+    });
+    scene.add_node(cube);
+    scene.add_light(Scene3DLight::ambient(Color::WHITE, 0.3));
+    scene.add_light(Scene3DLight::directional(
+        Vec3::new(-0.4, -1.0, -0.6),
+        Color::WHITE,
+        0.9,
+    ));
+    Box::new(scene)
+}
+
+#[test]
+fn a_3d_viewport_lowers_to_its_own_pass_and_matches_the_cpu_render() {
+    let backend = TinySkiaBackend::headless();
+    let executor = CpuReferenceExecutor::new(&backend);
+    let opts = LowerOptions {
+        max_texture_dimension_2d: 8192,
+        capabilities: executor.capabilities().flags,
+        msaa_samples: 1,
+    };
+    let cfg = FrameConfig::new(128, 96, 0, 30.0);
+    let solid = |x: f32, y: f32, w: f32, h: f32, fill: Color| SceneNode::Rect {
+        x,
+        y,
+        w,
+        h,
+        fill,
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 0.0,
+    };
+    let scene = Scene {
+        nodes: vec![
+            solid(0.0, 0.0, 128.0, 96.0, Color::rgb(20, 30, 60)),
+            SceneNode::Group {
+                transform: Transform2D::translate(-12.0, 8.0),
+                opacity: 0.8,
+                children: vec![
+                    solid(40.0, 0.0, 30.0, 30.0, Color::rgb(0, 200, 0)),
+                    SceneNode::Scene3D {
+                        x: 2.0,
+                        y: 4.0,
+                        w: 120.0,
+                        h: 80.0,
+                        scene: lit_cube(),
+                        opacity: 0.75,
+                    },
+                    solid(60.0, 30.0, 20.0, 20.0, Color::rgba(255, 255, 0, 128)),
+                ],
+            },
+        ],
+    };
+
+    let plan = lower_scene_to_plan(&scene, &cfg, &opts).unwrap();
+    let passes = &plan.graph.passes;
+    assert!(passes
+        .iter()
+        .any(|p| matches!(p.op, PassOp::Scene3D { .. })));
+    assert!(!passes
+        .iter()
+        .any(|p| matches!(p.op, PassOp::CpuIsland { .. })));
+
+    let (planned, _) = executor.execute_plan(&plan, &cfg).unwrap();
+    let direct = backend.render_frame(&scene, &cfg).unwrap();
+    for (x, y, pixel) in direct.enumerate_pixels() {
+        let other = planned.get_pixel(x, y);
+        for i in 0..4 {
+            assert!(
+                pixel.0[i].abs_diff(other.0[i]) <= 1,
+                "{x},{y}: {pixel:?} != {other:?}"
+            );
+        }
+    }
+    // The cube is on screen, so the comparison covers it.
+    assert!(direct.get_pixel(50, 52).0[0] > 100);
+}
+
+#[test]
+fn a_3d_pass_needs_a_target_of_its_crop_size() {
+    let mut graph = RenderGraph::new(64, 64);
+    graph.add_resource(color_res(0, "out", 64, 64, ResourceLifetime::Output));
+    graph.set_output(ResourceId(0));
+    graph.add_pass(PassNode {
+        id: PassId(0),
+        label: "scene3d".into(),
+        op: PassOp::Scene3D {
+            scene: lit_cube(),
+            viewport: crate::scene3d::frame::Viewport3D::full(32, 32),
+        },
+        reads: Vec::new(),
+        writes: vec![ResourceId(0)],
+        order_deps: Vec::new(),
+        required_capabilities: CapabilityFlags::SCENE_3D,
+    });
+    assert!(matches!(
+        ExecutionPlan::compile(graph),
+        Err(GraphValidationError::InvalidPassParams { .. })
+    ));
+}

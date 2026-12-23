@@ -333,6 +333,8 @@ impl CapabilityFlags {
     pub(crate) const RASTER_EXTENDED: Self = Self(1 << 13);
     /// Generates [`PassOp::FractalNoise`] itself, so noise nodes need no CPU island.
     pub(crate) const PROCEDURAL_NOISE: Self = Self(1 << 14);
+    /// Draws [`PassOp::Scene3D`] itself, so 3D viewports need no CPU island.
+    pub(crate) const SCENE_3D: Self = Self(1 << 24);
 
     pub(crate) const fn is_empty(self) -> bool {
         self.0 == 0
@@ -367,6 +369,7 @@ impl CapabilityFlags {
             (CapabilityFlags::TIMESTAMP_QUERY, "timestamp_query"),
             (CapabilityFlags::RASTER_EXTENDED, "raster_extended"),
             (CapabilityFlags::PROCEDURAL_NOISE, "procedural_noise"),
+            (CapabilityFlags::SCENE_3D, "scene_3d"),
         ];
         ALL.iter()
             .filter_map(|(flag, name)| self.contains(*flag).then_some(*name))
@@ -426,6 +429,12 @@ pub(crate) enum PassOp {
         origin: [i32; 2],
         size: [u32; 2],
     },
+    /// Draw the crop of one 3D viewport into a single-sample target of the same size, as
+    /// [`crate::scene3d::raster::render`] draws it.
+    Scene3D {
+        scene: Box<crate::scene3d::Scene3D>,
+        viewport: crate::scene3d::frame::Viewport3D,
+    },
     /// Bounded CPU reference island for operations unsupported on the active GPU executor.
     CpuIsland {
         scene: Scene,
@@ -444,6 +453,7 @@ impl PassOp {
             Self::Copy { .. } => "copy",
             Self::Shader { .. } => "shader",
             Self::FractalNoise { .. } => "fractal_noise",
+            Self::Scene3D { .. } => "scene_3d",
             Self::CpuIsland { .. } => "cpu_island",
         }
     }

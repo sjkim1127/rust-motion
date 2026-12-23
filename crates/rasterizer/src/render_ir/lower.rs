@@ -4,10 +4,13 @@
 //! backend-independent [`RenderGraph`] and [`ExecutionPlan`] without introducing
 //! any graphics-API types.
 
+use super::scene3d::{split_scene3d, Segment};
 use super::types::*;
 use super::validate::{ExecutionPlan, GraphValidationError};
 use crate::backend::FrameConfig;
 use crate::scene::{BlendMode, ClipRegion, Color, Scene, SceneFilter, SceneNode};
+use crate::scene3d::frame::Placement3D;
+use std::borrow::Cow;
 use tiny_skia::Transform;
 
 /// Target capability and resource constraints used while lowering a [`Scene`].
@@ -1255,7 +1258,27 @@ pub(crate) fn lower_scene_to_graph(
             bounds: RectBounds,
         },
         GpuNoise(GpuNoiseParts),
+        Scene3D {
+            scene: &'a crate::scene3d::Scene3D,
+            placement: Placement3D,
+            opacity: f32,
+        },
     }
+
+    // 3D viewports a capable executor draws itself are taken out of their groups first.
+    let native_3d = opts
+        .capabilities
+        .contains(CapabilityFlags::SCENE_3D.union(CapabilityFlags::OFFSCREEN_COMPOSITE))
+        .then(|| split_scene3d(&scene.nodes, config.width, config.height))
+        .flatten();
+    let has_native_3d = native_3d.is_some();
+    let segments = native_3d.unwrap_or_else(|| {
+        scene
+            .nodes
+            .iter()
+            .map(|node| Segment::Node(Cow::Borrowed(node)))
+            .collect()
+    });
 
     let mut items = Vec::with_capacity(scene.nodes.len());
     let mut has_blur_layer = false;
@@ -1265,7 +1288,22 @@ pub(crate) fn lower_scene_to_graph(
     let mut gpu_node_count = 0usize;
     let mut non_isolatable = false;
 
-    for node in &scene.nodes {
+    for segment in &segments {
+        let node: &SceneNode = match segment {
+            Segment::Node(node) => node,
+            Segment::Scene3D {
+                scene,
+                placement,
+                opacity,
+            } => {
+                items.push(PartitionItem::Scene3D {
+                    scene,
+                    placement: *placement,
+                    opacity: *opacity,
+                });
+                continue;
+            }
+        };
         if let Some((opacity, radius, children)) = gpu_blur_layer_parts(node, opts) {
             has_blur_layer = true;
             items.push(PartitionItem::GpuBlurLayer {
@@ -1313,6 +1351,7 @@ pub(crate) fn lower_scene_to_graph(
         && (has_blur_layer
             || has_lut_layer
             || has_gpu_noise
+            || has_native_3d
             || (has_bounded_island && gpu_node_count > 0))
     {
         let out = graph.add_resource(color_output_desc(
@@ -1711,6 +1750,73 @@ pub(crate) fn lower_scene_to_graph(
                         reads: vec![noise_res, out],
                         writes: vec![out],
                         order_deps: last_out_writer.into_iter().chain(Some(p_noise)).collect(),
+                        required_capabilities: CapabilityFlags::OFFSCREEN_COMPOSITE,
+                    });
+                    last_out_writer = Some(p_comp);
+                }
+                PartitionItem::Scene3D {
+                    scene,
+                    placement,
+                    opacity,
+                } => {
+                    flush_gpu(
+                        &mut graph,
+                        &mut pending_gpu,
+                        &mut output_initialized,
+                        &mut last_out_writer,
+                        &mut next_res_id,
+                        &mut next_pass_id,
+                    );
+                    ensure_output_initialized(
+                        &mut graph,
+                        &mut output_initialized,
+                        &mut last_out_writer,
+                        &mut next_pass_id,
+                    );
+                    let viewport = placement.viewport;
+                    let surface = graph.add_resource(color_output_desc(
+                        ResourceId(next_res_id),
+                        "scene3d_surface",
+                        viewport.crop_width,
+                        viewport.crop_height,
+                        1,
+                        ResourceLifetime::Transient,
+                        TextureUsage::SAMPLED,
+                    ));
+                    next_res_id += 1;
+                    let p_draw = PassId(next_pass_id);
+                    next_pass_id += 1;
+                    graph.add_pass(PassNode {
+                        id: p_draw,
+                        label: "scene3d".into(),
+                        op: PassOp::Scene3D {
+                            scene: Box::new(scene.clone()),
+                            viewport,
+                        },
+                        reads: Vec::new(),
+                        writes: vec![surface],
+                        order_deps: Vec::new(),
+                        required_capabilities: CapabilityFlags::SCENE_3D,
+                    });
+                    let p_comp = PassId(next_pass_id);
+                    next_pass_id += 1;
+                    graph.add_pass(PassNode {
+                        id: p_comp,
+                        label: "composite_scene3d".into(),
+                        op: PassOp::Composite {
+                            source: surface,
+                            opacity,
+                            blend_mode: BlendMode::Normal,
+                            region: Some(RectBounds {
+                                x: placement.origin[0] as f32,
+                                y: placement.origin[1] as f32,
+                                w: viewport.crop_width as f32,
+                                h: viewport.crop_height as f32,
+                            }),
+                        },
+                        reads: vec![surface, out],
+                        writes: vec![out],
+                        order_deps: last_out_writer.into_iter().chain(Some(p_draw)).collect(),
                         required_capabilities: CapabilityFlags::OFFSCREEN_COMPOSITE,
                     });
                     last_out_writer = Some(p_comp);

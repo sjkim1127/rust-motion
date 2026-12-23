@@ -121,7 +121,8 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                 .union(CapabilityFlags::COPY_OP)
                 .union(CapabilityFlags::CPU_ISLAND)
                 .union(CapabilityFlags::RASTER_EXTENDED)
-                .union(CapabilityFlags::PROCEDURAL_NOISE),
+                .union(CapabilityFlags::PROCEDURAL_NOISE)
+                .union(CapabilityFlags::SCENE_3D),
             max_texture_dimension_2d: u32::MAX,
             supported_formats: vec![
                 PixelFormat::Rgba8Unorm,
@@ -472,6 +473,28 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                         *origin,
                         *size,
                     );
+                }
+
+                PassOp::Scene3D { scene, viewport } => {
+                    let dst = match surfaces.get_mut(&dst_id) {
+                        Some(CpuSurface::Color(p)) => p,
+                        _ => {
+                            return Err(ExecutionError::SubmissionFailed {
+                                pass: pid,
+                                reason: "Scene3D destination is not a color surface".into(),
+                            })
+                        }
+                    };
+                    let image =
+                        crate::scene3d::software_render::render_scene3d_viewport(scene, viewport)
+                            .filter(|image| {
+                                (image.width(), image.height()) == (dst.width(), dst.height())
+                            })
+                            .ok_or_else(|| ExecutionError::SubmissionFailed {
+                                pass: pid,
+                                reason: "3D viewport does not match its target".into(),
+                            })?;
+                    dst.data_mut().copy_from_slice(image.data());
                 }
 
                 PassOp::CpuIsland {

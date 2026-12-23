@@ -834,6 +834,15 @@ impl WgpuBackend {
                     gpu_passes += 1;
                 }
 
+                // Lowering only emits this for executors with `SCENE_3D`.
+                PassOp::Scene3D { .. } => {
+                    return Err(ExecutionError::UnsupportedCapability {
+                        backend: "wgpu",
+                        pass: pid,
+                        missing: vec!["scene_3d"],
+                    });
+                }
+
                 PassOp::CpuIsland {
                     scene,
                     bounds,

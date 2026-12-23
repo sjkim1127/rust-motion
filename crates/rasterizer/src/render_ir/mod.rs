@@ -7,6 +7,7 @@
 pub mod cache;
 pub(crate) mod executor;
 pub(crate) mod lower;
+pub(crate) mod scene3d;
 pub(crate) mod types;
 pub(crate) mod validate;
 
