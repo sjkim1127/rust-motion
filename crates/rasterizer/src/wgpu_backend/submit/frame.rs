@@ -7,6 +7,7 @@ impl WgpuBackend {
         &self,
         submission: FrameSubmission<'_>,
     ) -> Result<SubmittedFrame, RasterError> {
+        self.ctx.ensure_device_alive()?;
         let commands = submission.commands;
         let path_mask = submission.path_mask;
         let width = submission.width;
@@ -25,9 +26,9 @@ impl WgpuBackend {
             contents: bytemuck_cast(&globals_data),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        // Darken/lighten draws read the frame as it was before them, so the
-        // frame is split into passes and the resolved target is copied here
-        // before each run of such draws.
+        // Backdrop-blended draws (modes 3..=11) read the frame as it was
+        // before them, so the frame is split into passes and the resolved
+        // target is copied here before each run of such draws.
         let segments = backdrop_segments(commands);
         let backdrop = segments.iter().any(|(_, reads)| *reads).then(|| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -95,6 +96,9 @@ impl WgpuBackend {
                     (self.gpu_pixels(key, image)?, ImageFit::Fill)
                 }
                 DrawCommand::AudioVisualizer { key, image, .. } => {
+                    (self.gpu_pixels(key, image)?, ImageFit::Fill)
+                }
+                DrawCommand::AnimatedStroke { key, image, .. } => {
                     (self.gpu_pixels(key, image)?, ImageFit::Fill)
                 }
                 DrawCommand::Text { entry, .. } => {
@@ -221,6 +225,7 @@ impl WgpuBackend {
                     | DrawCommand::Gif { .. }
                     | DrawCommand::Emoji { .. }
                     | DrawCommand::AudioVisualizer { .. }
+                    | DrawCommand::AnimatedStroke { .. }
                     | DrawCommand::Text { .. } => None,
                 })
                 .collect();
@@ -256,7 +261,7 @@ impl WgpuBackend {
                     })],
                     ..Default::default()
                 });
-                mask_pass.set_pipeline(&self.ctx.path_mask_pipeline);
+                mask_pass.set_pipeline(self.ctx.path_mask_pipeline());
                 mask_pass.set_bind_group(0, &globals_bg, &[]);
                 mask_pass.set_bind_group(1, &instance_bg, &[]);
                 mask_pass.set_bind_group(2, dummy_image_bg, &[]);
@@ -335,24 +340,20 @@ impl WgpuBackend {
                             {
                                 i += 1;
                             }
-                            let pipeline = match commands[start].instance().kind_data[2] {
-                                1 => &self.ctx.multiply_pipeline,
-                                2 => &self.ctx.screen_pipeline,
-                                3 | 4 => &self.ctx.backdrop_blend_pipeline,
-                                _ => &self.ctx.pipeline,
-                            };
+                            let pipeline = self.ctx.blend_pipeline(
+                                commands[start].instance().kind_data[2],
+                                super::context::DrawPipelineSlot::Analytic,
+                            );
                             pass.set_pipeline(pipeline);
                             pass.draw(0..6, start as u32..i as u32);
                         }
                         DrawCommand::Mesh { indices, .. } => {
                             let (vb, ib) =
                                 mesh_buffers[i].as_ref().expect("mesh buffers allocated");
-                            let pipeline = match commands[i].instance().kind_data[2] {
-                                1 => &self.ctx.multiply_mesh_pipeline,
-                                2 => &self.ctx.screen_mesh_pipeline,
-                                3 | 4 => &self.ctx.backdrop_blend_mesh_pipeline,
-                                _ => &self.ctx.mesh_pipeline,
-                            };
+                            let pipeline = self.ctx.blend_pipeline(
+                                commands[i].instance().kind_data[2],
+                                super::context::DrawPipelineSlot::Mesh,
+                            );
                             pass.set_pipeline(pipeline);
                             pass.set_vertex_buffer(0, vb.slice(..));
                             pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
@@ -365,23 +366,20 @@ impl WgpuBackend {
                         | DrawCommand::Gif { .. }
                         | DrawCommand::Emoji { .. }
                         | DrawCommand::AudioVisualizer { .. }
+                        | DrawCommand::AnimatedStroke { .. }
                         | DrawCommand::Text { .. } => {
                             if matches!(commands[i], DrawCommand::Text { .. }) {
-                                let pipeline = match commands[i].instance().kind_data[2] {
-                                    1 => &self.ctx.multiply_text_pipeline,
-                                    2 => &self.ctx.screen_text_pipeline,
-                                    3 | 4 => &self.ctx.backdrop_blend_text_pipeline,
-                                    _ => &self.ctx.text_pipeline,
-                                };
+                                let pipeline = self.ctx.blend_pipeline(
+                                    commands[i].instance().kind_data[2],
+                                    super::context::DrawPipelineSlot::Text,
+                                );
                                 pass.set_pipeline(pipeline);
                                 pass.set_bind_group(2, &atlas_resource.bind_group, &[]);
                             } else {
-                                let pipeline = match commands[i].instance().kind_data[2] {
-                                    1 => &self.ctx.multiply_image_pipeline,
-                                    2 => &self.ctx.screen_image_pipeline,
-                                    3 | 4 => &self.ctx.backdrop_blend_image_pipeline,
-                                    _ => &self.ctx.image_pipeline,
-                                };
+                                let pipeline = self.ctx.blend_pipeline(
+                                    commands[i].instance().kind_data[2],
+                                    super::context::DrawPipelineSlot::Image,
+                                );
                                 pass.set_pipeline(pipeline);
                                 pass.set_bind_group(
                                     2,
@@ -467,11 +465,12 @@ impl WgpuBackend {
             }
         }
 
-        if readback {
+        let readback_buf = readback.then(|| slot.readback(device));
+        if let Some(buffer) = readback_buf {
             encoder.copy_texture_to_buffer(
                 slot.texture.as_image_copy(),
                 wgpu::ImageCopyBuffer {
-                    buffer: &slot.readback,
+                    buffer,
                     layout: wgpu::ImageDataLayout {
                         offset: 0,
                         bytes_per_row: Some(slot.bytes_per_row),
@@ -516,9 +515,9 @@ impl WgpuBackend {
             None
         };
 
-        let rx = if readback {
+        let rx = if let Some(buffer) = readback_buf {
             let (tx, rx) = std::sync::mpsc::channel();
-            slot.readback
+            buffer
                 .slice(..)
                 .map_async(wgpu::MapMode::Read, move |result| {
                     let _ = tx.send(result);
@@ -538,11 +537,11 @@ impl WgpuBackend {
 
 /// Splits the draw list into runs that do or do not read the destination
 /// copy. A reading run also ends before a draw that overlaps one already in
-/// it, so a darken layer drawn over another sees that layer's result. A frame
-/// never starts with a reading run: the copy would see the previous frame, so
-/// an empty clearing run goes first.
+/// it, so a backdrop-blended layer drawn over another sees that layer's
+/// result. A frame never starts with a reading run: the copy would see the
+/// previous frame, so an empty clearing run goes first.
 fn backdrop_segments(commands: &[DrawCommand]) -> Vec<(std::ops::Range<usize>, bool)> {
-    let reads = |command: &DrawCommand| matches!(command.instance().kind_data[2], 3 | 4);
+    let reads = |command: &DrawCommand| matches!(command.instance().kind_data[2], 3..=25);
     let mut segments: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
     let mut drawn: Vec<[f32; 4]> = Vec::new();
     for (index, command) in commands.iter().enumerate() {

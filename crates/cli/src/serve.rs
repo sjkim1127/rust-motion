@@ -1105,8 +1105,7 @@ mod tests {
             let outside = tempfile::tempdir().unwrap();
             let font = outside.path().join("secret.ttf");
             fs::copy(
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../rasterizer/assets/fonts/NotoSans-Regular.ttf"),
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../rasterizer/tests/fonts/latin.ttf"),
                 &font,
             )
             .unwrap();

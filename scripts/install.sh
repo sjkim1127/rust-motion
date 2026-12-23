@@ -4,7 +4,7 @@
 # Fast, unattended, agent-friendly installer for Linux and macOS.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/sjkim1127/rust-motion/main/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/rust-motion/rust-motion/main/scripts/install.sh | bash
 #
 # Environment variables:
 #   RUST_MOTION_VERSION      - Specific release version (e.g. "1.0.0", default: latest)
@@ -13,7 +13,7 @@
 
 set -euo pipefail
 
-REPO="sjkim1127/rust-motion"
+REPO="rust-motion/rust-motion"
 BINARY_NAME="rust-motion"
 VERSION="${RUST_MOTION_VERSION:-latest}"
 INSTALL_DIR="${RUST_MOTION_INSTALL_DIR:-$HOME/.local/bin}"

@@ -13,10 +13,10 @@ use rhai::{
     Dynamic, Engine, EvalAltResult, ImmutableString, Map, Position, Scope, AST, FLOAT, INT,
 };
 use rust_motion_rasterizer::{
-    layout_text_box_with_policy, measure_text_line_with_policy, parse_glb, parse_gltf,
-    synthetic_bold_radius, text_outline_path_with_policy, AudioTrack, Color, ConfettiEmitter,
-    ConfettiShape, GradientStop, ImageFit, MediaSecurityPolicy, Mesh3D, Scene, SceneNode,
-    SceneShadow, TextBox, TextHorizontalAlign, TextOverflow, Transform2D, Vec3, VisualizerStyle,
+    built_in_font_source, layout_text_box_with_policy, measure_text_line_with_policy, parse_glb,
+    parse_gltf, text_outline_path_with_policy, AudioTrack, Color, ConfettiEmitter, ConfettiShape,
+    GradientStop, ImageFit, MediaSecurityPolicy, Mesh3D, Scene, SceneNode, SceneShadow, TextBox,
+    TextHorizontalAlign, TextOverflow, Transform2D, Vec3, VisualizerStyle,
 };
 use serde_json::Value;
 use std::fs;

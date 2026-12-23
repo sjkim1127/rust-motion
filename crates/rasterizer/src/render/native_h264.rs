@@ -441,6 +441,18 @@ impl FrameSink for NativeH264FrameSink<'_> {
         }
         match &mut self.encoder {
             NativeVideoEncoderImpl::Hardware(hw) => {
+                // Prefer bi-planar NV12 IOSurface buffers on even dimensions so
+                // Metal can convert RGBA->NV12 directly on the GPU without a
+                // BGRA->YUV pass inside VideoToolbox.
+                if self.output_width.is_multiple_of(2) && self.output_height.is_multiple_of(2) {
+                    if let Ok(pb) = rust_motion_media_hwaccel::HardwarePixelBuffer::new_nv12(
+                        self.output_width,
+                        self.output_height,
+                        false,
+                    ) {
+                        return Ok(Some(pb));
+                    }
+                }
                 hw.acquire_pixel_buffer().map(Some).map_err(|e| {
                     RasterError::ImageEncode(format!("Hardware pixel buffer acquire error: {e}"))
                 })

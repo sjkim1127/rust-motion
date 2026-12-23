@@ -1,0 +1,20 @@
+[package]
+name        = "rust-motion-typeface"
+description = "Built-in typefaces drawn by code: Latin, Greek, Cyrillic, Hangul and common symbols for Rust Motion"
+version.workspace     = true
+edition.workspace     = true
+authors.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+readme.workspace      = true
+
+[dev-dependencies]
+criterion  = { workspace = true }
+ttf-parser = "0.25"
+
+[[bench]]
+name = "micro"
+harness = false
+
+[lints]
+workspace = true

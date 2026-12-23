@@ -1070,3 +1070,421 @@ fn lowering_drops_noise_that_draws_nothing() {
         .unwrap();
     assert!(image.as_raw().iter().all(|b| *b == 0));
 }
+
+#[test]
+fn compute_lut3d_lowers_and_matches_cpu_reference() {
+    for tetrahedral in [false, true] {
+        let scene = Scene {
+            nodes: vec![
+                SceneNode::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 64.0,
+                    h: 64.0,
+                    fill: Color::rgb(20, 40, 60),
+                    stroke: None,
+                    stroke_width: 0.0,
+                    corner_radius: 0.0,
+                },
+                SceneNode::Layer {
+                    opacity: 0.9,
+                    blend_mode: BlendMode::Normal,
+                    clip: None,
+                    mask: None,
+                    mask_mode: crate::scene::MaskMode::Alpha,
+                    filters: vec![SceneFilter::Lut3D {
+                        cube_content: "kodak_portra_400".into(),
+                        amount: 0.85,
+                        tetrahedral,
+                    }],
+                    shadow: None,
+                    children: vec![SceneNode::Rect {
+                        x: 8.0,
+                        y: 8.0,
+                        w: 48.0,
+                        h: 48.0,
+                        fill: Color::rgba(200, 120, 70, 220),
+                        stroke: None,
+                        stroke_width: 0.0,
+                        corner_radius: 0.0,
+                    }],
+                },
+            ],
+        };
+        let cfg = FrameConfig::new(64, 64, 0, 30.0);
+        let opts = LowerOptions {
+            max_texture_dimension_2d: 8192,
+            capabilities: CapabilityFlags::RASTER_2D_ANALYTIC
+                .union(CapabilityFlags::OFFSCREEN_COMPOSITE)
+                .union(CapabilityFlags::COMPUTE_PASS)
+                .union(CapabilityFlags::CPU_ISLAND),
+            msaa_samples: 4,
+        };
+        let plan = lower_scene_to_plan(&scene, &cfg, &opts).unwrap();
+        assert!(plan.pass_order.iter().any(|pid| matches!(
+            &plan.graph.pass(*pid).unwrap().op,
+            PassOp::Compute { kernel, .. } if kernel == KERNEL_LUT_3D
+        )));
+
+        let backend = TinySkiaBackend::headless();
+        let (exec_img, report) = CpuReferenceExecutor::new(&backend)
+            .execute_plan(&plan, &cfg)
+            .unwrap();
+        let ref_img = backend.render_frame(&scene, &cfg).unwrap();
+        assert_eq!(report.compute_passes, 1);
+        assert_eq!(report.cpu_island_passes, 0);
+        assert_eq!(exec_img.as_raw(), ref_img.as_raw());
+    }
+}
+
+#[test]
+fn compute_resample_bilinear_and_bicubic_on_cpu_reference() {
+    for mode in [RESAMPLE_MODE_BILINEAR, RESAMPLE_MODE_BICUBIC] {
+        let mut graph = RenderGraph::new(32, 24);
+        graph.add_resource(color_res(0, "out", 32, 24, ResourceLifetime::Output));
+        graph.add_resource(color_res(1, "src", 16, 12, ResourceLifetime::Transient));
+        graph.set_output(ResourceId(0));
+        graph.add_pass(PassNode {
+            id: PassId(0),
+            label: "fill_src".into(),
+            op: PassOp::Raster2D {
+                scene: Scene {
+                    nodes: vec![
+                        SceneNode::Rect {
+                            x: 0.0,
+                            y: 0.0,
+                            w: 8.0,
+                            h: 12.0,
+                            fill: Color::rgb(220, 60, 40),
+                            stroke: None,
+                            stroke_width: 0.0,
+                            corner_radius: 0.0,
+                        },
+                        SceneNode::Rect {
+                            x: 8.0,
+                            y: 0.0,
+                            w: 8.0,
+                            h: 12.0,
+                            fill: Color::rgb(40, 140, 230),
+                            stroke: None,
+                            stroke_width: 0.0,
+                            corner_radius: 0.0,
+                        },
+                    ],
+                },
+                clear: ClearOp::Clear(Color::TRANSPARENT),
+                path_mask: None,
+            },
+            reads: Vec::new(),
+            writes: vec![ResourceId(1)],
+            order_deps: Vec::new(),
+            required_capabilities: CapabilityFlags::RASTER_2D_ANALYTIC,
+        });
+        graph.add_pass(PassNode {
+            id: PassId(1),
+            label: "resample".into(),
+            op: PassOp::Compute {
+                kernel: KERNEL_RESAMPLE.into(),
+                workgroups: [4, 3, 1],
+                params: vec![mode],
+            },
+            reads: vec![ResourceId(1)],
+            writes: vec![ResourceId(0)],
+            order_deps: Vec::new(),
+            required_capabilities: CapabilityFlags::COMPUTE_PASS,
+        });
+        let plan = ExecutionPlan::compile(graph).unwrap();
+        let backend = TinySkiaBackend::headless();
+        let (img, report) = CpuReferenceExecutor::new(&backend)
+            .execute_plan(&plan, &FrameConfig::new(32, 24, 0, 30.0))
+            .unwrap();
+        assert_eq!(report.compute_passes, 1);
+        assert_eq!(img.dimensions(), (32, 24));
+        assert_eq!(img.get_pixel(2, 12).0, [220, 60, 40, 255]);
+        assert_eq!(img.get_pixel(29, 12).0, [40, 140, 230, 255]);
+    }
+}
+
+#[test]
+fn halo_aware_island_partitions_shadow_and_chromatic_aberration_layers() {
+    let opts = LowerOptions {
+        max_texture_dimension_2d: 8192,
+        capabilities: CapabilityFlags::RASTER_2D_ANALYTIC
+            .union(CapabilityFlags::OFFSCREEN_COMPOSITE)
+            .union(CapabilityFlags::COMPUTE_PASS)
+            .union(CapabilityFlags::CPU_ISLAND),
+        msaa_samples: 4,
+    };
+    let cfg = FrameConfig::new(256, 192, 0, 30.0);
+    let backend = TinySkiaBackend::headless();
+
+    let shadow_scene = Scene {
+        nodes: vec![
+            SceneNode::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 256.0,
+                h: 192.0,
+                fill: Color::rgb(18, 24, 40),
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: 0.0,
+            },
+            SceneNode::Layer {
+                opacity: 1.0,
+                blend_mode: BlendMode::Normal,
+                clip: None,
+                mask: None,
+                mask_mode: crate::scene::MaskMode::Alpha,
+                filters: Vec::new(),
+                shadow: Some(crate::scene::SceneShadow {
+                    offset_x: 6.0,
+                    offset_y: 8.0,
+                    blur_sigma: 3.0,
+                    color: Color::rgba(0, 0, 0, 180),
+                }),
+                children: vec![SceneNode::Rect {
+                    x: 40.0,
+                    y: 40.0,
+                    w: 48.0,
+                    h: 32.0,
+                    fill: Color::rgb(230, 90, 60),
+                    stroke: None,
+                    stroke_width: 0.0,
+                    corner_radius: 0.0,
+                }],
+            },
+        ],
+    };
+
+    let ca_scene = Scene {
+        nodes: vec![
+            SceneNode::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 256.0,
+                h: 192.0,
+                fill: Color::rgb(18, 24, 40),
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: 0.0,
+            },
+            SceneNode::Layer {
+                opacity: 1.0,
+                blend_mode: BlendMode::Normal,
+                clip: None,
+                mask: None,
+                mask_mode: crate::scene::MaskMode::Alpha,
+                filters: vec![SceneFilter::ChromaticAberration {
+                    offset_x: 4.0,
+                    offset_y: 2.0,
+                    angle_rad: 0.4,
+                }],
+                shadow: None,
+                children: vec![SceneNode::Rect {
+                    x: 60.0,
+                    y: 50.0,
+                    w: 40.0,
+                    h: 40.0,
+                    fill: Color::rgb(220, 220, 220),
+                    stroke: None,
+                    stroke_width: 0.0,
+                    corner_radius: 0.0,
+                }],
+            },
+        ],
+    };
+
+    for (name, scene) in [("shadow", &shadow_scene), ("ca", &ca_scene)] {
+        let plan = lower_scene_to_plan(scene, &cfg, &opts).unwrap();
+        let (exec_img, report) = CpuReferenceExecutor::new(&backend)
+            .execute_plan(&plan, &cfg)
+            .unwrap();
+        let ref_img = backend.render_frame(scene, &cfg).unwrap();
+        assert_eq!(report.cpu_island_passes, 1, "{name}: expected 1 island");
+        assert!(
+            report.cpu_island_pixels < u64::from(cfg.width) * u64::from(cfg.height),
+            "{name}: island {} should be smaller than canvas",
+            report.cpu_island_pixels
+        );
+        let diffs: Vec<_> = exec_img
+            .enumerate_pixels()
+            .zip(ref_img.pixels())
+            .filter_map(|((x, y, e), r)| (e != r).then_some((x, y, e.0, r.0)))
+            .collect();
+        assert!(
+            diffs.is_empty(),
+            "{name}: {} mismatched pixels, first 10: {:?}",
+            diffs.len(),
+            &diffs[..diffs.len().min(10)]
+        );
+    }
+}
+
+#[test]
+fn canvas_dependent_filter_layer_remains_non_isolatable() {
+    let opts = LowerOptions {
+        max_texture_dimension_2d: 8192,
+        capabilities: CapabilityFlags::RASTER_2D_ANALYTIC
+            .union(CapabilityFlags::OFFSCREEN_COMPOSITE)
+            .union(CapabilityFlags::COMPUTE_PASS)
+            .union(CapabilityFlags::CPU_ISLAND),
+        msaa_samples: 4,
+    };
+    let cfg = FrameConfig::new(256, 192, 0, 30.0);
+    let scene = Scene {
+        nodes: vec![
+            SceneNode::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 256.0,
+                h: 192.0,
+                fill: Color::rgb(18, 24, 40),
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: 0.0,
+            },
+            SceneNode::Layer {
+                opacity: 1.0,
+                blend_mode: BlendMode::Normal,
+                clip: None,
+                mask: None,
+                mask_mode: crate::scene::MaskMode::Alpha,
+                filters: vec![SceneFilter::Twirl { angle: 45.0 }],
+                shadow: None,
+                children: vec![SceneNode::Rect {
+                    x: 40.0,
+                    y: 40.0,
+                    w: 40.0,
+                    h: 40.0,
+                    fill: Color::rgb(220, 120, 80),
+                    stroke: None,
+                    stroke_width: 0.0,
+                    corner_radius: 0.0,
+                }],
+            },
+        ],
+    };
+    let plan = lower_scene_to_plan(&scene, &cfg, &opts).unwrap();
+    assert_eq!(plan.pass_order.len(), 1);
+    assert!(matches!(
+        &plan.graph.pass(plan.pass_order[0]).unwrap().op,
+        PassOp::CpuIsland { bounds: None, .. }
+    ));
+}
+
+#[test]
+fn plan_cache_reuses_identical_key_and_invalidates_on_mutation_or_generation() {
+    let opts = LowerOptions {
+        max_texture_dimension_2d: 8192,
+        capabilities: CapabilityFlags::RASTER_2D_ANALYTIC,
+        msaa_samples: 4,
+    };
+    let cfg = FrameConfig::new(128, 64, 0, 30.0);
+    let scene_a = Scene {
+        nodes: vec![SceneNode::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 64.0,
+            h: 32.0,
+            fill: Color::rgb(20, 40, 80),
+            stroke: None,
+            stroke_width: 0.0,
+            corner_radius: 0.0,
+        }],
+    };
+    let scene_b = Scene {
+        nodes: vec![SceneNode::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 64.0,
+            h: 32.0,
+            fill: Color::rgb(20, 40, 81),
+            stroke: None,
+            stroke_width: 0.0,
+            corner_radius: 0.0,
+        }],
+    };
+
+    let mut cache = PlanCache::new(2, 64 * 1024);
+    let p1 = cache
+        .get_or_lower(&scene_a, &cfg, ColorSpace::Srgb, &opts)
+        .unwrap();
+    let p2 = cache
+        .get_or_lower(
+            &scene_a,
+            &FrameConfig::new(128, 64, 7, 60.0),
+            ColorSpace::Srgb,
+            &opts,
+        )
+        .unwrap();
+    assert!(std::sync::Arc::ptr_eq(&p1, &p2));
+    assert_eq!(cache.stats().hits, 1);
+    assert_eq!(cache.stats().misses, 1);
+
+    // Scene mutation must miss.
+    let p3 = cache
+        .get_or_lower(&scene_b, &cfg, ColorSpace::Srgb, &opts)
+        .unwrap();
+    assert!(!std::sync::Arc::ptr_eq(&p1, &p3));
+
+    // Different color space or dimensions must miss and evict oldest (max_entries = 2).
+    let cfg_small = FrameConfig::new(64, 64, 0, 30.0);
+    let _p4 = cache
+        .get_or_lower(&scene_a, &cfg_small, ColorSpace::Srgb, &opts)
+        .unwrap();
+    assert_eq!(cache.stats().entries, 2);
+    assert_eq!(cache.stats().evictions, 1);
+
+    let _p5 = cache
+        .get_or_lower(&scene_a, &cfg_small, ColorSpace::DisplayP3, &opts)
+        .unwrap();
+    assert_eq!(cache.stats().entries, 2);
+    assert_eq!(cache.stats().evictions, 2);
+
+    // Device generation bump clears all entries cleanly.
+    let prev_gen = cache.device_generation();
+    cache.invalidate_and_advance_generation();
+    assert_eq!(cache.device_generation(), prev_gen + 1);
+    assert_eq!(cache.stats().entries, 0);
+    assert_eq!(cache.stats().bytes, 0);
+}
+
+#[test]
+fn adaptive_scheduler_respects_overrides_and_hysteresis() {
+    let sig = WorkloadSignature {
+        width: 1920,
+        height: 1080,
+        pass_bucket: 1,
+        has_cpu_island: false,
+        has_compute: false,
+    };
+    let mut sched = AdaptiveScheduler::new();
+    assert_eq!(sched.recommend(sig), SelectedBackend::Gpu);
+
+    // With adaptive disabled, even much faster CPU keeps GPU default.
+    for _ in 0..5 {
+        sched.record_sample(sig, SelectedBackend::Gpu, 10_000_000);
+        sched.record_sample(sig, SelectedBackend::Cpu, 2_000_000);
+    }
+    assert_eq!(sched.recommend(sig), SelectedBackend::Gpu);
+
+    // Once enabled, hysteresis switches to CPU when CPU is clearly faster.
+    sched.set_adaptive_enabled(true);
+    assert_eq!(sched.recommend(sig), SelectedBackend::Cpu);
+
+    // Deterministic overrides always win.
+    sched.set_policy(ExecutionPolicy::ForceGpu);
+    assert_eq!(sched.recommend(sig), SelectedBackend::Gpu);
+    sched.set_policy(ExecutionPolicy::ForceCpu);
+    assert_eq!(sched.recommend(sig), SelectedBackend::Cpu);
+
+    // Marginal difference within hysteresis stays on GPU.
+    let mut tight = AdaptiveScheduler::new();
+    tight.set_adaptive_enabled(true);
+    for _ in 0..5 {
+        tight.record_sample(sig, SelectedBackend::Gpu, 10_000_000);
+        tight.record_sample(sig, SelectedBackend::Cpu, 9_500_000);
+    }
+    assert_eq!(tight.recommend(sig), SelectedBackend::Gpu);
+}

@@ -9,14 +9,13 @@ The `rust-motion` CLI is a first-class product surface in Rust Motion 1.0, engin
 ### Standalone Shell Installer (Recommended for AI Agents & CI)
 Downloads and extracts the pre-built binary for your OS and architecture (`linux-x86_64`, `macos-aarch64`, `macos-x86_64`):
 ```bash
-curl -fsSL https://raw.githubusercontent.com/sjkim1127/rust-motion/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/rust-motion/rust-motion/main/scripts/install.sh | bash
 ```
 Set `RUST_MOTION_INSTALL_DIR` to change the destination (default: `~/.local/bin`).
 
-### Homebrew (macOS)
+### Homebrew (macOS, Linux x86-64)
 ```bash
-brew tap sjkim1127/tap
-brew install rust-motion
+brew install rust-motion/tap/rust-motion
 ```
 
 ### Python Package (PyPI)
@@ -208,3 +207,14 @@ SHA-256, scene metadata and table statistics. `inspect` reports section offsets/
 both the container checksum and full-file hash. JSON failures return
 `{ "ok": false, "input": "...", "diagnostics": [{ "code": "VEX_...", "message": "...", "span": ... }] }`.
 See [VEX vector IR](vector-ir.md) and the [VEX v1 specification](../specifications/vex-v1.md).
+
+---
+
+### 3.10 `font`
+Writes the built-in typeface to a TrueType file, in any weight from 100 to 900 and any width from 60 to 140 percent. The file has Latin, Greek, Cyrillic, Hangul and common symbols and can be installed or used in other programs. Rendering does not need it; scripts choose a style with [`weight` and `typeface`](rhai.md#weight-and-width).
+
+```bash
+rust-motion font build --weight 700 --width 90 --name "My Font" --output MyFont.ttf
+```
+
+With `--json`, the result has `output`, `name`, `weight`, `width` and `bytes`.

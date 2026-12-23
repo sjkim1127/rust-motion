@@ -3,11 +3,14 @@
 </p>
 
 <p align="center">
-  <sub>この文書は <a href="README.md"><code>README.md</code></a> のコミット <a href="https://github.com/sjkim1127/rust-motion/commit/bc5a64a0a5d620d85f985432aa8cd1bd3656c229"><code>bc5a64a</code></a> を基準に翻訳しました。内容に差異がある場合は英語の原文が優先されます。</sub>
+  <sub>この文書は <a href="README.md"><code>README.md</code></a> のコミット <a href="https://github.com/rust-motion/rust-motion/commit/bc5a64a0a5d620d85f985432aa8cd1bd3656c229"><code>bc5a64a</code></a> を基準に翻訳しました。内容に差異がある場合は英語の原文が優先されます。</sub>
 </p>
 
 <p align="center">
-  <img src="./assets/logo.svg" alt="Rust Motion" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/logo-dark.svg" />
+    <img src="./assets/logo.svg" alt="Rust Motion" width="560" />
+  </picture>
 </p>
 
 <p align="center">
@@ -15,7 +18,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sjkim1127/rust-motion/actions/workflows/ci.yml"><img src="https://github.com/sjkim1127/rust-motion/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/rust-motion/rust-motion/actions/workflows/ci.yml"><img src="https://github.com/rust-motion/rust-motion/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="#ライセンス"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-4ec9b0?style=flat-square" alt="License" /></a>
   <img src="https://img.shields.io/badge/version-1.3.0-6c63ff?style=flat-square" alt="Version 1.3.0" />
   <a href="docs/specifications/stability.md"><img src="https://img.shields.io/badge/API-SemVer%201.x-22c55e?style=flat-square" alt="SemVer 1.x" /></a>
@@ -81,14 +84,16 @@ FFmpeg や FFprobe は不要です。H.264 動画(AAC 音声を含む)は組み�
 
 ```bash
 # Prebuilt binary (installs to ~/.local/bin; set RUST_MOTION_INSTALL_DIR to change)
-curl -fsSL https://raw.githubusercontent.com/sjkim1127/rust-motion/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/rust-motion/rust-motion/main/scripts/install.sh | bash
 
 # From crates.io
 cargo install --locked rust-motion-cli
 
-# macOS (Homebrew)
-brew tap sjkim1127/tap && brew install rust-motion
+# Homebrew (macOS, Linux x86-64)
+brew install rust-motion/tap/rust-motion
 ```
+
+> **1.3.0 にはまだ含まれていません:** `--codec lossless`、`rust-motion remotion`、`rust-motion vector`、フォントのフォールバックリストは `main` にあり、次のリリースに含まれます。今すぐ使うにはソースからビルドしてください: `cargo install --locked --git https://github.com/rust-motion/rust-motion rust-motion-cli`。
 
 ### ライブラリ
 
@@ -102,21 +107,23 @@ Rust では、必要なワークスペース crate(例: `rust-motion-composition
 
 ## クイックスタート
 
-同梱の Rhai サンプルを、JSON の props を使って動画にレンダリングします。
+内蔵レジストリのコンポジションをレンダリングします。ほかのファイルは不要です。
 
 ```bash
-rust-motion render \
-  --script examples/hello.rhai \
-  --props examples/hello-props.json \
-  --output hello.mp4 \
-  --width 1280 --height 720 --fps 30 --duration 90
+rust-motion render --composition HelloWorld --output video.mp4
+rust-motion list-compositions
 ```
 
-または、組み込みレジストリのコンポジションをレンダリングします。
+または、Rhai のサンプルと JSON props をダウンロードしてレンダリングします。
 
 ```bash
-rust-motion list-compositions
-rust-motion render --composition HelloWorld --output video.mp4 --duration 150
+curl -fsSLO https://raw.githubusercontent.com/rust-motion/rust-motion/main/examples/hello.rhai
+curl -fsSLO https://raw.githubusercontent.com/rust-motion/rust-motion/main/examples/hello-props.json
+rust-motion render \
+  --script hello.rhai \
+  --props hello-props.json \
+  --output hello.mp4 \
+  --width 1280 --height 720 --fps 30 --duration 90
 ```
 
 主なフラグ: `--codec`(`h264`、`h265`、`vp9`、`av1`、`prores`、`gif`、`lossless`、`png`、`jpeg`、`webp`)、`--crf`、`--preset`、`--hw-accel`(デフォルトは `auto`)、`--concurrency`、`--frame-start` / `--frame-end`、`--audio <PATH>`(複数指定可)、そしてメディアアセットを読み込めるディレクトリを制限する `--sandbox-root <DIR>`。完全なリファレンスは [docs/user-guide/cli.md](docs/user-guide/cli.md) にあります。手順に沿った解説は [Quickstart](docs/user-guide/quickstart.md) と [Hello World tutorial](docs/user-guide/hello-world.md) を参照してください。
@@ -241,7 +248,7 @@ rust_motion.render("HelloWorld", "clip.mp4", props={"title": "Hello"},
                    width=1920, height=1080, fps=30.0, duration=90)
 
 # Render a Rhai script
-rust_motion.render_script("examples/hello.rhai", "output.mp4",
+rust_motion.render_script("hello.rhai", "output.mp4",
                           props={"title": "Hello", "subtitle": "From Python",
                                  "background": "#0f172a", "accent": "#6c63ff55"},
                           width=3840, height=2160, fps=60.0, duration=180,
@@ -324,6 +331,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 | [`rust-motion-cli`](crates/cli) | `rust-motion` バイナリ: render、serve、validate、inspect、probe、doctor、migrate。Rhai ランタイム |
 | [`rust-motion-composition`](crates/composition) | `SceneEmitter`、シーケンス制御、タイムイベント、Taffy レイアウト、3D シーンヘルパー |
 | [`rust-motion-rasterizer`](crates/rasterizer) | Scene IR、CPU(`tiny-skia`)および GPU(`wgpu`)ラスタライザ、フィルター、テキスト |
+| [`rust-motion-typeface`](crates/typeface) | コードで描く内蔵書体: フォントファイルなしでラテン、ギリシャ、キリル文字、ハングルと記号を表示 |
 | [`rust-motion-animation`](crates/animation) | 補間、スプリング物理、イージング、カラートランジション |
 | [`rust-motion-transitions`](crates/transitions) | フェード、スライド、ワイプ、フリップ、アイリス、ズーム |
 | [`rust-motion-shapes`](crates/shapes) / [`paths`](crates/paths) | プロシージャルなシェイプ。SVG パスの解析、長さ、ダッシュ、モーフィング |

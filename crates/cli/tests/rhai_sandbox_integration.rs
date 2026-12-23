@@ -18,8 +18,7 @@ fn render(ctx, props) {
 /// sandbox of a script located in `root`.
 async fn render_with_font(root: &Path, font: &Path) -> anyhow::Result<()> {
     std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../rasterizer/assets/fonts/NotoSans-Regular.ttf"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../rasterizer/tests/fonts/latin.ttf"),
         font,
     )?;
     let script = root.join("scene.rhai");

@@ -1,6 +1,8 @@
 //! Font cache: discovery, loading, glyph-run shaping data and the rasterized-bitmap caches.
 
 use super::*;
+#[cfg(feature = "gpu")]
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Platform-specific font search paths, in preference order.
@@ -36,7 +38,10 @@ pub struct FontCache {
     path: Option<String>,
     assets: Mutex<HashMap<String, Arc<LoadedFont>>>,
     pub(super) rasterized: Mutex<HashMap<TextRasterKey, Arc<RenderedText>>>,
-    atlas: Mutex<TextAtlas>,
+    /// Allocated lazily so pure vector/image backends do not pay the 4 MiB atlas cost.
+    atlas: OnceLock<Mutex<TextAtlas>>,
+    #[cfg(feature = "gpu")]
+    atlas_max_dimension: AtomicU32,
     /// Restricts which font files `font_sources` may read.
     security: MediaSecurityPolicy,
 }
@@ -52,6 +57,8 @@ pub(super) struct TextRasterKey {
 pub(crate) struct LoadedFont {
     pub(crate) raster: FontVec,
     pub(crate) data: Arc<Vec<u8>>,
+    /// Set for fonts that Rust Motion draws itself.
+    pub(super) built_in: Option<BuiltIn>,
 }
 
 pub(super) struct ShapedGlyph {
@@ -60,6 +67,8 @@ pub(super) struct ShapedGlyph {
 }
 
 /// Pixels by which synthetic bold thickens glyphs to the right and downwards.
+///
+/// The built-in fonts have real weights and never use it.
 pub fn synthetic_bold_radius(font_weight: u16) -> u32 {
     if font_weight <= 400 {
         return 0;
@@ -89,13 +98,14 @@ fn warn_missing_glyph(text: &str, fonts: &[Arc<LoadedFont>]) {
         tracing::warn!(
             text = %text.chars().take(40).collect::<String>(),
             "no loaded font has some of these characters, so they render as empty boxes; \
-             the bundled font has no CJK glyphs. Pass a font chain to text_fonts/text_box \
+             the built-in fonts cover Latin, Greek, Cyrillic, Hangul and a few symbols. Pass \
+             a font chain with the missing characters to text_fonts/text_box \
              or set RUST_MOTION_FONT_PATH to a list of fallback fonts"
         );
     }
 }
 
-fn apply_synthetic_bold(pixels: &mut [u8], width: u32, height: u32, weight: u16) {
+pub(super) fn apply_synthetic_bold(pixels: &mut [u8], width: u32, height: u32, weight: u16) {
     let radius = synthetic_bold_radius(weight).max(1);
     let original = pixels.to_vec();
     for y in 0..height {
@@ -129,12 +139,13 @@ impl LoadedFont {
         }
     }
 
-    fn from_bytes(bytes: Vec<u8>) -> Result<Self, FontDataError> {
+    pub(super) fn from_bytes(bytes: Vec<u8>) -> Result<Self, FontDataError> {
         let decoded = super::webfont::decode_webfont(bytes)?;
         let raster = FontVec::try_from_vec(decoded.clone()).map_err(FontDataError::InvalidFont)?;
         Ok(Self {
             raster,
             data: Arc::new(decoded),
+            built_in: None,
         })
     }
 }
@@ -157,16 +168,18 @@ impl FontLoadError {
     }
 }
 
-fn bundled_loaded_font() -> Arc<LoadedFont> {
-    static BUNDLED: OnceLock<Arc<LoadedFont>> = OnceLock::new();
-    BUNDLED
-        .get_or_init(|| {
-            Arc::new(
-                LoadedFont::from_bytes(BUNDLED_FONT.to_vec())
-                    .expect("bundled NotoSans-Regular.ttf is valid"),
-            )
+/// Whether `text` has characters that only the built-in Hangul font can draw.
+fn needs_hangul_font(text: &str, fonts: &[Arc<LoadedFont>]) -> bool {
+    use crate::text_layout::font_resolver::grapheme_supported;
+    // Most text has no such character, so check that before looking at the fonts.
+    text.chars().any(rust_motion_typeface::covers)
+        && text.graphemes(true).any(|grapheme| {
+            grapheme.chars().any(rust_motion_typeface::covers)
+                && !crate::emoji::is_emoji_grapheme(grapheme)
+                && !fonts
+                    .iter()
+                    .any(|font| grapheme_supported(&font.raster, grapheme))
         })
-        .clone()
 }
 
 /// Split a `RUST_MOTION_FONT_PATH` value into path entries.
@@ -217,7 +230,7 @@ impl FontCache {
     /// 1. `RUST_MOTION_FONT_PATH` env var — one path or a separator-separated list of fallback
     ///    fonts (`:` on Unix, `;` on Windows; both are accepted where unambiguous).
     /// 2. Platform system font search paths
-    /// 3. Bundled `NotoSans-Regular.ttf` — always succeeds
+    /// 3. The built-in typeface — always succeeds
     ///
     /// This method never returns a cache with `is_loaded() == false`.
     pub fn load() -> Self {
@@ -249,8 +262,8 @@ impl FontCache {
             }
         }
 
-        // Step 3: bundled NotoSans-Regular — guarantees deterministic cross-platform typography
-        tracing::debug!("Using bundled NotoSans-Regular as deterministic default font");
+        // Step 3: built-in typeface — guarantees deterministic cross-platform typography
+        tracing::debug!("Using the built-in typeface as deterministic default font");
         Self::bundled()
     }
 
@@ -260,9 +273,23 @@ impl FontCache {
             path,
             assets: Mutex::new(HashMap::new()),
             rasterized: Mutex::new(HashMap::new()),
-            atlas: Mutex::new(TextAtlas::new(2048, 2048)),
+            atlas: OnceLock::new(),
+            #[cfg(feature = "gpu")]
+            atlas_max_dimension: AtomicU32::new(2048),
             security: MediaSecurityPolicy::default(),
         }
+    }
+
+    fn atlas(&self) -> &Mutex<TextAtlas> {
+        self.atlas.get_or_init(|| {
+            #[cfg_attr(not(feature = "gpu"), allow(unused_mut))]
+            let mut atlas = TextAtlas::new(2048, 2048);
+            #[cfg(feature = "gpu")]
+            {
+                atlas.set_max_dimension(self.atlas_max_dimension.load(Ordering::Relaxed));
+            }
+            Mutex::new(atlas)
+        })
     }
 
     /// Load the fonts named by a `RUST_MOTION_FONT_PATH` value as an ordered fallback chain.
@@ -322,16 +349,13 @@ impl FontCache {
         Some(Self::with_default_fonts(fonts, Some(raw.to_string())))
     }
 
-    /// Return a `FontCache` loaded with the bundled `NotoSans-Regular.ttf`.
+    /// Return a `FontCache` loaded with the built-in typeface.
     ///
     /// Unlike [`Self::load`], this skips env-var and system-font discovery and
-    /// directly uses the font compiled into the binary. Useful for tests that
+    /// directly uses the font drawn by the binary itself. Useful for tests that
     /// need a deterministic font independent of the host machine.
     pub fn bundled() -> Self {
-        Self::with_default_fonts(
-            vec![bundled_loaded_font()],
-            Some("<bundled:NotoSans-Regular>".into()),
-        )
+        Self::with_default_fonts(vec![built_in::regular_font()], Some(BUILT_IN_FONT.into()))
     }
 
     /// Create a FontCache with no font loaded (for tests that verify tofu-box rendering).
@@ -361,10 +385,9 @@ impl FontCache {
             .get_mut()
             .expect("font raster cache lock poisoned")
             .clear();
-        self.atlas
-            .get_mut()
-            .expect("text atlas lock poisoned")
-            .clear();
+        if let Some(atlas) = self.atlas.get_mut() {
+            atlas.get_mut().expect("text atlas lock poisoned").clear();
+        }
     }
 
     /// Register a font from raw bytes under a named key/family.
@@ -384,7 +407,9 @@ impl FontCache {
             .lock()
             .expect("font raster cache lock poisoned")
             .clear();
-        self.atlas.lock().expect("text atlas lock poisoned").clear();
+        if let Some(atlas) = self.atlas.get() {
+            atlas.lock().expect("text atlas lock poisoned").clear();
+        }
         Ok(())
     }
 
@@ -405,7 +430,7 @@ impl FontCache {
 
     #[allow(dead_code)]
     pub(crate) fn text_atlas_snapshot(&self) -> TextAtlasSnapshot {
-        self.atlas
+        self.atlas()
             .lock()
             .expect("text atlas lock poisoned")
             .snapshot()
@@ -413,7 +438,7 @@ impl FontCache {
 
     #[allow(dead_code)]
     pub(crate) fn take_text_atlas_snapshot(&self) -> TextAtlasSnapshot {
-        self.atlas
+        self.atlas()
             .lock()
             .expect("text atlas lock poisoned")
             .take_snapshot()
@@ -423,34 +448,43 @@ impl FontCache {
     /// reset happened; only call between frames.
     #[cfg(feature = "gpu")]
     pub(crate) fn reset_exhausted_text_atlas(&self) -> bool {
-        self.atlas
-            .lock()
-            .expect("text atlas lock poisoned")
-            .reset_if_exhausted()
+        self.atlas.get().is_some_and(|atlas| {
+            atlas
+                .lock()
+                .expect("text atlas lock poisoned")
+                .reset_if_exhausted()
+        })
     }
 
     /// Grow the text atlas if it ran out of packing space. Returns whether it
     /// grew; only call between frames.
     #[cfg(feature = "gpu")]
     pub(crate) fn grow_exhausted_text_atlas(&self) -> bool {
-        self.atlas
-            .lock()
-            .expect("text atlas lock poisoned")
-            .grow_if_exhausted()
+        self.atlas.get().is_some_and(|atlas| {
+            atlas
+                .lock()
+                .expect("text atlas lock poisoned")
+                .grow_if_exhausted()
+        })
     }
 
     /// Let the text atlas grow up to `max_dimension` pixels on a side.
     #[cfg(feature = "gpu")]
     pub(crate) fn set_text_atlas_max_dimension(&self, max_dimension: u32) {
-        self.atlas
-            .lock()
-            .expect("text atlas lock poisoned")
-            .set_max_dimension(max_dimension);
+        self.atlas_max_dimension
+            .store(max_dimension, Ordering::Relaxed);
+        if let Some(atlas) = self.atlas.get() {
+            atlas
+                .lock()
+                .expect("text atlas lock poisoned")
+                .set_max_dimension(max_dimension);
+        }
     }
 
     #[allow(dead_code)]
     pub(crate) fn text_atlas_entry(&self, key: &str) -> Option<AtlasEntry> {
         self.atlas
+            .get()?
             .lock()
             .expect("text atlas lock poisoned")
             .entry(key)
@@ -469,8 +503,9 @@ impl FontCache {
 
     /// Rasterize text using a CSS-like numeric font weight.
     ///
-    /// Font assets are not variable-font aware yet, so weights heavier than
-    /// regular use deterministic synthetic coverage expansion. Keeping the
+    /// The built-in fonts are drawn in that weight. Font assets are not
+    /// variable-font aware yet, so weights heavier than regular use
+    /// deterministic synthetic coverage expansion for them. Keeping the
     /// weight in both caches is important: regular and bold text must never
     /// alias the same atlas entry.
     pub(crate) fn rasterize_with_weight(
@@ -498,7 +533,7 @@ impl FontCache {
                 "{}:{}:{}:{:?}",
                 key.text, key.font_size_bits, key.font_weight, key.sources
             );
-            let mut atlas = self.atlas.lock().expect("text atlas lock poisoned");
+            let mut atlas = self.atlas().lock().expect("text atlas lock poisoned");
             if atlas.entry(&atlas_key).is_none() {
                 let _ = atlas.insert(
                     atlas_key,
@@ -516,13 +551,17 @@ impl FontCache {
                 "{}:{}:{}:{:?}",
                 key.text, key.font_size_bits, key.font_weight, key.sources
             );
-            let _ = self.atlas.lock().expect("text atlas lock poisoned").insert(
-                atlas_key,
-                &rendered.pixels,
-                rendered.width,
-                rendered.height,
-                rendered.baseline,
-            );
+            let _ = self
+                .atlas()
+                .lock()
+                .expect("text atlas lock poisoned")
+                .insert(
+                    atlas_key,
+                    &rendered.pixels,
+                    rendered.width,
+                    rendered.height,
+                    rendered.baseline,
+                );
             self.rasterized
                 .lock()
                 .expect("font raster cache lock poisoned")
@@ -538,7 +577,7 @@ impl FontCache {
         font_weight: u16,
         sources: &[String],
     ) -> Result<Option<RenderedText>, FontLoadError> {
-        let fonts = self.font_chain(sources)?;
+        let fonts = self.font_chain_for_weight(text, font_weight, sources)?;
         if fonts.is_empty() {
             return Ok(None);
         }
@@ -586,7 +625,7 @@ impl FontCache {
 
         let mut pixels = vec![0u8; (total_width * total_height) as usize];
 
-        for glyph in &glyphs {
+        let draw = |glyph: &ShapedGlyph, pixels: &mut [u8]| {
             if let Some(outlined) = glyph.font.raster.outline_glyph(glyph.glyph.clone()) {
                 let bounds = outlined.px_bounds();
                 let gx = bounds.min.x.floor() as i32;
@@ -608,10 +647,19 @@ impl FontCache {
                     }
                 });
             }
+        };
+        // Glyphs that are drawn in their weight come after the ones that need synthetic bold.
+        let (own, loaded): (Vec<_>, Vec<_>) = glyphs
+            .iter()
+            .partition(|glyph| glyph.font.built_in.is_some());
+        for glyph in &loaded {
+            draw(glyph, &mut pixels);
         }
-
-        if font_weight > 400 {
+        if font_weight > 400 && !loaded.is_empty() {
             apply_synthetic_bold(&mut pixels, total_width, total_height, font_weight);
+        }
+        for glyph in &own {
+            draw(glyph, &mut pixels);
         }
 
         Ok(Some(RenderedText {
@@ -622,6 +670,43 @@ impl FontCache {
         }))
     }
 
+    /// The font chain for drawing or measuring `text`: the explicit `sources`, the default
+    /// fonts, and the built-in Hangul font when `text` has characters that none of them has.
+    ///
+    /// The Hangul font is left out otherwise, because line metrics are taken over the whole
+    /// chain and text that does not need it must not change.
+    pub(crate) fn font_chain_for(
+        &self,
+        text: &str,
+        sources: &[String],
+    ) -> Result<Vec<Arc<LoadedFont>>, FontLoadError> {
+        self.font_chain_for_weight(text, 400, sources)
+    }
+
+    /// [`Self::font_chain_for`] with the built-in fonts in a CSS-like numeric weight.
+    ///
+    /// The built-in fonts give a character the same width in every weight, so the regular chain is
+    /// enough for measuring.
+    pub(crate) fn font_chain_for_weight(
+        &self,
+        text: &str,
+        font_weight: u16,
+        sources: &[String],
+    ) -> Result<Vec<Arc<LoadedFont>>, FontLoadError> {
+        let weight = built_in::supported_weight(font_weight);
+        let mut fonts: Vec<_> = self
+            .font_chain(sources)?
+            .into_iter()
+            .map(|font| built_in::in_weight(font, weight))
+            .collect();
+        // A cache without default fonts draws only what `sources` can draw.
+        if !self.fonts.is_empty() && needs_hangul_font(text, &fonts) {
+            fonts.push(built_in::hangul_font(text, &fonts, weight));
+        }
+        Ok(fonts)
+    }
+
+    /// The explicit `sources` followed by the default fonts.
     pub(crate) fn font_chain(
         &self,
         sources: &[String],
@@ -643,8 +728,8 @@ impl FontCache {
                 "font source path must not be empty",
             ));
         }
-        if path == "<bundled:NotoSans-Regular>" || path.starts_with("<bundled:") {
-            return Ok(bundled_loaded_font());
+        if built_in::is_built_in(path) {
+            return built_in::from_source(path).map_err(|error| FontLoadError::new(source, error));
         }
         if source.contains("://") && !source.starts_with("file://") {
             return Err(FontLoadError::new(
@@ -741,14 +826,11 @@ mod missing_glyph_tests {
     }
 
     fn fixture(name: &str) -> String {
-        format!("{}/assets/fonts/test/{name}", env!("CARGO_MANIFEST_DIR"))
+        format!("{}/tests/fonts/{name}", env!("CARGO_MANIFEST_DIR"))
     }
 
     fn latin_fixture() -> String {
-        format!(
-            "{}/assets/fonts/NotoSans-Regular.ttf",
-            env!("CARGO_MANIFEST_DIR")
-        )
+        fixture("latin.ttf")
     }
 
     #[test]
@@ -785,7 +867,7 @@ mod missing_glyph_tests {
 
     #[test]
     fn override_path_chain_falls_back_per_glyph_in_order() {
-        let chain = format!("{}:{}", latin_fixture(), fixture("NotoSansKR-test.ttf"));
+        let chain = format!("{}:{}", latin_fixture(), fixture("hangul-slanted.ttf"));
         let cache = FontCache::load_override_paths(&chain).expect("font chain from env value");
         assert!(cache.is_loaded());
         let fonts = cache.font_chain(&[]).expect("default chain");
@@ -800,7 +882,7 @@ mod missing_glyph_tests {
         assert!(rendered.width > 0 && rendered.height > 0);
         assert!(rendered.pixels.iter().any(|coverage| *coverage > 0));
 
-        let reverse = format!("{}:{}", fixture("NotoSansKR-test.ttf"), latin_fixture());
+        let reverse = format!("{}:{}", fixture("hangul-slanted.ttf"), latin_fixture());
         let reversed = FontCache::load_override_paths(&reverse).expect("reversed chain");
         let reversed_fonts = reversed.font_chain(&[]).unwrap();
         assert!(!has_missing_glyph("Hello 한글테스트→★", &reversed_fonts));
@@ -810,8 +892,51 @@ mod missing_glyph_tests {
     }
 
     #[test]
+    fn default_fonts_draw_hangul_and_symbols_without_a_font_file() {
+        let cache = FontCache::bundled();
+        for text in [
+            "안녕하세요",
+            "ㅋㅋ ㅠㅠ",
+            "Rust 모션 ✓ → ▶ ♪",
+            "\u{1112}\u{1161}\u{11AB}",
+        ] {
+            let fonts = cache.font_chain_for(text, &[]).unwrap();
+            assert_eq!(fonts.len(), 2, "{text}");
+            assert!(!has_missing_glyph(text, &fonts), "{text}");
+        }
+        // Different syllables must not all render as the same box.
+        let pixels = |text| cache.rasterize(text, 48.0, &[]).unwrap().unwrap().pixels;
+        assert_ne!(pixels("각"), pixels("힣"));
+        // Conjoining letters render as the syllable they spell.
+        assert_eq!(
+            pixels("한글"),
+            pixels("\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}")
+        );
+    }
+
+    #[test]
+    fn text_the_loaded_fonts_can_draw_keeps_its_font_chain() {
+        let cache = FontCache::bundled();
+        for text in ["", "Rust Motion 1.3", "Ελλάδα Привет", "🚀 ❤️", "日本語"]
+        {
+            assert_eq!(cache.font_chain_for(text, &[]).unwrap().len(), 1, "{text}");
+        }
+        // The user's font wins, also for decomposed syllables it has only in composed form.
+        let korean = [fixture("hangul-slanted.ttf")];
+        for text in ["한글", "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}"] {
+            assert_eq!(
+                cache.font_chain_for(text, &korean).unwrap().len(),
+                2,
+                "{text}"
+            );
+        }
+        // It fills only the gaps of that font.
+        assert_eq!(cache.font_chain_for("한글 뷁", &korean).unwrap().len(), 3);
+    }
+
+    #[test]
     fn explicit_and_env_chains_combine_in_order() {
-        let korean = fixture("NotoSansKR-test.ttf");
+        let korean = fixture("hangul-slanted.ttf");
         let cache = FontCache::load_override_paths(&latin_fixture()).expect("latin default");
         let fonts = cache
             .font_chain(std::slice::from_ref(&korean))
@@ -823,10 +948,8 @@ mod missing_glyph_tests {
 
         // An explicit bundled sentinel still resolves the bundled font even when a
         // custom env override is active.
-        let env = FontCache::load_override_paths(&fixture("NotoSansKR-test.ttf")).unwrap();
-        let fonts = env
-            .font_chain(&["<bundled:NotoSans-Regular>".to_string()])
-            .unwrap();
+        let env = FontCache::load_override_paths(&fixture("hangul-slanted.ttf")).unwrap();
+        let fonts = env.font_chain(&[BUILT_IN_FONT.to_string()]).unwrap();
         assert_eq!(fonts.len(), 2);
         assert!(fonts[0].raster.glyph_id('H').0 != 0);
         assert!(fonts[1].raster.glyph_id('한').0 != 0);
@@ -834,8 +957,8 @@ mod missing_glyph_tests {
 
     #[test]
     fn woff_and_woff2_fixtures_decode_and_match() {
-        let woff = fixture("NotoSans-woff-test.woff");
-        let woff2 = fixture("NotoSans-woff2-test.woff2");
+        let woff = fixture("latin.woff");
+        let woff2 = fixture("latin.woff2");
         let cache = FontCache::headless();
         let from_woff = cache
             .rasterize("Hello WOFF2 Test", 32.0, &[woff])

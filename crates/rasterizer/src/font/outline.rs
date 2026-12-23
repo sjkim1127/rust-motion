@@ -20,7 +20,9 @@ pub struct TextMetrics {
 const EMOJI_ADVANCE: f32 = 1.08;
 
 fn font_chain(
+    text: &str,
     font_size: f32,
+    font_weight: u16,
     font_sources: &[String],
     policy: &MediaSecurityPolicy,
 ) -> Result<Vec<Arc<LoadedFont>>, RasterError> {
@@ -31,7 +33,9 @@ fn font_chain(
     }
     let sources = checked_font_sources(font_sources, policy)?;
     let cache = TEXT_LAYOUT_FONT_CACHE.get_or_init(FontCache::load);
-    let fonts = cache.font_chain(&sources).map_err(font_asset_error)?;
+    let fonts = cache
+        .font_chain_for_weight(text, font_weight, &sources)
+        .map_err(font_asset_error)?;
     if fonts.is_empty() {
         return Err(RasterError::Scene(
             "text requires an explicit or system font".into(),
@@ -63,7 +67,7 @@ pub fn measure_text_line_with_policy(
     font_sources: &[String],
     policy: &MediaSecurityPolicy,
 ) -> Result<TextMetrics, RasterError> {
-    let fonts = font_chain(font_size, font_sources, policy)?;
+    let fonts = font_chain(text, font_size, 400, font_sources, policy)?;
     let mut width = 0.0;
     for run in runs(text) {
         width += match run {
@@ -90,11 +94,13 @@ pub fn measure_text_line_with_policy(
 ///
 /// Joins are round, so sharp glyph corners do not spike. Emoji have no outline
 /// and are skipped. Font files are checked against `policy`.
+#[allow(clippy::too_many_arguments)]
 pub fn text_outline_path_with_policy(
     text: &str,
     x: f32,
     y: f32,
     font_size: f32,
+    font_weight: u16,
     font_sources: &[String],
     outline_width: f32,
     policy: &MediaSecurityPolicy,
@@ -104,8 +110,12 @@ pub fn text_outline_path_with_policy(
             "text outline width must be between 0 and 1024".into(),
         ));
     }
-    let fonts = font_chain(font_size, font_sources, policy)?;
-    let mut glyph_paths = PathBuilder::new();
+    let fonts = font_chain(text, font_size, font_weight, font_sources, policy)?;
+    // Synthetic bold grows the fill of loaded fonts right and down, so their
+    // outline is centered on the thickened glyph.
+    let grow = synthetic_bold_radius(font_weight) as f32 / 2.0;
+    let mut own_paths = PathBuilder::new();
+    let mut loaded_paths = PathBuilder::new();
     let mut pen_x = x;
     for run in runs(text) {
         let Some(part) = run else {
@@ -121,21 +131,29 @@ pub fn text_outline_path_with_policy(
             .map(|outlined| outlined.px_bounds().min.x.floor())
             .fold(0.0, f32::min);
         for shaped in &glyphs {
-            append_glyph(&mut glyph_paths, shaped, pen_x.floor() + shift, y.floor());
+            let (left, baseline) = (pen_x.floor() + shift, y.floor());
+            if shaped.font.built_in.is_some() {
+                append_glyph(&mut own_paths, shaped, left, baseline);
+            } else {
+                append_glyph(&mut loaded_paths, shaped, left + grow, baseline + grow);
+            }
         }
         pen_x += advance;
     }
-    let stroke = Stroke {
-        // A stroke is centered on the glyph edge.
-        width: outline_width * 2.0,
-        line_cap: LineCap::Round,
-        line_join: LineJoin::Round,
-        ..Default::default()
+    let outline = |paths: PathBuilder, width: f32| {
+        let stroke = Stroke {
+            // A stroke is centered on the glyph edge.
+            width: width * 2.0,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Default::default()
+        };
+        paths
+            .finish()
+            .and_then(|path| path.stroke(&stroke, 2.0))
+            .map_or_else(String::new, |path| svg_path_data(&path))
     };
-    Ok(glyph_paths
-        .finish()
-        .and_then(|path| path.stroke(&stroke, 2.0))
-        .map_or_else(String::new, |path| svg_path_data(&path)))
+    Ok(outline(own_paths, outline_width) + &outline(loaded_paths, outline_width + grow))
 }
 
 fn append_glyph(path: &mut PathBuilder, shaped: &ShapedGlyph, x: f32, y: f32) {
@@ -214,7 +232,8 @@ mod tests {
             100.0,
             100.0,
             50.0,
-            &["<bundled:NotoSans-Regular>".to_string()],
+            400,
+            &["<bundled:RustMotionSans>".to_string()],
             outline_width,
             &MediaSecurityPolicy::Permissive,
         )

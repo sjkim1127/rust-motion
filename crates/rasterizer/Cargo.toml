@@ -19,6 +19,7 @@ woff2-patched = { workspace = true }
 brotli     = { workspace = true }
 flate2     = { workspace = true }
 rustybuzz  = { workspace = true }
+rust-motion-typeface = { workspace = true }
 unicode-bidi = { workspace = true }
 unicode-linebreak = { workspace = true }
 unicode-segmentation = { workspace = true }

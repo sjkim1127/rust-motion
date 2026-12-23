@@ -147,7 +147,7 @@ fn write_video(path: &Path) {
 
 fn write_font(path: &Path) {
     std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts/NotoSans-Regular.ttf"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fonts/latin.ttf"),
         path,
     )
     .unwrap();
