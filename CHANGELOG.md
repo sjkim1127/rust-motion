@@ -121,6 +121,8 @@
 
 ### Fixed
 
+- **Audio visualizers on `wgpu`**: the outlines were cut off at the edges of the node, soft edges and translucent fills were too dark, and two visualizers of one sound and size showed the same picture, whatever their colours or styles. They now match the CPU, also under a turned or scaled group and before the audio starts, which used to send the frame to the CPU.
+- **Retimed video on `wgpu`**: a `Video` with a `time_remap`, `FrameBlend` or `PixelMotion` showed the source frame at its unmapped time, with no blending. The GPU now picks and mixes frames as the CPU does.
 - **GIF and Lottie playback on `wgpu`**: a GIF played once with `Unmount` sent every frame after its end to the CPU, as did a negative time or a playback rate of zero or less.
 - **Nodes with nothing to draw on `wgpu`**: an empty `Text` or `Path`, a `Text` or `Emoji` of size zero, a media node or `Scene3D` with no area, a box of negative size, a clip that covers nothing or has a negative corner radius, and a `DisplacementMap` with no map bytes sent the whole frame to the CPU or drew something the CPU does not. A `Circle` of negative radius now draws as the CPU draws it.
 - **Emoji in `Text` on `wgpu`**: emoji were not drawn as the CPU draws them. A line holding emoji is now split into the same text runs and emoji on both renderers.

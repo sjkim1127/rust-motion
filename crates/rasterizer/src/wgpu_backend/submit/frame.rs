@@ -94,9 +94,13 @@ impl WgpuBackend {
                     src,
                     time,
                     looped,
+                    interpolation,
                     fit,
                     ..
-                } => (self.gpu_video(src, *time, sampling_fps, *looped)?, *fit),
+                } => (
+                    self.gpu_video(src, *time, *interpolation, sampling_fps, *looped)?,
+                    *fit,
+                ),
                 DrawCommand::Lottie { key, image, .. } => {
                     (self.gpu_pixels(key, image)?, ImageFit::Contain)
                 }

@@ -83,7 +83,7 @@ fn write_gif(path: &Path) {
 }
 
 /// One second of a 8 kHz mono 16-bit square wave.
-fn write_wav(path: &Path) {
+pub(super) fn write_wav(path: &Path) {
     const RATE: u32 = 8000;
     let data_len = RATE * 2;
     let mut wav = Vec::new();

@@ -11,12 +11,6 @@ pub mod shapes;
 mod tests;
 pub mod visualizer;
 
-pub use filters::apply_photo_filter;
-pub(crate) use render_node::render_nodes;
-pub(crate) use shapes::svgpath_to_tiny_skia;
-#[cfg(feature = "gpu")]
-pub(crate) use visualizer::render_audio_visualizer;
-
 use crate::backend::{FrameConfig, FrameSink, RasterError, RasterizerBackend};
 use crate::font::FontCache;
 use crate::gif_cache::GifFrameCache;
@@ -25,7 +19,10 @@ use crate::image_cache::ImageCache;
 use crate::scene::Color;
 use crate::scene::Scene;
 use crate::video_cache::VideoFrameCache;
+pub use filters::apply_photo_filter;
 use image::RgbaImage;
+pub(crate) use render_node::render_nodes;
+pub(crate) use shapes::svgpath_to_tiny_skia;
 use std::sync::Arc;
 use tiny_skia::{Pixmap, Transform};
 
@@ -227,17 +224,19 @@ impl TinySkiaBackend {
     }
 
     #[cfg(feature = "gpu")]
-    pub(crate) fn audio_visualizer_frame(
+    pub(crate) fn audio_visualizer_picture(
         &self,
         src: &str,
-        width: u32,
-        height: u32,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
         color: Color,
         style: &crate::scene::VisualizerStyle,
         time: f64,
-    ) -> Result<Arc<image::RgbaImage>, RasterError> {
-        let mut pixmap = Pixmap::new(width.max(1), height.max(1))
-            .ok_or_else(|| RasterError::Init("invalid audio visualizer dimensions".into()))?;
+        transform: Transform,
+        canvas: (u32, u32),
+    ) -> Result<Option<(u32, u32, image::RgbaImage)>, RasterError> {
         let resources = RenderResources {
             font: &self.font,
             images: &self.images,
@@ -248,22 +247,9 @@ impl TinySkiaBackend {
             sampling_fps: 30.0,
             security: &self.security,
         };
-        render_audio_visualizer(
-            &mut pixmap,
-            &resources,
-            src,
-            0.0,
-            0.0,
-            width.max(1) as f32,
-            height.max(1) as f32,
-            color,
-            style,
-            time,
-            Transform::identity(),
-        )?;
-        let image = RgbaImage::from_raw(width.max(1), height.max(1), pixmap.take())
-            .ok_or_else(|| RasterError::ImageEncode("invalid visualizer pixels".into()))?;
-        Ok(Arc::new(image))
+        visualizer::visualizer_picture(
+            &resources, src, x, y, width, height, color, style, time, transform, canvas,
+        )
     }
 }
 

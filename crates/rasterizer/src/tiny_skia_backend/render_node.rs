@@ -10,7 +10,7 @@ use tiny_skia::{
 
 use super::color_blend::{apply_opacity, composite_custom_psd_blend, tiny_skia_blend_mode};
 use super::filters::{apply_filter, make_shadow};
-use super::media::{draw_image, draw_media, draw_video_media};
+use super::media::{draw_image, draw_media, draw_video_media, video_picture};
 use super::shapes::{build_circle, build_rounded_rect, svgpath_to_tiny_skia};
 use super::visualizer::render_audio_visualizer;
 use super::RenderResources;
@@ -228,93 +228,15 @@ pub(crate) fn render_node(
                 None => *time,
             };
 
-            let source = match interpolation {
-                crate::time_remap::FrameInterpolationMode::FrameRepeat => {
-                    resources.videos.load_with_policy(
-                        src,
-                        eff_time,
-                        resources.sampling_fps,
-                        *looped,
-                        resources.security,
-                    )?
-                }
-                crate::time_remap::FrameInterpolationMode::FrameBlend
-                | crate::time_remap::FrameInterpolationMode::PixelMotion => {
-                    let fps = resources.sampling_fps;
-                    let exact_frame = eff_time * fps;
-                    let f0 = exact_frame.floor();
-                    let alpha = (exact_frame - f0) as f32;
-                    let t0 = f0 / fps;
-                    let t1 = (f0 + 1.0) / fps;
-
-                    let img0 = resources.videos.load_with_policy(
-                        src,
-                        t0,
-                        fps,
-                        *looped,
-                        resources.security,
-                    )?;
-
-                    if alpha <= 0.001 {
-                        img0
-                    } else if alpha >= 0.999 {
-                        resources.videos.load_with_policy(
-                            src,
-                            t1,
-                            fps,
-                            *looped,
-                            resources.security,
-                        )?
-                    } else {
-                        let img1 = resources.videos.load_with_policy(
-                            src,
-                            t1,
-                            fps,
-                            *looped,
-                            resources.security,
-                        )?;
-
-                        let p0 = Pixmap::from_vec(
-                            img0.as_raw().clone(),
-                            tiny_skia::IntSize::from_wh(img0.width(), img0.height()).unwrap(),
-                        );
-                        let p1 = Pixmap::from_vec(
-                            img1.as_raw().clone(),
-                            tiny_skia::IntSize::from_wh(img1.width(), img1.height()).unwrap(),
-                        );
-
-                        // Frames of one video share a size; if they ever do not, show the
-                        // nearer source frame instead of mixing unrelated pixel coordinates.
-                        let nearest = if alpha < 0.5 {
-                            img0.clone()
-                        } else {
-                            img1.clone()
-                        };
-                        match (p0, p1) {
-                            (Some(px0), Some(px1)) => {
-                                match crate::time_remap::OpticalFlowEngine::interpolate_frames(
-                                    &px0,
-                                    &px1,
-                                    alpha,
-                                    *interpolation,
-                                ) {
-                                    Ok(interpolated) => {
-                                        let rgba = image::RgbaImage::from_raw(
-                                            interpolated.width(),
-                                            interpolated.height(),
-                                            interpolated.take(),
-                                        )
-                                        .unwrap();
-                                        std::sync::Arc::new(rgba)
-                                    }
-                                    Err(_) => nearest,
-                                }
-                            }
-                            _ => img0,
-                        }
-                    }
-                }
-            };
+            let source = video_picture(
+                resources.videos,
+                src,
+                eff_time,
+                *interpolation,
+                resources.sampling_fps,
+                *looped,
+                resources.security,
+            )?;
 
             draw_video_media(
                 pixmap,

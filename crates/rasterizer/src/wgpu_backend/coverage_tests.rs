@@ -3760,3 +3760,165 @@ fn gifs_past_their_end_or_reversed_match_the_cpu() {
         );
     }
 }
+
+/// A retimed or frame-blended video shows the same frame on both backends.
+#[test]
+fn retimed_and_blended_videos_match_the_cpu() {
+    use crate::time_remap::FrameInterpolationMode::{FrameBlend, FrameRepeat, PixelMotion};
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping coverage test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let source = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/h264_64x48_10fps.mp4"
+    );
+    let mut remap = crate::time_remap::TimeRemapCurve::new();
+    remap.add_point(0.0, 0.5).add_point(1.0, 0.9);
+
+    // At 30 fps, 8.5 frames lies between samples of two different source frames.
+    for (time, interpolation, time_remap) in [
+        (0.0, FrameRepeat, Some(remap)),
+        (8.5 / 30.0, FrameBlend, None),
+        (8.5 / 30.0, PixelMotion, None),
+    ] {
+        let video = SceneNode::Video {
+            src: source.to_string(),
+            time,
+            looped: false,
+            x: 20.0,
+            y: 20.0,
+            w: 64.0,
+            h: 48.0,
+            fit: crate::scene::ImageFit::Fill,
+            opacity: 1.0,
+            interpolation,
+            time_remap: time_remap.clone(),
+        };
+        assert_eq!(
+            bytes_apart(&gpu, vec![video], 2),
+            Some(0),
+            "{interpolation:?} with remap {time_remap:?}"
+        );
+    }
+}
+
+/// Every audio visualizer style matches the CPU, also before the audio starts.
+#[test]
+fn audio_visualizers_match_the_cpu() {
+    use crate::scene::VisualizerStyle;
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping coverage test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("square.wav");
+    super::sandbox_tests::write_wav(&source);
+
+    let styles = [
+        VisualizerStyle::Bars {
+            count: 16,
+            gap: 2.0,
+            radius: 1.0,
+            mirror: false,
+        },
+        VisualizerStyle::Wave {
+            stroke_width: 2.0,
+            filled: true,
+        },
+        VisualizerStyle::Radial {
+            radius: 12.0,
+            bar_count: 24,
+            bar_length: 14.0,
+        },
+    ];
+    let visualizer =
+        |x, color, style: &VisualizerStyle, time, opacity| SceneNode::AudioVisualizer {
+            src: source.to_string_lossy().into_owned(),
+            x,
+            y: 20.0,
+            width: 60.0,
+            height: 60.0,
+            color,
+            style: style.clone(),
+            time,
+            opacity,
+        };
+    let white = Color::rgb(255, 255, 255);
+    for style in &styles {
+        for time in [0.5, -0.5] {
+            assert_eq!(
+                bytes_apart(&gpu, vec![visualizer(20.0, white, style, time, 1.0)], 2),
+                Some(0),
+                "{style:?} at {time}"
+            );
+        }
+        // The same sound and size in two colours, the second one faded.
+        let pair = vec![
+            visualizer(10.0, white, style, 0.5, 1.0),
+            visualizer(90.0, Color::rgb(0, 0, 160), style, 0.5, 0.5),
+        ];
+        assert_eq!(
+            bytes_apart(&gpu, pair, 3),
+            Some(0),
+            "two colours of {style:?}"
+        );
+        let turned = SceneNode::Group {
+            transform: crate::scene::Transform2D {
+                tx: 70.0,
+                ty: -10.0,
+                scale_x: 1.25,
+                scale_y: 0.8,
+                rotate_deg: 20.0,
+            },
+            opacity: 1.0,
+            children: vec![visualizer(0.0, white, style, 0.5, 1.0)],
+        };
+        assert_eq!(
+            bytes_apart(&gpu, vec![turned], 3),
+            Some(0),
+            "turned {style:?}"
+        );
+    }
+}
+
+/// A Lottie animation with soft edges and a translucent fill matches the CPU.
+#[test]
+fn lottie_animations_match_the_cpu() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping coverage test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("dot.json");
+    std::fs::write(
+        &source,
+        r#"{"v":"5.7.0","fr":30,"ip":0,"op":30,"w":100,"h":100,"layers":[{"ty":4,"nm":"dot",
+        "ip":0,"op":30,"st":0,"ks":{},"shapes":[{"ty":"gr","it":[
+        {"ty":"el","p":{"a":0,"k":[50,50]},"s":{"a":0,"k":[70,70]}},
+        {"ty":"fl","c":{"a":0,"k":[1,1,0,1]},"o":{"a":0,"k":60}},
+        {"ty":"tr","a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},
+        "r":{"a":0,"k":0},"o":{"a":0,"k":100}}]}]}]}"#,
+    )
+    .unwrap();
+
+    // Sizes at which the frame is not resampled: the CPU resizes media with
+    // Lanczos3 and the GPU samples it.
+    for (w, h, opacity) in [(50.0, 50.0, 1.0), (90.0, 50.0, 0.5)] {
+        let lottie = SceneNode::Lottie {
+            src: source.to_string_lossy().into_owned(),
+            time: 0.1,
+            x: 20.0,
+            y: 20.0,
+            w,
+            h,
+            playback_rate: 1.0,
+            loop_behavior: crate::gif_cache::LoopBehavior::Loop,
+            opacity,
+        };
+        assert_eq!(bytes_apart(&gpu, vec![lottie], 3), Some(0), "{w}x{h}");
+    }
+}

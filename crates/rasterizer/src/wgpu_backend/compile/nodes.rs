@@ -396,13 +396,15 @@ pub(crate) fn compile_nodes(
                 h,
                 fit,
                 opacity: node_opacity,
-                ..
+                interpolation,
+                time_remap,
             } => {
+                let time = time_remap.as_ref().map_or(*time, |curve| curve.eval(*time));
                 if ![*x, *y, *w, *h, *node_opacity]
                     .iter()
                     .all(|value| value.is_finite())
                     || !time.is_finite()
-                    || *time < 0.0
+                    || time < 0.0
                 {
                     return None;
                 }
@@ -418,8 +420,9 @@ pub(crate) fn compile_nodes(
                 output.push(DrawCommand::Video {
                     instance,
                     src: src.clone(),
-                    time: *time,
+                    time,
                     looped: *looped,
+                    interpolation: *interpolation,
                     fit: *fit,
                 });
             }
@@ -922,28 +925,41 @@ pub(crate) fn compile_nodes(
                     .iter()
                     .all(|value| value.is_finite())
                     || !time.is_finite()
-                    || *time < 0.0
                 {
                     return None;
                 }
-                if *width <= 0.0 || *height <= 0.0 {
+                let combined_opacity = opacity * *node_opacity;
+                if combined_opacity <= 0.0 || *width <= 0.0 || *height <= 0.0 {
                     continue;
                 }
-                let target_w = width.round().max(1.0) as u32;
-                let target_h = height.round().max(1.0) as u32;
-                let image = font
-                    .audio_visualizer_frame(src, target_w, target_h, *color, style, *time)
+                // The CPU draws the outlines straight onto the canvas, fading
+                // each, so the picture is drawn there too and placed as it is.
+                let color = color.with_opacity(combined_opacity);
+                let picture = font
+                    .audio_visualizer_picture(
+                        src, *x, *y, *width, *height, color, style, *time, transform, canvas,
+                    )
                     .ok()?;
-                let mut instance =
-                    GpuInstance::solid(Color::WHITE, opacity * *node_opacity, transform);
+                let Some((left, top, image)) = picture else {
+                    continue;
+                };
+                let mut instance = GpuInstance::solid(Color::WHITE, 1.0, Transform::identity());
                 instance.kind_data[0] = 5;
-                instance.bounds = [*x, *y, *width, *height];
+                instance.bounds = [
+                    left as f32,
+                    top as f32,
+                    image.width() as f32,
+                    image.height() as f32,
+                ];
                 instance.shape_bounds = instance.bounds;
                 instance.params = [0.0, 0.0, 1.0, 1.0];
                 output.push(DrawCommand::AudioVisualizer {
                     instance,
-                    key: format!("audio-visualizer:{src}:{time:.9}:{target_w}x{target_h}"),
-                    image,
+                    key: format!(
+                        "audio-visualizer:{src}:{time:?}:{color:?}:{style:?}:{:?}:{transform:?}:{canvas:?}",
+                        [*x, *y, *width, *height]
+                    ),
+                    image: std::sync::Arc::new(image),
                 });
             }
 
