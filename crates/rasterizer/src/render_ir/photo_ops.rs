@@ -4,11 +4,11 @@
 //! the formulas of `rust_motion_algo`, which measures everything against the canvas.
 
 use rust_motion_algo::{
-    blur_weights, gauss_box_weights, motion_blur_taps, shape_blur_spans, BlurQuality, BlurShape,
-    DiffuseMode, Distribution, ExtrudeType, FieldPin, FilterParams, HsbModel, Image, IrisPin,
-    LensType, Light, LightKind, MezzotintType, PolarMode, Preserve, RadialMethod, RadialQuality,
-    RippleSize, SmartBlurMode, SpherizeMode, TextureChannel, TileFill, UndefinedAreas, WaveType,
-    WindMethod, ZigZagStyle,
+    blur_weights, gauss_box_weights, lens_blur_spans, motion_blur_taps, shape_blur_spans,
+    BlurQuality, BlurShape, DepthSource, DiffuseMode, Distribution, ExtrudeType, FieldPin,
+    FilterParams, HsbModel, Image, IrisPin, LensType, Light, LightKind, MezzotintType, PolarMode,
+    Preserve, RadialMethod, RadialQuality, RippleSize, SmartBlurMode, SpherizeMode, TextureChannel,
+    TileFill, UndefinedAreas, WaveType, WindMethod, ZigZagStyle,
 };
 
 fn edge_code(undefined: UndefinedAreas) -> f32 {
@@ -365,6 +365,74 @@ pub(crate) fn extrude_values(values: &[f32], width: u32, height: u32) -> Vec<f32
     all
 }
 
+/// The kind of Lens Blur (`lens_blur.wgsl`): `[kind, flags, focal distance,
+/// highlight boost, threshold, noise amount, seed halves]`, then for each of
+/// the nine radius levels the first of its spans, their number and their sample
+/// count, then every span as `(dy, first dx, last dx)`. The flags are depth
+/// from transparency (1), inverted depth (2), Gaussian noise (4) and
+/// monochromatic noise (8).
+pub(crate) const LENS_BLUR_KIND: f32 = 49.0;
+
+fn lens_blur(params: &FilterParams) -> Option<Vec<f32>> {
+    let FilterParams::LensBlur {
+        radius,
+        blades,
+        curvature,
+        rotation,
+        depth,
+        focal_distance,
+        invert_depth,
+        brightness,
+        threshold,
+        noise,
+        distribution,
+        monochromatic,
+        seed,
+        ref depth_map,
+    } = *params
+    else {
+        return None;
+    };
+    // A depth map is an image of its own, which only the CPU filter reads.
+    if depth_map.is_some() && depth == DepthSource::LayerMask {
+        return None;
+    }
+    if [radius, curvature, rotation, focal_distance]
+        .iter()
+        .chain([&brightness, &threshold, &noise])
+        .any(|v| !v.is_finite())
+    {
+        return None;
+    }
+    let flags = u32::from(depth == DepthSource::Transparency)
+        + 2 * u32::from(invert_depth)
+        + 4 * u32::from(distribution == Distribution::Gaussian)
+        + 8 * u32::from(monochromatic);
+    let mut values = vec![
+        LENS_BLUR_KIND,
+        flags as f32,
+        focal_distance.clamp(0.0, 255.0) / 255.0,
+        brightness.clamp(0.0, 100.0) / 100.0 * 4.0,
+        threshold.clamp(0.0, 255.0) / 255.0,
+        noise.clamp(0.0, 100.0) / 100.0 * 0.25,
+    ];
+    values.extend(seed_halves(seed));
+    let levels = lens_blur_spans(radius, blades, curvature, rotation);
+    let mut first = values.len() + 3 * levels.len();
+    for spans in &levels {
+        let samples: i64 = spans.iter().map(|&(_, a, b)| i64::from(b - a) + 1).sum();
+        values.extend([first as f32, spans.len() as f32, samples as f32]);
+        first += 3 * spans.len();
+    }
+    values.extend(
+        levels
+            .into_iter()
+            .flatten()
+            .flat_map(|(dy, a, b)| [dy as f32, a as f32, b as f32]),
+    );
+    Some(values)
+}
+
 /// The widest histogram window; Photoshop's dialogs stop at 500.
 const MAX_WINDOW_REACH: f32 = 1000.0;
 
@@ -498,6 +566,7 @@ pub(crate) fn encode_photo_filter(params: &FilterParams) -> Option<Vec<f32>> {
         }
         FilterParams::FindEdges => vec![4.0],
         FilterParams::Facet => facet(),
+        ref lens @ FilterParams::LensBlur { .. } => lens_blur(lens)?,
         FilterParams::Extrude {
             kind,
             size,

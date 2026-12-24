@@ -314,23 +314,44 @@ const LENS_LEVELS: usize = 8;
 /// with highlights above the threshold brightened first so they bloom into
 /// iris shapes. With a depth map the iris radius grows with distance from
 /// the focal plane. Finally optional noise restores grain.
-pub(crate) fn lens_blur(src: &Image, out: Rect, ctx: &Ctx, spec: &LensSpec) -> Vec<f32> {
-    let n = src.ch;
-    let cc = ncol(ctx, n);
-    let win = src.rect;
-    let (ww, wh) = (win.width() as usize, win.height() as usize);
-    let rmax = spec.radius.clamp(0.0, 100.0);
-    let blades = spec.blades.clamp(3, 8);
-    let curv = spec.curvature.clamp(0.0, 100.0) / 100.0;
-    let rot = spec.rotation.to_radians();
+/// The kernels of Lens Blur's iris at each of its radius levels, from a single
+/// pixel up to `radius`.
+fn lens_levels(radius: f32, blades: u32, curvature: f32, rotation: f32) -> Vec<Spans> {
+    let rmax = radius.clamp(0.0, 100.0);
+    let blades = blades.clamp(3, 8);
+    let curv = curvature.clamp(0.0, 100.0) / 100.0;
+    let rot = rotation.to_radians();
     let iris = move |u: f32, v: f32| {
         let rho = (u * u + v * v).sqrt();
         let pr = polygon_radius(v.atan2(u), blades, rot - PI / 2.0);
         rho <= pr + (1.0 - pr) * curv
     };
-    let levels: Vec<Spans> = (0..=LENS_LEVELS)
+    (0..=LENS_LEVELS)
         .map(|k| Spans::new(rmax * k as f32 / LENS_LEVELS as f32, iris))
-        .collect();
+        .collect()
+}
+
+/// The rows of the Lens Blur kernels as `(dy, first dx, last dx)`, relative to
+/// the output pixel, one kernel for each radius level from a single pixel up to
+/// `radius`. Every sample of a kernel has the same weight.
+pub fn lens_blur_spans(
+    radius: f32,
+    blades: u32,
+    curvature: f32,
+    rotation: f32,
+) -> Vec<Vec<(i32, i32, i32)>> {
+    lens_levels(radius, blades, curvature, rotation)
+        .into_iter()
+        .map(|spans| spans.rows)
+        .collect()
+}
+
+pub(crate) fn lens_blur(src: &Image, out: Rect, ctx: &Ctx, spec: &LensSpec) -> Vec<f32> {
+    let n = src.ch;
+    let cc = ncol(ctx, n);
+    let win = src.rect;
+    let (ww, wh) = (win.width() as usize, win.height() as usize);
+    let levels = lens_levels(spec.radius, spec.blades, spec.curvature, spec.rotation);
     // Specular highlight boost before blurring.
     let mut p = premul_window(src, win, ctx.alpha);
     let boost = spec.brightness.clamp(0.0, 100.0) / 100.0 * 4.0;

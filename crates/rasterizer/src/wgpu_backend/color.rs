@@ -796,6 +796,8 @@ pub(crate) enum ColorKernel {
     Crystallize,
     /// Extrude (`extrude.wgsl`).
     Extrude,
+    /// Lens Blur (`lens_blur.wgsl`).
+    LensBlur,
 }
 
 /// The settings and the blur of each level in the values of a variable blur,
@@ -859,6 +861,8 @@ pub(crate) struct ColorPipelines {
     crystallize_fill: wgpu::ComputePipeline,
     extrude_cells: wgpu::ComputePipeline,
     extrude_draw: wgpu::ComputePipeline,
+    lens_sums: wgpu::ComputePipeline,
+    lens_gather: wgpu::ComputePipeline,
 }
 
 impl ColorPipelines {
@@ -1048,6 +1052,12 @@ impl ColorPipelines {
         });
         let extrude_cells = pipeline_with(&rows_layout, &extrude_shader, "cs_cells");
         let extrude_draw = pipeline_with(&sharpen_layout, &extrude_shader, "cs_draw");
+        let lens_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rust_motion_lens_blur_shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("lens_blur.wgsl").into()),
+        });
+        let lens_sums = pipeline_with(&sums_layout, &lens_shader, "cs_sums");
+        let lens_gather = pipeline_with(&gather_layout, &lens_shader, "cs_gather");
         let channel_table = pipeline(&shader, "cs_channel_table");
         let point_color = pipeline(&shader, "cs_point_color");
         let photo_layout = pipeline_layout(&bind_group_layout);
@@ -1087,6 +1097,8 @@ impl ColorPipelines {
             crystallize_fill,
             extrude_cells,
             extrude_draw,
+            lens_sums,
+            lens_gather,
         }
     }
 }
@@ -1493,7 +1505,12 @@ impl WgpuBackend {
                 );
                 return;
             }
-            ColorKernel::ShapeBlur => {
+            // Both sum the rows first, then gather the rows of a kernel.
+            ColorKernel::ShapeBlur | ColorKernel::LensBlur => {
+                let (first, second) = match kernel {
+                    ColorKernel::LensBlur => (&pipelines.lens_sums, &pipelines.lens_gather),
+                    _ => (&pipelines.shape_sums, &pipelines.shape_gather),
+                };
                 let sums = self.ctx.device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("compute_shape_sums"),
                     size: wgpu::Extent3d {
@@ -1515,12 +1532,12 @@ impl WgpuBackend {
                 };
                 // One invocation per row.
                 dispatch_groups(
-                    &pipelines.shape_sums,
+                    first,
                     bind(&pipelines.sums_bind_group_layout, src_view, &sums),
                     [height.div_ceil(16), 1],
                 );
                 dispatch_groups(
-                    &pipelines.shape_gather,
+                    second,
                     bind(&pipelines.gather_bind_group_layout, &sums, dst_view),
                     squares,
                 );

@@ -1133,6 +1133,49 @@ fn photo_filter_variants() -> Vec<FilterParams> {
             });
         }
     }
+    for (radius, blades, curvature, depth, invert_depth, brightness, noise) in [
+        (0.0, 6, 0.0, DepthSource::None, false, 0.0, 0.0),
+        (1.5, 3, 0.0, DepthSource::Transparency, false, 100.0, 100.0),
+        (9.0, 5, 100.0, DepthSource::Transparency, true, 40.0, 0.0),
+        (37.0, 8, 50.0, DepthSource::LayerMask, false, 100.0, 30.0),
+    ] {
+        for (distribution, monochromatic) in [
+            (Distribution::Uniform, false),
+            (Distribution::Gaussian, true),
+        ] {
+            variants.push(FilterParams::LensBlur {
+                radius,
+                blades,
+                curvature,
+                rotation: 25.0,
+                depth,
+                focal_distance: 140.0,
+                invert_depth,
+                brightness,
+                threshold: 120.0,
+                noise,
+                distribution,
+                monochromatic,
+                seed: 3,
+                depth_map: None,
+            });
+        }
+    }
+    for (stylization, cleanliness, scale, bristle_detail, lighting, angle, shine) in [
+        (0.1, 0.0, 0.1, 0.0, false, 0.0, 0.0),
+        (10.0, 10.0, 10.0, 10.0, true, 135.0, 10.0),
+        (6.7, 1.0, 2.0, 7.0, true, 20.0, 5.0),
+    ] {
+        variants.push(FilterParams::OilPaint {
+            stylization,
+            cleanliness,
+            scale,
+            bristle_detail,
+            lighting,
+            angle,
+            shine,
+        });
+    }
     variants
 }
 
@@ -1286,6 +1329,53 @@ fn assert_full_canvas_parity(params: Vec<FilterParams>) {
     }
 }
 
+/// Lens Blur repeats the edges of the canvas, and its widest iris spans more
+/// of it than the content of the other tests covers.
+#[test]
+fn gpu_lens_blur_matches_the_cpu_up_to_the_edges() {
+    assert_full_canvas_parity(
+        [
+            (12.0, DepthSource::None),
+            (100.0, DepthSource::Transparency),
+        ]
+        .map(|(radius, depth)| FilterParams::LensBlur {
+            radius,
+            blades: 6,
+            curvature: 10.0,
+            rotation: 0.0,
+            depth,
+            focal_distance: 255.0,
+            invert_depth: false,
+            brightness: 100.0,
+            threshold: 180.0,
+            noise: 0.0,
+            distribution: Distribution::Uniform,
+            monochromatic: false,
+            seed: 0,
+            depth_map: None,
+        })
+        .to_vec(),
+    );
+}
+
+/// Oil Paint's strokes follow edges beyond the canvas, where its edge repeats.
+#[test]
+fn gpu_oil_paint_matches_the_cpu_up_to_the_edges() {
+    assert_full_canvas_parity(
+        [(10.0, 0.0, 10.0), (4.0, 3.0, 1.0)]
+            .map(|(stylization, cleanliness, scale)| FilterParams::OilPaint {
+                stylization,
+                cleanliness,
+                scale,
+                bristle_detail: 8.0,
+                lighting: true,
+                angle: 45.0,
+                shine: 6.0,
+            })
+            .to_vec(),
+    );
+}
+
 /// A Crystallize cell whose point is off the canvas takes the mean of its
 /// pixels, which only shows where the content reaches the edges.
 #[test]
@@ -1410,7 +1500,7 @@ fn adjustments_that_still_use_the_cpu() {
 }
 
 #[test]
-fn photo_filters_that_still_use_the_cpu() {
+fn every_photo_filter_runs_on_the_gpu() {
     let cases = photo_filters()
         .into_iter()
         .map(|params| {
@@ -1420,7 +1510,7 @@ fn photo_filters_that_still_use_the_cpu() {
             )
         })
         .collect();
-    assert_cpu_list(cases, &["Lens Blur", "Oil Paint"]);
+    assert_cpu_list(cases, &[]);
 }
 
 // Sample parameters, as in the filter tests of `rust-motion-algo`.
