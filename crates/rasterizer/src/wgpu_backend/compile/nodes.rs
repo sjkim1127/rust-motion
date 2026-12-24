@@ -1036,10 +1036,11 @@ pub(crate) fn compile_nodes(
                 if ![*x, *y, *w, *h, *node_opacity]
                     .iter()
                     .all(|v| v.is_finite())
-                    || *w <= 0.0
-                    || *h <= 0.0
                 {
                     return None;
+                }
+                if *w <= 0.0 || *h <= 0.0 {
+                    continue;
                 }
                 let combined_opacity = opacity * node_opacity;
                 if combined_opacity <= 0.0 {

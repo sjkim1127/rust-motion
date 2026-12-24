@@ -3636,6 +3636,17 @@ fn empty_and_degenerate_nodes_stay_on_the_gpu() {
         ("clip of negative width", clipped(60.0, -20.0, 0.0)),
         ("clip of negative radius", clipped(30.0, 40.0, -3.0)),
         ("displacement by no map", displaced(Vec::new())),
+        (
+            "3D view of no width",
+            SceneNode::Scene3D {
+                x: 40.0,
+                y: 30.0,
+                w: 0.0,
+                h: 30.0,
+                scene: Default::default(),
+                opacity: 1.0,
+            },
+        ),
     ];
     let failed: Vec<String> = cases
         .into_iter()
