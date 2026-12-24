@@ -5,6 +5,7 @@
 #![allow(dead_code)]
 
 pub mod cache;
+pub(crate) mod color_ops;
 pub(crate) mod executor;
 pub(crate) mod lower;
 pub(crate) mod types;

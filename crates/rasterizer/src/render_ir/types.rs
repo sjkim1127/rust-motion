@@ -16,6 +16,8 @@ pub(crate) const KERNEL_SEPARABLE_BOX_BLUR_V: &str = "separable_box_blur_v";
 pub(crate) const KERNEL_COLOR_MATRIX: &str = "color_matrix";
 /// Built-in compute kernel identifier for 3D LUT color transform.
 pub(crate) const KERNEL_LUT_3D: &str = "lut_3d";
+pub(crate) const KERNEL_CHANNEL_TABLE: &str = "channel_table";
+pub(crate) const KERNEL_POINT_COLOR: &str = "point_color";
 /// Built-in compute kernel identifier for 2D image resampling (bilinear or Catmull-Rom bicubic).
 pub(crate) const KERNEL_RESAMPLE: &str = "resample";
 /// Built-in compute kernel identifier for applying an alpha/luminance mask surface to a color layer.
@@ -394,6 +396,9 @@ impl CapabilityFlags {
     /// promises the box blur, colour matrix and 3D LUT kernels, so lowering keeps
     /// effects that need any other kernel, or repeated box blur edges, on the CPU.
     pub(crate) const EXTENDED_KERNELS: Self = Self(1 << 15);
+    /// Implements the channel-table and point-colour kernels, so colour filters
+    /// run on a composited layer instead of on the CPU.
+    pub(crate) const COLOR_KERNELS: Self = Self(1 << 16);
 
     pub(crate) const fn is_empty(self) -> bool {
         self.0 == 0
@@ -423,6 +428,7 @@ impl CapabilityFlags {
             (CapabilityFlags::PATH_MASK, "path_mask"),
             (CapabilityFlags::SHADER_PASS, "shader_pass"),
             (CapabilityFlags::EXTENDED_KERNELS, "extended_kernels"),
+            (CapabilityFlags::COLOR_KERNELS, "color_kernels"),
             (CapabilityFlags::COMPUTE_PASS, "compute_pass"),
             (CapabilityFlags::COPY_OP, "copy_op"),
             (CapabilityFlags::CPU_ISLAND, "cpu_island"),

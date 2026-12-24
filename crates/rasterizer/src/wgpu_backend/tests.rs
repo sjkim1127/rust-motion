@@ -4547,8 +4547,9 @@ fn gpu_mixed_scene_uses_bounded_cpu_island_with_area_telemetry() {
     assert_eq!(wgpu.render_stats().gpu_frames, 1);
     assert_eq!(wgpu.render_stats().cpu_fallback_frames, 0);
     assert_eq!(wgpu.cpu_island_frames(), 1);
-    assert_eq!(wgpu.cpu_island_pixels(), 64 * 64);
-    assert_eq!(wgpu.cpu_island_upload_bytes(), 64 * 64 * 4);
+    // The 64 px layer plus the 18 px halo of its surface blur on each side.
+    assert_eq!(wgpu.cpu_island_pixels(), 100 * 100);
+    assert_eq!(wgpu.cpu_island_upload_bytes(), 100 * 100 * 4);
 
     let max_diff = cpu_img
         .as_raw()
@@ -4780,11 +4781,10 @@ fn cpu_only_layer(x: f32, y: f32, side: f32, fill: Color) -> SceneNode {
         clip: None,
         mask: None,
         mask_mode: crate::scene::MaskMode::Alpha,
-        filters: vec![crate::scene::SceneFilter::ColorKey {
-            key_color: [0, 255, 0, 255],
-            similarity: 0.2,
-            smoothness: 0.1,
-            spill_suppression: 0.0,
+        // Wider than the GPU surface blur supports.
+        filters: vec![crate::scene::SceneFilter::SurfaceBlur {
+            radius: 17.0,
+            threshold: 30.0,
         }],
         shadow: None,
         children: vec![SceneNode::Rect {
@@ -7889,4 +7889,195 @@ fn gpu_film_grain_keeps_seeds_above_f32_precision() {
         )],
     };
     assert_native_matches_cpu(&scene, 64, 64, 3);
+}
+
+// --- Colour filters in compute chains ---
+
+/// Opaque and translucent content, so filters see more than one alpha value.
+fn colour_filter_content() -> Vec<SceneNode> {
+    vec![
+        SceneNode::LinearGradient {
+            x: 4.0,
+            y: 4.0,
+            w: 56.0,
+            h: 56.0,
+            angle_deg: 30.0,
+            stops: vec![
+                GradientStop {
+                    position: 0.0,
+                    color: Color::rgb(240, 40, 30),
+                },
+                GradientStop {
+                    position: 0.5,
+                    color: Color::rgb(30, 220, 60),
+                },
+                GradientStop {
+                    position: 1.0,
+                    color: Color::rgb(40, 60, 230),
+                },
+            ],
+        },
+        solid_rect(16.0, 16.0, 32.0, 32.0, Color::rgba(200, 180, 90, 128)),
+    ]
+}
+
+fn flat_filter_content() -> Vec<SceneNode> {
+    vec![
+        solid_rect(4.0, 4.0, 30.0, 56.0, Color::rgb(240, 40, 30)),
+        solid_rect(34.0, 4.0, 26.0, 56.0, Color::rgb(30, 220, 60)),
+        solid_rect(16.0, 16.0, 32.0, 32.0, Color::rgba(200, 180, 90, 128)),
+    ]
+}
+
+fn colour_filter_cases() -> Vec<(&'static str, crate::scene::SceneFilter)> {
+    use crate::scene::SceneFilter as F;
+    use rust_motion_color::adjust::Adjustment;
+    vec![
+        ("brightness", F::Brightness { amount: 1.4 }),
+        ("grayscale", F::Grayscale { amount: 0.8 }),
+        ("contrast", F::Contrast { factor: 1.5 }),
+        ("saturation", F::Saturation { factor: 0.4 }),
+        ("hue_rotate", F::HueRotate { degrees: 137.0 }),
+        ("invert", F::Invert { amount: 0.75 }),
+        (
+            "tint",
+            F::Tint {
+                color: [255, 120, 0, 200],
+                amount: 0.6,
+            },
+        ),
+        (
+            "duotone",
+            F::Duotone {
+                primary: [20, 10, 80, 255],
+                secondary: [250, 220, 140, 255],
+            },
+        ),
+        (
+            "color_grading",
+            F::ColorGrading {
+                contrast: 1.2,
+                saturation: 0.7,
+                gamma: 1.8,
+                tint: Some([255, 200, 120, 60]),
+            },
+        ),
+        (
+            "vignette",
+            F::Vignette {
+                offset: 0.3,
+                darkness: 0.8,
+                roundness: 0.6,
+            },
+        ),
+        (
+            "color_key",
+            F::ColorKey {
+                key_color: [30, 220, 60, 255],
+                similarity: 0.3,
+                smoothness: 0.15,
+                spill_suppression: 0.5,
+            },
+        ),
+        (
+            "curves",
+            F::Curves {
+                master: vec![[0.0, 0.0], [0.25, 0.4], [0.75, 0.6], [1.0, 1.0]],
+                red: vec![[0.0, 0.1], [1.0, 0.9]],
+                green: Vec::new(),
+                blue: vec![[0.0, 0.0], [0.5, 0.8], [1.0, 1.0]],
+            },
+        ),
+        (
+            "levels",
+            F::Levels {
+                in_black: 0.1,
+                in_white: 0.85,
+                gamma: 1.6,
+                out_black: 0.05,
+                out_white: 0.95,
+            },
+        ),
+        (
+            "exposure",
+            F::Adjustment(Box::new(Adjustment::Exposure {
+                exposure: 0.8,
+                offset: 0.02,
+                gamma: 1.2,
+            })),
+        ),
+        (
+            "posterize",
+            F::Adjustment(Box::new(Adjustment::Posterize { levels: 5 })),
+        ),
+        (
+            "brightness_contrast",
+            F::Adjustment(Box::new(Adjustment::BrightnessContrast {
+                brightness: 25.0,
+                contrast: 40.0,
+                legacy: false,
+            })),
+        ),
+    ]
+}
+
+/// Renders every case and reports all the ones that are wrong at once.
+fn assert_cases_native(chain_prefix: &[crate::scene::SceneFilter]) {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping colour filter test");
+        return;
+    };
+    let cpu = TinySkiaBackend::headless();
+    let cfg = FrameConfig::new(64, 64, 0, 30.0);
+    let mut failures = Vec::new();
+    for (name, filter) in colour_filter_cases() {
+        let mut filters = chain_prefix.to_vec();
+        filters.push(filter);
+        let scene = Scene {
+            nodes: vec![
+                solid_rect(0.0, 0.0, 64.0, 64.0, Color::rgb(30, 30, 40)),
+                plain_layer(
+                    1.0,
+                    crate::scene::BlendMode::Normal,
+                    filters,
+                    // A steep threshold turns the gradient's one-level CPU/GPU
+                    // difference into a large one, so these two use flat colours.
+                    if matches!(name, "posterize" | "color_key") {
+                        flat_filter_content()
+                    } else {
+                        colour_filter_content()
+                    },
+                ),
+            ],
+        };
+        let expected = cpu.render_frame(&scene, &cfg).unwrap();
+        let (islands, fallbacks) = (
+            gpu.cpu_island_frames(),
+            gpu.render_stats().cpu_fallback_frames,
+        );
+        match gpu.render_frame(&scene, &cfg) {
+            Ok(actual) => {
+                let (max, _) = byte_diff(actual.as_raw(), expected.as_raw());
+                if gpu.cpu_island_frames() != islands
+                    || gpu.render_stats().cpu_fallback_frames != fallbacks
+                {
+                    failures.push(format!("{name}: rendered on the CPU"));
+                } else if max > 2 {
+                    failures.push(format!("{name}: differs by {max}"));
+                }
+            }
+            Err(error) => failures.push(format!("{name}: {error}")),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn gpu_colour_filters_render_natively() {
+    assert_cases_native(&[]);
+}
+
+#[test]
+fn gpu_colour_filters_after_a_blur_render_natively() {
+    assert_cases_native(&[crate::scene::SceneFilter::Blur { sigma: 1.5 }]);
 }

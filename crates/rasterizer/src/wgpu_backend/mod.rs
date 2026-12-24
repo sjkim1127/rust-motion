@@ -2,8 +2,9 @@
 #![cfg(feature = "gpu")]
 
 pub(crate) mod adapter;
+pub(crate) mod color;
 pub(crate) mod compile;
-pub(crate) mod compute;
+mod compute;
 pub(crate) mod context;
 pub(crate) mod executor;
 pub(crate) mod metrics;

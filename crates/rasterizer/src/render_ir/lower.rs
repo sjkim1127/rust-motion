@@ -4,6 +4,7 @@
 //! backend-independent [`RenderGraph`] and [`ExecutionPlan`] without introducing
 //! any graphics-API types.
 
+use super::color_ops::{bake_channel_table, color_class, encode_point_ops, ColorClass};
 use super::types::*;
 use super::validate::{ExecutionPlan, GraphValidationError};
 use crate::backend::FrameConfig;
@@ -228,6 +229,48 @@ pub(crate) fn trailing_overlap_texture_layer(scene: &Scene) -> Option<(Scene, Sc
     ))
 }
 
+/// Whether the per-instance effects of the single-pass rasterizer give the same
+/// pixels as filtering the composited layer. The instance effects apply one fixed
+/// order to each primitive, so only a single colour filter qualifies, and only if it
+/// is linear in premultiplied colour or the layer holds a single flat primitive.
+pub(crate) fn inline_effects_exact(filters: &[SceneFilter], children: &[SceneNode]) -> bool {
+    let mut colour = filters
+        .iter()
+        .filter(|f| !matches!(f, SceneFilter::Opacity { .. }));
+    let Some(filter) = colour.next() else {
+        return true;
+    };
+    if colour.next().is_some() {
+        return false;
+    }
+    let linear = match filter {
+        SceneFilter::Grayscale { .. }
+        | SceneFilter::Tint { .. }
+        | SceneFilter::Duotone { .. }
+        | SceneFilter::Invert { .. } => true,
+        SceneFilter::Vignette {
+            offset,
+            darkness,
+            roundness,
+        } => {
+            (0.0..=2.0).contains(offset)
+                && (0.0..=1.0).contains(darkness)
+                && (0.0..=1.0).contains(roundness)
+        }
+        SceneFilter::Brightness { amount } => *amount <= 1.0,
+        SceneFilter::Contrast { factor } | SceneFilter::Saturation { factor } => *factor <= 1.0,
+        _ => false,
+    };
+    linear
+        || matches!(
+            children,
+            [SceneNode::Rect { stroke: None, .. }
+                | SceneNode::Circle { stroke: None, .. }
+                | SceneNode::LinearGradient { .. }
+                | SceneNode::RadialGradient { .. }]
+        )
+}
+
 /// Inspect a slice of [`SceneNode`]s and summarize the capabilities required to rasterize them.
 pub(crate) fn required_capabilities_for_nodes(nodes: &[SceneNode]) -> CapabilityFlags {
     let mut caps = CapabilityFlags::NONE;
@@ -263,6 +306,7 @@ pub(crate) fn required_capabilities_for_nodes(nodes: &[SceneNode]) -> Capability
                 blend_mode,
                 clip,
                 mask,
+                filters,
                 children,
                 ..
             } => {
@@ -275,7 +319,9 @@ pub(crate) fn required_capabilities_for_nodes(nodes: &[SceneNode]) -> Capability
                         caps = caps.union(CapabilityFlags::BLEND_EXTENDED);
                     }
                 }
-                if !crate::render_ir::validate::layer_has_only_gpu_basic_effects(node) {
+                if !crate::render_ir::validate::layer_has_only_gpu_basic_effects(node)
+                    || !inline_effects_exact(filters, children)
+                {
                     caps = caps.union(CapabilityFlags::RASTER_EXTENDED);
                 }
                 if matches!(clip, Some(ClipRegion::Path { .. }))
@@ -318,6 +364,13 @@ pub(crate) fn required_capabilities_for_nodes(nodes: &[SceneNode]) -> Capability
 }
 
 enum GpuLayerFilter {
+    /// Consecutive colour filters that share a kernel. `params` is filled once
+    /// the layer is known to need an offscreen surface.
+    Color {
+        class: ColorClass,
+        filters: Vec<SceneFilter>,
+        params: Vec<f32>,
+    },
     /// An `Opacity` filter followed by other filters.
     Opacity(f32),
     BoxBlur {
@@ -402,6 +455,23 @@ fn parse_gpu_layer_filters(
 ) -> Option<(f32, Vec<GpuLayerFilter>)> {
     let mut compute_filters = Vec::new();
     for filter in filters {
+        if opts.capabilities.contains(CapabilityFlags::COLOR_KERNELS) {
+            if let Some(class) = color_class(filter) {
+                match compute_filters.last_mut() {
+                    Some(GpuLayerFilter::Color {
+                        class: last,
+                        filters,
+                        ..
+                    }) if *last == class => filters.push(filter.clone()),
+                    _ => compute_filters.push(GpuLayerFilter::Color {
+                        class,
+                        filters: vec![filter.clone()],
+                        params: Vec::new(),
+                    }),
+                }
+                continue;
+            }
+        }
         match filter {
             SceneFilter::Opacity { amount }
                 if amount.is_finite() && (0.0..=1.0).contains(amount) =>
@@ -863,7 +933,8 @@ fn parse_gpu_layer_filters(
         .rposition(|f| {
             matches!(
                 f,
-                GpuLayerFilter::Lut3D(_)
+                GpuLayerFilter::Color { .. }
+                    | GpuLayerFilter::Lut3D(_)
                     | GpuLayerFilter::SurfaceBlur { .. }
                     | GpuLayerFilter::Sharpen { .. }
                     | GpuLayerFilter::OpticalGlow { .. }
@@ -967,6 +1038,7 @@ fn gpu_offscreen_children_supported(nodes: &[SceneNode], opts: &LowerOptions) ->
                     filters.is_empty()
                 } else {
                     crate::render_ir::validate::layer_has_only_gpu_basic_effects(node)
+                        && inline_effects_exact(filters, children)
                         && (if *blend_mode == BlendMode::Normal {
                             *opacity >= 1.0
                                 || gpu_normal_texture_layer_supported(
@@ -1199,7 +1271,7 @@ fn gpu_offscreen_layer_parts<'a>(
         return None;
     }
     gpu_blend_mode_code(*blend_mode)?;
-    let (filter_opacity, compute_filters) = parse_gpu_layer_filters(filters, opts)?;
+    let (filter_opacity, mut compute_filters) = parse_gpu_layer_filters(filters, opts)?;
 
     let shadow_part = match shadow {
         Some(s) => {
@@ -1228,7 +1300,19 @@ fn gpu_offscreen_layer_parts<'a>(
         None => None,
     };
 
-    let has_compute_filter = !compute_filters.is_empty();
+    // Colour filters that the single-pass rasterizer reproduces exactly do not need
+    // a surface of their own.
+    let has_color_filter = compute_filters
+        .iter()
+        .any(|f| matches!(f, GpuLayerFilter::Color { .. }));
+    let has_compute_filter = if has_color_filter {
+        !inline_effects_exact(filters, children)
+            || compute_filters
+                .iter()
+                .any(|f| !matches!(f, GpuLayerFilter::Color { .. } | GpuLayerFilter::Opacity(_)))
+    } else {
+        !compute_filters.is_empty()
+    };
     let has_shadow = shadow_part.is_some();
     let has_clip_or_mask = clip.is_some() || mask.is_some();
     let has_inverted_mask = matches!(
@@ -1302,6 +1386,20 @@ fn gpu_offscreen_layer_parts<'a>(
         }
         None => None,
     };
+
+    for filter in &mut compute_filters {
+        if let GpuLayerFilter::Color {
+            class,
+            filters,
+            params,
+        } = filter
+        {
+            *params = match class {
+                ColorClass::Table => bake_channel_table(filters)?,
+                ColorClass::Point => encode_point_ops(filters),
+            };
+        }
+    }
 
     Some(GpuOffscreenLayerParts {
         opacity: eff_opacity,
@@ -2933,6 +3031,45 @@ pub(crate) fn lower_scene_to_graph(
                     // 1. Apply compute filters in exact authored order (matches CPU).
                     for filter in parts.filters {
                         match filter {
+                            GpuLayerFilter::Color { class, params, .. } => {
+                                let out_res = graph.add_resource(ResourceDesc {
+                                    id: ResourceId(next_res_id),
+                                    label: "color_layer_out".into(),
+                                    width: config.width,
+                                    height: config.height,
+                                    format: PixelFormat::Rgba8Unorm,
+                                    color: ColorMetadata::srgb_premultiplied(),
+                                    sample_count: 1,
+                                    usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
+                                    lifetime: ResourceLifetime::Transient,
+                                });
+                                next_res_id += 1;
+                                let pass = PassId(next_pass_id);
+                                next_pass_id += 1;
+                                let (label, kernel) = match class {
+                                    ColorClass::Table => {
+                                        ("compute_channel_table", KERNEL_CHANNEL_TABLE)
+                                    }
+                                    ColorClass::Point => {
+                                        ("compute_point_color", KERNEL_POINT_COLOR)
+                                    }
+                                };
+                                graph.add_pass(PassNode {
+                                    id: pass,
+                                    label: label.into(),
+                                    op: PassOp::Compute {
+                                        kernel: kernel.into(),
+                                        workgroups: wg,
+                                        params,
+                                    },
+                                    reads: vec![cur_res],
+                                    writes: vec![out_res],
+                                    order_deps: vec![cur_dep],
+                                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
+                                });
+                                cur_res = out_res;
+                                cur_dep = pass;
+                            }
                             GpuLayerFilter::Opacity(amount) => {
                                 let faded = graph.add_resource(color_output_desc(
                                     ResourceId(next_res_id),
