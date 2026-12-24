@@ -3699,3 +3699,53 @@ fn text_with_emoji_matches_the_cpu() {
         render(runs).as_raw()
     );
 }
+
+/// A GIF played once, past its end or backwards, stays on the GPU.
+#[test]
+fn gifs_past_their_end_or_reversed_match_the_cpu() {
+    use image::codecs::gif::GifEncoder;
+    use image::{Delay, Frame, RgbaImage};
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping coverage test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("two-frames.gif");
+    let mut encoder = GifEncoder::new(std::fs::File::create(&path).unwrap());
+    for color in [[255, 0, 0, 255], [0, 0, 255, 255]] {
+        let image = RgbaImage::from_pixel(2, 2, image::Rgba(color));
+        let delay = Delay::from_numer_denom_ms(100, 1);
+        encoder
+            .encode_frame(Frame::from_parts(image, 0, 0, delay))
+            .unwrap();
+    }
+    drop(encoder);
+
+    use crate::gif_cache::LoopBehavior::{Loop, Pause, Unmount};
+    for (time, playback_rate, loop_behavior) in [
+        (0.5, 1.0, Unmount),
+        (0.15, -1.0, Loop),
+        (0.15, -1.0, Pause),
+        (0.15, 0.0, Loop),
+        (-0.05, 1.0, Loop),
+    ] {
+        let gif = SceneNode::Gif {
+            src: path.to_string_lossy().into_owned(),
+            time,
+            x: 20.0,
+            y: 20.0,
+            w: 40.0,
+            h: 40.0,
+            playback_rate,
+            loop_behavior,
+            fit: crate::scene::ImageFit::Fill,
+            opacity: 1.0,
+        };
+        assert_eq!(
+            bytes_apart(&gpu, vec![gif], 2),
+            Some(0),
+            "time {time} rate {playback_rate} {loop_behavior:?}"
+        );
+    }
+}

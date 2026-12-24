@@ -439,7 +439,6 @@ pub(crate) fn compile_nodes(
                     .iter()
                     .all(|value| value.is_finite())
                     || !time.is_finite()
-                    || *playback_rate <= 0.0
                 {
                     return None;
                 }
@@ -486,8 +485,6 @@ pub(crate) fn compile_nodes(
                     .iter()
                     .all(|value| value.is_finite())
                     || !time.is_finite()
-                    || *time < 0.0
-                    || *playback_rate <= 0.0
                 {
                     return None;
                 }
@@ -498,7 +495,10 @@ pub(crate) fn compile_nodes(
                 let t_start = std::time::Instant::now();
                 let frame_res = font.gif_frame_with_index(src, playback_time, *loop_behavior);
                 *asset_decode_ns += t_start.elapsed().as_nanos() as u64;
-                let (frame_index, image) = frame_res.ok().flatten()?;
+                // No frame, as after a GIF played once: the CPU draws nothing.
+                let Some((frame_index, image)) = frame_res.ok()? else {
+                    continue;
+                };
                 let mut instance =
                     GpuInstance::solid(Color::WHITE, opacity * *node_opacity, transform);
                 instance.kind_data[0] = 5;
