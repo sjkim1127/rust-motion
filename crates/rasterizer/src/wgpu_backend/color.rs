@@ -1,7 +1,9 @@
 //! The compute kernels of the colour and photo filters (see `render_ir::color_ops`
 //! and `render_ir::photo_ops`).
 
-use super::reduce_noise::{self, ReduceNoisePipelines};
+use super::oil_paint;
+use super::planes::PlanePipelines;
+use super::reduce_noise;
 use super::types::bytemuck_cast;
 use super::{WgpuBackend, RENDER_FORMAT};
 use wgpu::util::DeviceExt;
@@ -798,6 +800,8 @@ pub(crate) enum ColorKernel {
     Extrude,
     /// Lens Blur (`lens_blur.wgsl`).
     LensBlur,
+    /// Oil Paint (`oil_paint.wgsl`).
+    OilPaint,
 }
 
 /// The settings and the blur of each level in the values of a variable blur,
@@ -854,7 +858,8 @@ pub(crate) struct ColorPipelines {
     relight_rows: wgpu::ComputePipeline,
     relight_columns: wgpu::ComputePipeline,
     relight_shade: wgpu::ComputePipeline,
-    reduce_noise: ReduceNoisePipelines,
+    reduce_noise: PlanePipelines,
+    oil_paint: PlanePipelines,
     /// The layout of Crystallize, which sums into a buffer.
     crystallize_bind_group_layout: wgpu::BindGroupLayout,
     crystallize_sum: wgpu::ComputePipeline,
@@ -1014,7 +1019,8 @@ impl ColorPipelines {
         let relight_rows = pipeline_with(&rows_layout, &relight_shader, "cs_rows");
         let relight_columns = pipeline_with(&rows_layout, &relight_shader, "cs_columns");
         let relight_shade = pipeline_with(&sharpen_layout, &relight_shader, "cs_shade");
-        let reduce_noise = ReduceNoisePipelines::new(device, cache, &level_layout, &sharpen_layout);
+        let reduce_noise = reduce_noise::pipelines(device, cache, &level_layout, &sharpen_layout);
+        let oil_paint = oil_paint::pipelines(device, cache, &level_layout, &sharpen_layout);
         let crystallize_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("compute_crystallize_bgl"),
@@ -1092,6 +1098,7 @@ impl ColorPipelines {
             relight_columns,
             relight_shade,
             reduce_noise,
+            oil_paint,
             crystallize_bind_group_layout,
             crystallize_sum,
             crystallize_fill,
@@ -1428,6 +1435,19 @@ impl WgpuBackend {
                 for pipeline in [&pipelines.crystallize_sum, &pipelines.crystallize_fill] {
                     dispatch_groups(pipeline, bind_group(), squares);
                 }
+                return;
+            }
+            ColorKernel::OilPaint => {
+                oil_paint::encode(
+                    device,
+                    encoder,
+                    pipelines,
+                    &pipelines.oil_paint,
+                    src_view,
+                    dst_view,
+                    [width, height],
+                    values,
+                );
                 return;
             }
             ColorKernel::ReduceNoise => {

@@ -433,6 +433,78 @@ fn lens_blur(params: &FilterParams) -> Option<Vec<f32>> {
     Some(values)
 }
 
+/// The kind of Oil Paint (`oil_paint.wgsl`): `[kind, clean sigma, tensor
+/// sigma, step length, steps, lighting, light x, y, z, half x, y, z, bristle
+/// height, shine, highlight of a flat, halo, tile, 0]`.
+pub(crate) const OIL_PAINT_KIND: f32 = 50.0;
+
+/// How far Oil Paint reads beyond a pixel at its widest, as
+/// `rust_motion_algo` pads it.
+pub(crate) const OIL_PAINT_REACH: u32 = 56;
+
+/// The side of the tiles that `rust_motion_algo` filters one by one.
+const TILE: f32 = 256.0;
+
+#[allow(clippy::too_many_arguments)]
+fn oil_paint(
+    stylization: f32,
+    cleanliness: f32,
+    scale: f32,
+    bristle_detail: f32,
+    lighting: bool,
+    angle: f32,
+    shine: f32,
+) -> Option<Vec<f32>> {
+    if ![
+        stylization,
+        cleanliness,
+        scale,
+        bristle_detail,
+        angle,
+        shine,
+    ]
+    .iter()
+    .all(|v| v.is_finite())
+    {
+        return None;
+    }
+    let length = 1.5 + stylization.clamp(0.1, 10.0) * 2.0;
+    let step = (length / 10.0).max(1.0);
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let elevation = 45f32.to_radians();
+    let light = [
+        cos * elevation.cos(),
+        -sin * elevation.cos(),
+        elevation.sin(),
+    ];
+    let towards = [light[0], light[1], light[2] + 1.0];
+    let size = towards.iter().map(|v| v * v).sum::<f32>().sqrt();
+    let half = towards.map(|v| v / size);
+    let mut values = vec![
+        OIL_PAINT_KIND,
+        cleanliness.clamp(0.0, 10.0) * 0.25,
+        0.8 + scale.clamp(0.1, 10.0) * 0.6,
+        step,
+        (length / step).ceil(),
+        f32::from(u8::from(lighting)),
+    ];
+    values.extend(light);
+    values.extend(half);
+    values.extend([
+        bristle_detail.clamp(0.0, 10.0) / 10.0,
+        shine.clamp(0.0, 10.0) / 10.0,
+        half[2].powf(40.0),
+    ]);
+    // The CPU walks the strokes in the coordinates of the window it reads for
+    // each tile, on which the rounding of the positions depends.
+    let tensor = 0.8 + scale.clamp(0.1, 10.0) * 0.6;
+    let reach = length + 3.0 * tensor + 3.0 * 2.5 + 4.0;
+    // The zero is read at run time to keep the shader compiler from fusing
+    // the CPU's `f32` operations.
+    values.extend([reach.ceil() + 1.0, TILE, 0.0]);
+    Some(values)
+}
+
 /// The widest histogram window; Photoshop's dialogs stop at 500.
 const MAX_WINDOW_REACH: f32 = 1000.0;
 
@@ -566,6 +638,23 @@ pub(crate) fn encode_photo_filter(params: &FilterParams) -> Option<Vec<f32>> {
         }
         FilterParams::FindEdges => vec![4.0],
         FilterParams::Facet => facet(),
+        FilterParams::OilPaint {
+            stylization,
+            cleanliness,
+            scale,
+            bristle_detail,
+            lighting,
+            angle,
+            shine,
+        } => oil_paint(
+            stylization,
+            cleanliness,
+            scale,
+            bristle_detail,
+            lighting,
+            angle,
+            shine,
+        )?,
         ref lens @ FilterParams::LensBlur { .. } => lens_blur(lens)?,
         FilterParams::Extrude {
             kind,

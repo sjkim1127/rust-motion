@@ -1,10 +1,9 @@
 //! The passes of Reduce Noise (`reduce_noise.wgsl`).
 
-use super::color::{bind_group_for, ColorPipelines};
-use super::types::bytemuck_cast;
+use super::color::ColorPipelines;
+use super::planes::{Passes, PlanePipelines};
 use crate::render_ir::photo_ops::REDUCE_NOISE_REACH;
 use rust_motion_algo::gauss_box_weights;
-use wgpu::util::DeviceExt;
 
 const ENTRIES: [&str; 11] = [
     "cs_planes",
@@ -20,158 +19,14 @@ const ENTRIES: [&str; 11] = [
     "cs_finish",
 ];
 
-pub(crate) struct ReduceNoisePipelines {
-    pipelines: Vec<(&'static str, wgpu::ComputePipeline)>,
-}
-
-impl ReduceNoisePipelines {
-    /// `layout` reads two textures and writes a float one; `finish` writes the layer.
-    pub(crate) fn new(
-        device: &wgpu::Device,
-        cache: Option<&wgpu::PipelineCache>,
-        layout: &wgpu::PipelineLayout,
-        finish: &wgpu::PipelineLayout,
-    ) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("rust_motion_reduce_noise_shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("reduce_noise.wgsl").into()),
-        });
-        let pipelines = ENTRIES
-            .into_iter()
-            .map(|entry_point| {
-                let layout = if entry_point == "cs_finish" {
-                    finish
-                } else {
-                    layout
-                };
-                let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some(entry_point),
-                    layout: Some(layout),
-                    module: &module,
-                    entry_point,
-                    compilation_options: Default::default(),
-                    cache,
-                });
-                (entry_point, pipeline)
-            })
-            .collect();
-        Self { pipelines }
-    }
-
-    fn get(&self, entry: &str) -> Option<&wgpu::ComputePipeline> {
-        self.pipelines
-            .iter()
-            .find(|(name, _)| *name == entry)
-            .map(|(_, pipeline)| pipeline)
-    }
-}
-
-/// A float texture over the padded domain.
-struct Plane {
-    view: wgpu::TextureView,
-}
-
-struct Passes<'a> {
-    device: &'a wgpu::Device,
-    encoder: &'a mut wgpu::CommandEncoder,
-    pipelines: &'a ColorPipelines,
-    reduce: &'a ReduceNoisePipelines,
-    uniforms: wgpu::Buffer,
-    domain: [u32; 2],
-}
-
-impl Passes<'_> {
-    fn plane(&self) -> Plane {
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("compute_reduce_noise_plane"),
-            size: wgpu::Extent3d {
-                width: self.domain[0],
-                height: self.domain[1],
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba32Float,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        Plane {
-            view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
-        }
-    }
-
-    fn buffer(&self, values: &[f32]) -> wgpu::Buffer {
-        self.device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("compute_reduce_noise_values"),
-                contents: bytemuck_cast(values),
-                usage: wgpu::BufferUsages::STORAGE,
-            })
-    }
-
-    fn run(
-        &mut self,
-        entry: &str,
-        layout: &wgpu::BindGroupLayout,
-        values: &wgpu::Buffer,
-        source: &wgpu::TextureView,
-        other: &wgpu::TextureView,
-        target: &wgpu::TextureView,
-        size: [u32; 2],
-    ) {
-        let Some(pipeline) = self.reduce.get(entry) else {
-            return;
-        };
-        let bind_group = bind_group_for(
-            self.device,
-            layout,
-            source,
-            target,
-            &self.uniforms,
-            values,
-            Some(other),
-        );
-        let mut pass = self
-            .encoder
-            .begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some(entry),
-                timestamp_writes: None,
-            });
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
-        pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
-    }
-
-    /// A pass over the whole domain.
-    fn step(
-        &mut self,
-        entry: &str,
-        values: &wgpu::Buffer,
-        source: &Plane,
-        other: &Plane,
-        target: &Plane,
-    ) {
-        let layout = &self.pipelines.level_bind_group_layout;
-        self.run(
-            entry,
-            layout,
-            values,
-            &source.view,
-            &other.view,
-            &target.view,
-            self.domain,
-        );
-    }
-
-    /// Blurs `plane` with `weights` in place, through `scratch`.
-    fn blur(&mut self, weights: &[f32], plane: &Plane, scratch: &Plane, unused: &Plane) {
-        let mut values = vec![(weights.len() / 2) as f32];
-        values.extend_from_slice(weights);
-        let values = self.buffer(&values);
-        self.step("cs_blur_rows", &values, plane, unused, scratch);
-        self.step("cs_blur_columns", &values, scratch, unused, plane);
-    }
+pub(crate) fn pipelines(
+    device: &wgpu::Device,
+    cache: Option<&wgpu::PipelineCache>,
+    layout: &wgpu::PipelineLayout,
+    finish: &wgpu::PipelineLayout,
+) -> PlanePipelines {
+    let source = include_str!("reduce_noise.wgsl");
+    PlanePipelines::new(device, cache, layout, finish, source, &ENTRIES)
 }
 
 /// The weights of a box blur of `radius`.
@@ -185,7 +40,7 @@ pub(crate) fn encode(
     device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
     pipelines: &ColorPipelines,
-    reduce: &ReduceNoisePipelines,
+    reduce: &PlanePipelines,
     src_view: &wgpu::TextureView,
     dst_view: &wgpu::TextureView,
     [width, height]: [u32; 2],
@@ -197,19 +52,14 @@ pub(crate) fn encode(
     // A canvas at the limit of texture sizes gets a narrower margin.
     let limit = device.limits().max_texture_dimension_2d;
     let margin = REDUCE_NOISE_REACH.min(limit.saturating_sub(width.max(height)) / 2);
-    let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("compute_reduce_noise_size"),
-        contents: bytemuck_cast(&[[width, height, 0, 0]]),
-        usage: wgpu::BufferUsages::UNIFORM,
-    });
-    let mut passes = Passes {
+    let mut passes = Passes::new(
         device,
         encoder,
         pipelines,
         reduce,
-        uniforms,
-        domain: [width + 2 * margin, height + 2 * margin],
-    };
+        [width, height],
+        [width + 2 * margin, height + 2 * margin],
+    );
     let settings = passes.buffer(settings);
     let [mut planes, mut next, a, b, scratch, spare] = std::array::from_fn(|_| passes.plane());
     let domain = passes.domain;
