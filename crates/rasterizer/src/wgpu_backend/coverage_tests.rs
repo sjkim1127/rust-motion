@@ -1040,6 +1040,10 @@ fn gpu_photo_filters_match_the_cpu_reference() {
         if let Some(SceneNode::Layer { children, .. }) = scene.nodes.first_mut() {
             *children = content;
         }
+        {
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "DEBUG case {name}");
+        }
         let Ok(actual) = gpu.render_frame(&scene, &config) else {
             continue;
         };
