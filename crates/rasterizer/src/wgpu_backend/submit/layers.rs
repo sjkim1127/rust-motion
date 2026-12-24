@@ -340,7 +340,6 @@ impl WgpuBackend {
             height: config.height,
             sampling_fps: config.fps,
             slot: output_slot,
-            shader_suffix: None,
             readback: false,
             base: None,
         })?;
@@ -352,7 +351,6 @@ impl WgpuBackend {
             height: config.height,
             sampling_fps: config.fps,
             slot: &layer_slot,
-            shader_suffix: None,
             readback: false,
             base: None,
         })?;

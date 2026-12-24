@@ -12,6 +12,8 @@
 
 ### Added
 
+- **Shaders anywhere on the GPU**: a `Shader` inside a layer, group, mask or track matte now runs its WGSL on the `wgpu` backend; before, such frames used the CPU, which draws a placeholder gradient instead of running the source. Shaders are no longer read back to the CPU to be composited, and the GPU-native frame sinks accept them.
+
 - **`Dissolve` layers on the GPU**: they used the CPU. Both renderers composite them with the `Normal` formula, without dithering.
 
 - **Wide box blurs on the GPU**: a `BoxBlur` of a scene runs on `wgpu` up to a radius of 2000; above 128 it used the CPU.
@@ -92,6 +94,8 @@
 - **New logo**: the README shows a new Rust Motion logo with a variant for dark mode. `assets/` has the logo (`logo.svg`, `logo-dark.svg`, `logo.png`) and a square icon (`icon.svg`, `icon.png`). Letters are outlines, so the logo no longer depends on installed fonts. The README showcase uses it and no longer lists TypeScript, which has been removed.
 
 ### Fixed
+
+- **`wgpu` shaders**: a translucent `Shader` between other nodes had its alpha applied twice, off by up to 58 levels from a rectangle of the same colour. A shader that does not compile panicked; it is now an error. `WgpuShaderRunner::render` returned colours premultiplied by alpha instead of the straight alpha of an `RgbaImage`.
 
 - **Opacity outside 0 to 1**: an animation that overshoots, such as a spring, gave a different frame on the `wgpu` and Metal backends than on the CPU reference, by up to 127 levels, and blurred layers, emoji and other content with such an opacity rendered on the CPU. The GPU backends now clamp where the CPU does. On the CPU, an opacity above 1 on a `VectorShape`, an `AnimatedStroke` or a `Scene3D` also thickened soft edges, brightened colours or made translucent faces more opaque; it now draws like 1, as on every other node.
 

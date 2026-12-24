@@ -849,29 +849,3 @@ fn fs_text(in: VertexOutput) -> @location(0) vec4<f32> {
 // ────────────────────────────────────────────────────────────────────────────
 // GPU State
 // ────────────────────────────────────────────────────────────────────────────
-
-pub(crate) fn shader_opacity_supported(source: &str) -> bool {
-    crate::render_ir::shader_inline_opacity_supported(source)
-}
-
-pub(crate) fn shader_source_with_opacity(source: &str, opacity: f32) -> String {
-    if opacity >= 1.0 || !shader_opacity_supported(source) {
-        return source.to_owned();
-    }
-    let Some(return_start) = source.rfind("return ") else {
-        return source.to_owned();
-    };
-    let expression_start = return_start + "return ".len();
-    let Some(semicolon_offset) = source[expression_start..].find(';') else {
-        return source.to_owned();
-    };
-    let semicolon = expression_start + semicolon_offset;
-    let expression = &source[expression_start..semicolon];
-    format!(
-        "{}let rust_motion_color = {}; return vec4<f32>(rust_motion_color.rgb, rust_motion_color.a * {:.9});{}",
-        &source[..return_start],
-        expression,
-        opacity,
-        &source[semicolon + 1..]
-    )
-}

@@ -298,7 +298,6 @@ pub(super) fn supported(node: &SceneNode, opts: &LowerOptions) -> bool {
                 .contains(CapabilityFlags::PROCEDURAL_NOISE)
                 && [*x, *y, *w, *h, *opacity].iter().all(|v| v.is_finite())
         }
-        SceneNode::Shader { .. } => false,
         leaf => required_capabilities_for_nodes(std::slice::from_ref(leaf))
             .missing(opts.capabilities)
             .is_empty(),

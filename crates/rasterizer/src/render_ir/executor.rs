@@ -411,46 +411,6 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                     }
                 }
 
-                PassOp::Shader {
-                    x,
-                    y,
-                    w,
-                    h,
-                    source,
-                    time,
-                    params,
-                    opacity,
-                    clear,
-                } => {
-                    let dst = match surfaces.get_mut(&dst_id) {
-                        Some(CpuSurface::Color(p)) => p,
-                        _ => {
-                            return Err(ExecutionError::SubmissionFailed {
-                                pass: pid,
-                                reason: "Shader destination is not a color surface".into(),
-                            })
-                        }
-                    };
-                    if let ClearOp::Clear(c) = clear {
-                        dst.fill(c.to_tiny_skia_color());
-                    }
-                    let node = SceneNode::Shader {
-                        x: *x,
-                        y: *y,
-                        w: *w,
-                        h: *h,
-                        source: source.clone(),
-                        time: *time,
-                        params: *params,
-                        opacity: *opacity,
-                    };
-                    self.backend.render_nodes_into_pixmap(
-                        dst,
-                        std::slice::from_ref(&node),
-                        config.fps,
-                    )?;
-                }
-
                 PassOp::FractalNoise {
                     config: noise,
                     origin,

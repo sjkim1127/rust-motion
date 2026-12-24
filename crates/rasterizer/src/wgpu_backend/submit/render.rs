@@ -23,15 +23,6 @@ impl WgpuBackend {
                 "GPU-native frame dimensions exceed the device limit".into(),
             ));
         }
-        if scene
-            .nodes
-            .iter()
-            .any(|node| matches!(node, SceneNode::Shader { .. }))
-        {
-            return Err(RasterError::Scene(
-                "GPU-native frame sink does not yet support shader nodes".into(),
-            ));
-        }
         let Some((commands, path_mask, _)) =
             compile_scene_with_path_mask(scene, &self.fallback, (config.width, config.height))
         else {
@@ -68,7 +59,6 @@ impl WgpuBackend {
             height: config.height,
             sampling_fps: config.fps,
             slot,
-            shader_suffix: None,
             readback: false,
             base: None,
         })?;
@@ -154,15 +144,6 @@ impl WgpuBackend {
                     "frame {frame} requires the CPU fallback"
                 )));
             };
-            if scene
-                .nodes
-                .iter()
-                .any(|node| matches!(node, SceneNode::Shader { .. }))
-            {
-                return Err(RasterError::Scene(format!(
-                    "frame {frame} contains unsupported shader nodes"
-                )));
-            }
             if in_flight.len() == RING_BUFFER_SIZE {
                 let (queued_frame, queued_slot, submission_index) = in_flight
                     .pop_front()
@@ -191,7 +172,6 @@ impl WgpuBackend {
                 height: first.height,
                 sampling_fps: config.fps,
                 slot: resources.slot(&self.ctx.device, slot_idx),
-                shader_suffix: None,
                 readback: false,
                 base: None,
             })?;

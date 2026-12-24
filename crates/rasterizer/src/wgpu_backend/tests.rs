@@ -3589,7 +3589,7 @@ fn unsupported_nodes_trigger_cpu_fallback() {
         font_weight: 400,
         font_sources: Vec::new(),
     });
-    assert!(!gpu_supports_scene(&scene));
+    assert!(gpu_supports_scene(&scene));
 
     let image_scene = Scene {
         nodes: vec![SceneNode::Image {

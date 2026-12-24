@@ -3171,3 +3171,148 @@ fn opacity_outside_the_unit_range_matches_the_cpu() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// A shader of one colour, and the rectangle the CPU reference can draw in its
+/// place: the CPU does not run shader source, so it cannot be the oracle for
+/// the shader itself.
+fn flat_shader(x: f32, y: f32, w: f32, h: f32, rgba: [u8; 4]) -> (SceneNode, SceneNode) {
+    let [r, g, b, a] = rgba.map(|c| f32::from(c) / 255.0);
+    let shader = SceneNode::Shader {
+        x,
+        y,
+        w,
+        h,
+        source: format!("return vec4<f32>({r:?}, {g:?}, {b:?}, {a:?});"),
+        time: 0.0,
+        params: [0.0; 4],
+        opacity: 1.0,
+    };
+    let rect = SceneNode::Rect {
+        x,
+        y,
+        w,
+        h,
+        fill: Color::rgba(rgba[0], rgba[1], rgba[2], rgba[3]),
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 0.0,
+    };
+    (shader, rect)
+}
+
+#[test]
+fn shaders_run_on_the_gpu_wherever_they_are_nested() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping nested shader test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let cpu = crate::tiny_skia_backend::TinySkiaBackend::headless();
+    let config = FrameConfig::new(SIZE, SIZE, 0, 30.0);
+    let backdrop = || pane(20, 8, 30, 30, 230);
+
+    let mut failures = Vec::new();
+    for rgba in [[230, 90, 60, 255], [40, 90, 230, 128]] {
+        let (shader, rect) = flat_shader(6.0, 10.0, 34.0, 28.0, rgba);
+        let shaders = nestings(&shader, &backdrop, false);
+        let rects = nestings(&rect, &backdrop, false);
+        // Between other nodes at the top of the scene.
+        let around = |node: &SceneNode| vec![backdrop(), node.clone(), pane(2, 2, 12, 12, 200)];
+        let cases = shaders
+            .into_iter()
+            .zip(rects)
+            .chain([(("between", around(&shader)), ("between", around(&rect)))]);
+        for ((nesting, shaded), (_, drawn)) in cases {
+            let expected = cpu.render_frame(&Scene { nodes: drawn }, &config).unwrap();
+            match gpu.render_frame(&Scene { nodes: shaded }, &config) {
+                Err(error) => failures.push(format!("{}/{nesting}: {error}", rgba[3])),
+                Ok(actual) => {
+                    let max = actual
+                        .as_raw()
+                        .iter()
+                        .zip(expected.as_raw())
+                        .map(|(a, b)| a.abs_diff(*b))
+                        .max()
+                        .unwrap_or(0);
+                    if max > 2 {
+                        failures.push(format!("{}/{nesting}: differs by {max}", rgba[3]));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The shader sees coordinates of its own rectangle, which moves with the
+/// group around it.
+#[test]
+fn a_nested_shader_keeps_its_own_coordinates() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping shader coordinate test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let config = FrameConfig::new(SIZE, SIZE, 0, 30.0);
+    let scene = Scene {
+        nodes: vec![SceneNode::Group {
+            transform: crate::scene::Transform2D::translate(16.0, 8.0),
+            opacity: 1.0,
+            children: vec![SceneNode::Shader {
+                x: 0.0,
+                y: 0.0,
+                w: 32.0,
+                h: 16.0,
+                source: "return vec4<f32>(in.uv.x, in.uv.y, 0.0, 1.0);".into(),
+                time: 0.0,
+                params: [0.0; 4],
+                opacity: 1.0,
+            }],
+        }],
+    };
+    // A frame handed to the caller as a texture runs shaders too.
+    let mut sunk = false;
+    gpu.render_frame_gpu(&scene, &config, |_, _, _| sunk = true)
+        .unwrap();
+    assert!(sunk);
+    let image = gpu.render_frame(&scene, &config).unwrap();
+    // uv at the centre of the pixel (8, 4) of a 32 x 16 rectangle.
+    let pixel = image.get_pixel(24, 12);
+    assert!(pixel[0].abs_diff(68) <= 1, "u: {pixel:?}");
+    assert!(pixel[1].abs_diff(72) <= 1, "v: {pixel:?}");
+    assert_eq!(image.get_pixel(12, 12)[3], 0);
+    assert_eq!(image.get_pixel(24, 28)[3], 0);
+}
+
+#[test]
+fn a_shader_that_does_not_compile_is_an_error() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping invalid shader test");
+        return;
+    };
+    let config = FrameConfig::new(SIZE, SIZE, 0, 30.0);
+    let broken = SceneNode::Shader {
+        x: 4.0,
+        y: 4.0,
+        w: 16.0,
+        h: 16.0,
+        source: "return nothing;".into(),
+        time: 0.0,
+        params: [0.0; 4],
+        opacity: 1.0,
+    };
+    let grouped = SceneNode::Group {
+        transform: Default::default(),
+        opacity: 1.0,
+        children: vec![broken.clone()],
+    };
+    for (name, nodes) in [("top", vec![broken]), ("group", vec![grouped])] {
+        let result = gpu.render_frame(&Scene { nodes }, &config);
+        assert!(result.is_err(), "{name}: rendered a broken shader");
+    }
+    // The backend stays usable.
+    let scene = Scene {
+        nodes: vec![pane(0, 0, 8, 8, 255)],
+    };
+    gpu.render_frame(&scene, &config).unwrap();
+}

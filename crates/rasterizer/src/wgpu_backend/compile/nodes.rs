@@ -1167,7 +1167,41 @@ pub(crate) fn compile_nodes(
             }
 
             SceneNode::Audio { .. } => {}
-            SceneNode::Layer { .. } | SceneNode::Shader { .. } => return None,
+            SceneNode::Shader {
+                x,
+                y,
+                w,
+                h,
+                source,
+                time,
+                params,
+                opacity: node_opacity,
+            } => {
+                if ![*x, *y, *w, *h, *time, *node_opacity]
+                    .iter()
+                    .all(|value| value.is_finite())
+                {
+                    return None;
+                }
+                let combined_opacity = opacity * node_opacity;
+                if combined_opacity <= 0.0 || *w <= 0.0 || *h <= 0.0 {
+                    continue;
+                }
+                let mut instance = GpuInstance::solid(Color::WHITE, combined_opacity, transform);
+                instance.kind_data[0] = 5;
+                instance.bounds = [*x, *y, *w, *h];
+                instance.shape_bounds = instance.bounds;
+                instance.params = [0.0, 0.0, 1.0, 1.0];
+                output.push(DrawCommand::Shader {
+                    instance,
+                    source: source.clone(),
+                    time: *time,
+                    params: *params,
+                    size: (w.round().max(1.0) as u32, h.round().max(1.0) as u32),
+                });
+            }
+
+            SceneNode::Layer { .. } => return None,
             _ => return None,
         }
     }

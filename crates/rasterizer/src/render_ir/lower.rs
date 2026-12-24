@@ -94,11 +94,6 @@ pub(crate) fn gpu_blend_mode_code(mode: BlendMode) -> Option<u32> {
     }
 }
 
-/// Whether inline opacity rewriting is supported for an expression-style WGSL shader snippet.
-pub(crate) fn shader_inline_opacity_supported(source: &str) -> bool {
-    !source.contains("@fragment") && source.contains("return ")
-}
-
 /// Texture children can carry the layer opacity directly on their GPU
 /// instances when their axis-aligned bounds do not overlap. In that case the
 /// group opacity cannot change a pixel more than once, so this is equivalent
@@ -982,9 +977,7 @@ fn gpu_offscreen_children_supported(nodes: &[SceneNode], opts: &LowerOptions) ->
     }
     if !has_noise {
         let child_caps = required_capabilities_for_nodes(nodes);
-        if child_caps.contains(CapabilityFlags::SHADER_PASS)
-            || !child_caps.missing(opts.capabilities).is_empty()
-        {
+        if !child_caps.missing(opts.capabilities).is_empty() {
             return false;
         }
     }
@@ -1046,10 +1039,9 @@ fn gpu_offscreen_children_supported(nodes: &[SceneNode], opts: &LowerOptions) ->
                     && gpu_offscreen_children_supported(children, opts)
             }
             SceneNode::Layer { .. } => false,
-            other => {
-                let c = required_capabilities_for_nodes(std::slice::from_ref(other));
-                !c.contains(CapabilityFlags::SHADER_PASS) && c.missing(opts.capabilities).is_empty()
-            }
+            other => required_capabilities_for_nodes(std::slice::from_ref(other))
+                .missing(opts.capabilities)
+                .is_empty(),
         })
 }
 
@@ -3496,195 +3488,10 @@ pub(crate) fn lower_scene_to_graph(
         return graph;
     }
 
-    // 2. Pure shader-node scene.
-    if !scene.nodes.is_empty()
-        && scene
-            .nodes
-            .iter()
-            .all(|node| matches!(node, SceneNode::Shader { .. }))
-        && opts.capabilities.contains(CapabilityFlags::SHADER_PASS)
-    {
-        let out = graph.add_resource(color_output_desc(
-            ResourceId(0),
-            "shader_output",
-            config.width,
-            config.height,
-            1,
-            ResourceLifetime::Output,
-            TextureUsage::CPU_READBACK,
-        ));
-        graph.set_output(out);
-        for (idx, node) in scene.nodes.iter().enumerate() {
-            let SceneNode::Shader {
-                x,
-                y,
-                w,
-                h,
-                source,
-                time,
-                params,
-                opacity,
-            } = node
-            else {
-                unreachable!();
-            };
-            graph.add_pass(PassNode {
-                id: PassId(idx as u32),
-                label: format!("shader_{idx}"),
-                op: PassOp::Shader {
-                    x: *x,
-                    y: *y,
-                    w: *w,
-                    h: *h,
-                    source: source.clone(),
-                    time: *time,
-                    params: *params,
-                    opacity: *opacity,
-                    clear: if idx == 0 {
-                        ClearOp::Clear(Color::TRANSPARENT)
-                    } else {
-                        ClearOp::Load
-                    },
-                },
-                reads: if idx == 0 { Vec::new() } else { vec![out] },
-                writes: vec![out],
-                order_deps: Vec::new(),
-                required_capabilities: CapabilityFlags::SHADER_PASS,
-            });
-        }
-        return graph;
-    }
-
-    // 3. Trailing valid shader suffix after regular scene nodes.
-    let trailing_shader_suffix_start = scene
-        .nodes
-        .iter()
-        .position(|node| matches!(node, SceneNode::Shader { .. }))
-        .filter(|start| {
-            *start > 0
-                && scene.nodes[*start..].iter().all(|node| {
-                    matches!(
-                        node,
-                        SceneNode::Shader { x, y, w, h, source, opacity, .. }
-                        if *opacity >= 0.0
-                            && *opacity <= 1.0
-                            && shader_inline_opacity_supported(source)
-                            && *x >= 0.0
-                            && *y >= 0.0
-                            && *w > 0.0
-                            && *h > 0.0
-                            && *x + *w <= config.width as f32
-                            && *y + *h <= config.height as f32
-                    )
-                })
-        });
-
-    // 4. Interleaved shaders (shader present, not a pure trailing suffix).
-    if scene
-        .nodes
-        .iter()
-        .any(|node| matches!(node, SceneNode::Shader { .. }))
-        && trailing_shader_suffix_start.is_none()
-        && opts.capabilities.contains(CapabilityFlags::SHADER_PASS)
-    {
-        let out = graph.add_resource(color_output_desc(
-            ResourceId(0),
-            "interleaved_output",
-            config.width,
-            config.height,
-            msaa,
-            ResourceLifetime::Output,
-            TextureUsage::CPU_READBACK,
-        ));
-        graph.set_output(out);
-
-        let mut regular_nodes = Vec::new();
-        let mut next_pass_id = 0u32;
-        let push_regular =
-            |graph: &mut RenderGraph, nodes: Vec<SceneNode>, pass_id: &mut u32, out: ResourceId| {
-                let pid = PassId(*pass_id);
-                *pass_id += 1;
-                let clear = if pid.0 == 0 {
-                    ClearOp::Clear(Color::TRANSPARENT)
-                } else {
-                    ClearOp::Load
-                };
-                let caps = required_capabilities_for_nodes(&nodes);
-                graph.add_pass(PassNode {
-                    id: pid,
-                    label: format!("raster_segment_{}", pid.0),
-                    op: PassOp::Raster2D {
-                        scene: Scene { nodes },
-                        clear,
-                        path_mask: None,
-                    },
-                    reads: if pid.0 == 0 { Vec::new() } else { vec![out] },
-                    writes: vec![out],
-                    order_deps: Vec::new(),
-                    required_capabilities: caps,
-                });
-            };
-
-        for node in &scene.nodes {
-            if let SceneNode::Shader {
-                x,
-                y,
-                w,
-                h,
-                source,
-                time,
-                params,
-                opacity,
-            } = node
-            {
-                if !regular_nodes.is_empty() {
-                    push_regular(
-                        &mut graph,
-                        std::mem::take(&mut regular_nodes),
-                        &mut next_pass_id,
-                        out,
-                    );
-                }
-                let pid = PassId(next_pass_id);
-                next_pass_id += 1;
-                graph.add_pass(PassNode {
-                    id: pid,
-                    label: format!("shader_segment_{}", pid.0),
-                    op: PassOp::Shader {
-                        x: *x,
-                        y: *y,
-                        w: *w,
-                        h: *h,
-                        source: source.clone(),
-                        time: *time,
-                        params: *params,
-                        opacity: *opacity,
-                        clear: if pid.0 == 0 {
-                            ClearOp::Clear(Color::TRANSPARENT)
-                        } else {
-                            ClearOp::Load
-                        },
-                    },
-                    reads: if pid.0 == 0 { Vec::new() } else { vec![out] },
-                    writes: vec![out],
-                    order_deps: Vec::new(),
-                    required_capabilities: CapabilityFlags::SHADER_PASS,
-                });
-            } else {
-                regular_nodes.push(node.clone());
-            }
-        }
-        if !regular_nodes.is_empty() {
-            push_regular(&mut graph, regular_nodes, &mut next_pass_id, out);
-        }
-        return graph;
-    }
-
-    // 5. Trailing overlapping texture layer -> 3-pass offscreen composite graph.
-    if trailing_shader_suffix_start.is_none()
-        && opts
-            .capabilities
-            .contains(CapabilityFlags::OFFSCREEN_COMPOSITE)
+    // 2. Trailing overlapping texture layer -> 3-pass offscreen composite graph.
+    if opts
+        .capabilities
+        .contains(CapabilityFlags::OFFSCREEN_COMPOSITE)
     {
         if let Some((base_scene, layer_scene, layer_opacity)) =
             trailing_overlap_texture_layer(scene)
@@ -3764,76 +3571,7 @@ pub(crate) fn lower_scene_to_graph(
         }
     }
 
-    // 6. Regular scene + optional trailing shader suffix.
-    if let Some(suffix_start) = trailing_shader_suffix_start {
-        if opts.capabilities.contains(CapabilityFlags::SHADER_PASS) {
-            let out = graph.add_resource(color_output_desc(
-                ResourceId(0),
-                "frame_output",
-                config.width,
-                config.height,
-                msaa,
-                ResourceLifetime::Output,
-                TextureUsage::CPU_READBACK,
-            ));
-            graph.set_output(out);
-            let prefix_nodes = scene.nodes[..suffix_start].to_vec();
-            let prefix_caps = required_capabilities_for_nodes(&prefix_nodes);
-            graph.add_pass(PassNode {
-                id: PassId(0),
-                label: "main_scene".into(),
-                op: PassOp::Raster2D {
-                    scene: Scene {
-                        nodes: prefix_nodes,
-                    },
-                    clear: ClearOp::Clear(Color::TRANSPARENT),
-                    path_mask: None,
-                },
-                reads: Vec::new(),
-                writes: vec![out],
-                order_deps: Vec::new(),
-                required_capabilities: prefix_caps,
-            });
-            for (offset, node) in scene.nodes[suffix_start..].iter().enumerate() {
-                let SceneNode::Shader {
-                    x,
-                    y,
-                    w,
-                    h,
-                    source,
-                    time,
-                    params,
-                    opacity,
-                } = node
-                else {
-                    unreachable!();
-                };
-                let pid = PassId((offset + 1) as u32);
-                graph.add_pass(PassNode {
-                    id: pid,
-                    label: format!("shader_suffix_{offset}"),
-                    op: PassOp::Shader {
-                        x: *x,
-                        y: *y,
-                        w: *w,
-                        h: *h,
-                        source: source.clone(),
-                        time: *time,
-                        params: *params,
-                        opacity: *opacity,
-                        clear: ClearOp::Load,
-                    },
-                    reads: vec![out],
-                    writes: vec![out],
-                    order_deps: Vec::new(),
-                    required_capabilities: CapabilityFlags::SHADER_PASS,
-                });
-            }
-            return graph;
-        }
-    }
-
-    // 7. Partition scenes with GPU compute blur layers and/or isolatable bounded CPU islands
+    // 3. Partition scenes with GPU compute blur layers and/or isolatable bounded CPU islands
     // (preserving painter order and falling back whole-frame if any node is non-isolatable).
     enum PartitionItem<'a> {
         Tree(&'a SceneNode),

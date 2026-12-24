@@ -916,62 +916,6 @@ impl MetalComputeExecutor {
                     );
                 }
 
-                PassOp::Shader {
-                    x,
-                    y,
-                    w,
-                    h,
-                    source,
-                    time,
-                    params,
-                    opacity,
-                    clear,
-                } => {
-                    flush_gpu(&mut pending_cmd);
-                    let dst =
-                        surfaces
-                            .get(&dst_id)
-                            .ok_or_else(|| ExecutionError::SubmissionFailed {
-                                pass: pid,
-                                reason: "Shader destination missing".into(),
-                            })?;
-                    let (dw, dh) = (dst.width, dst.height);
-                    let mut pm =
-                        Pixmap::new(dw, dh).ok_or_else(|| ExecutionError::ResourceAllocation {
-                            resource: dst_id,
-                            reason: "failed to allocate shader pixmap".into(),
-                        })?;
-                    match clear {
-                        ClearOp::Clear(c) => pm.fill(c.to_tiny_skia_color()),
-                        ClearOp::Load => {
-                            let existing = self.readback_rgba(&dst.texture, dw, dh);
-                            pm.data_mut().copy_from_slice(&existing);
-                        }
-                        ClearOp::DontCare => {}
-                    }
-                    let node = SceneNode::Shader {
-                        x: *x,
-                        y: *y,
-                        w: *w,
-                        h: *h,
-                        source: source.clone(),
-                        time: *time,
-                        params: *params,
-                        opacity: *opacity,
-                    };
-                    self.cpu_ref.render_nodes_into_pixmap(
-                        &mut pm,
-                        std::slice::from_ref(&node),
-                        config.fps,
-                    )?;
-                    self.upload(
-                        surfaces
-                            .get_mut(&dst_id)
-                            .expect("destination checked above"),
-                        pm.data(),
-                    );
-                }
-
                 // Lowering only emits this for executors with `PROCEDURAL_NOISE`.
                 PassOp::FractalNoise { .. } => {
                     return Err(ExecutionError::UnsupportedCapability {

@@ -35,7 +35,6 @@ pub use metrics::{
     CacheTelemetry, FrameProfileSample, GpuFallbackBreakdown, GpuFallbackCategory,
     ProfilingSummary, StageSummary, WgpuRenderStats, WgpuVideoTimingStats,
 };
-pub(crate) use pipeline::*;
 pub(crate) use resources::*;
 pub(crate) use submit::*;
 pub(crate) use types::*;
@@ -950,7 +949,6 @@ impl RasterizerBackend for WgpuBackend {
                     height,
                     sampling_fps: cfg.fps,
                     slot: res.slot(&self.ctx.device, slot_idx),
-                    shader_suffix: None,
                     readback: true,
                     base: None,
                 })?;

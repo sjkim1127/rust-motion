@@ -463,18 +463,6 @@ pub(crate) enum PassOp {
         source: ResourceId,
         dst_origin: [u32; 2],
     },
-    /// Execute a custom WGSL/procedural shader region onto a color target.
-    Shader {
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        source: String,
-        time: f32,
-        params: [f32; 4],
-        opacity: f32,
-        clear: ClearOp,
-    },
     /// Generate fractal noise into a color target. Target pixel `p` takes pixel
     /// `p + origin` of the `size` image [`crate::vfx::generate_fractal_noise_pixmap`]
     /// makes from `config`; pixels outside that image are transparent. When `transform`
@@ -504,7 +492,6 @@ impl PassOp {
             Self::Composite { .. } => "composite",
             Self::Compute { .. } => "compute",
             Self::Copy { .. } => "copy",
-            Self::Shader { .. } => "shader",
             Self::FractalNoise { .. } => "fractal_noise",
             Self::CpuIsland { .. } => "cpu_island",
         }
