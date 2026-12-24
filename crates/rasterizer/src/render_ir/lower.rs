@@ -419,6 +419,12 @@ enum GpuLayerFilter {
         tca: [f32; 2],
         center: [f32; 2],
     },
+    /// Noise the size of the canvas, blended over the layer.
+    FractalNoise {
+        config: crate::vfx::FractalNoise,
+        opacity: f32,
+        blend_mode: BlendMode,
+    },
     DisplacementMap {
         map_w: u32,
         map_h: u32,
@@ -809,6 +815,51 @@ fn parse_gpu_layer_filters(
                     center: *center,
                 });
             }
+            SceneFilter::FractalNoise {
+                noise_type,
+                fractal_type,
+                contrast,
+                brightness,
+                complexity,
+                scale_x,
+                scale_y,
+                evolution,
+                seed,
+                blend_mode,
+                opacity,
+            } if [
+                *contrast,
+                *brightness,
+                *scale_x,
+                *scale_y,
+                *evolution,
+                *opacity,
+            ]
+            .iter()
+            .all(|v| v.is_finite()) =>
+            {
+                if !opts.capabilities.contains(
+                    CapabilityFlags::PROCEDURAL_NOISE.union(CapabilityFlags::OFFSCREEN_COMPOSITE),
+                ) {
+                    return None;
+                }
+                gpu_blend_mode_code(*blend_mode)?;
+                compute_filters.push(GpuLayerFilter::FractalNoise {
+                    config: crate::vfx::FractalNoise {
+                        noise_type: *noise_type,
+                        fractal_type: *fractal_type,
+                        contrast: *contrast,
+                        brightness: *brightness,
+                        complexity: *complexity,
+                        scale_x: *scale_x,
+                        scale_y: *scale_y,
+                        evolution: *evolution,
+                        seed: *seed,
+                    },
+                    opacity: opacity.clamp(0.0, 1.0),
+                    blend_mode: *blend_mode,
+                });
+            }
             SceneFilter::DisplacementMap {
                 channel_x,
                 channel_y,
@@ -947,6 +998,7 @@ fn parse_gpu_layer_filters(
                     | GpuLayerFilter::Sharpen { .. }
                     | GpuLayerFilter::OpticalGlow { .. }
                     | GpuLayerFilter::FilmEmulation { .. }
+                    | GpuLayerFilter::FractalNoise { .. }
             )
         })
         .unwrap_or(0);
@@ -3134,6 +3186,97 @@ pub(crate) fn lower_scene_to_graph(
                                 });
                                 cur_res = faded;
                                 cur_dep = p_fade;
+                            }
+                            GpuLayerFilter::FractalNoise {
+                                config: noise,
+                                opacity,
+                                blend_mode,
+                            } => {
+                                let noise_res = graph.add_resource(color_output_desc(
+                                    ResourceId(next_res_id),
+                                    "fractal_noise_surface",
+                                    config.width,
+                                    config.height,
+                                    1,
+                                    ResourceLifetime::Transient,
+                                    TextureUsage::SAMPLED.union(TextureUsage::STORAGE),
+                                ));
+                                next_res_id += 1;
+                                let p_noise = PassId(next_pass_id);
+                                next_pass_id += 1;
+                                graph.add_pass(PassNode {
+                                    id: p_noise,
+                                    label: "fractal_noise".into(),
+                                    op: PassOp::FractalNoise {
+                                        config: noise,
+                                        origin: [0, 0],
+                                        size: [config.width, config.height],
+                                        transform: None,
+                                    },
+                                    reads: Vec::new(),
+                                    writes: vec![noise_res],
+                                    order_deps: Vec::new(),
+                                    required_capabilities: CapabilityFlags::PROCEDURAL_NOISE,
+                                });
+                                // The noise is blended over a copy of the layer.
+                                let noised = graph.add_resource(color_output_desc(
+                                    ResourceId(next_res_id),
+                                    "noised_layer",
+                                    config.width,
+                                    config.height,
+                                    msaa,
+                                    ResourceLifetime::Transient,
+                                    TextureUsage::SAMPLED,
+                                ));
+                                next_res_id += 1;
+                                let mut last = emit_scene_into(
+                                    &mut graph,
+                                    &[],
+                                    &[],
+                                    noised,
+                                    "noised_layer_clear",
+                                    config.width,
+                                    config.height,
+                                    msaa,
+                                    &mut next_res_id,
+                                    &mut next_pass_id,
+                                );
+                                for (label, source, opacity, blend_mode, ready) in [
+                                    (
+                                        "composite_noise_base",
+                                        cur_res,
+                                        1.0,
+                                        BlendMode::Normal,
+                                        cur_dep,
+                                    ),
+                                    (
+                                        "composite_noise_over",
+                                        noise_res,
+                                        opacity,
+                                        blend_mode,
+                                        p_noise,
+                                    ),
+                                ] {
+                                    let pass = PassId(next_pass_id);
+                                    next_pass_id += 1;
+                                    graph.add_pass(PassNode {
+                                        id: pass,
+                                        label: label.into(),
+                                        op: PassOp::Composite {
+                                            source,
+                                            opacity,
+                                            blend_mode,
+                                            region: None,
+                                        },
+                                        reads: vec![source, noised],
+                                        writes: vec![noised],
+                                        order_deps: vec![ready, last],
+                                        required_capabilities: CapabilityFlags::OFFSCREEN_COMPOSITE,
+                                    });
+                                    last = pass;
+                                }
+                                cur_res = noised;
+                                cur_dep = last;
                             }
                             GpuLayerFilter::BoxBlur {
                                 radius,

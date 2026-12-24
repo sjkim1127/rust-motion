@@ -328,7 +328,12 @@ fn gpu_colour_adjustments_match_the_cpu_reference() {
     let cpu = crate::tiny_skia_backend::TinySkiaBackend::headless();
     let config = FrameConfig::new(SIZE, SIZE, 0, 30.0);
     let mut failures = Vec::new();
-    for adjustment in adjustments().into_iter().chain(adjustment_variants()) {
+    let converted = converted_space_adjustments().into_iter().map(|(_, a)| a);
+    for adjustment in adjustments()
+        .into_iter()
+        .chain(adjustment_variants())
+        .chain(converted)
+    {
         let name = format!("{adjustment:?}");
         let name = &name[..name.len().min(90)];
         let mut scene = filtered(SceneFilter::Adjustment(Box::new(adjustment)));
@@ -357,44 +362,125 @@ fn gpu_colour_adjustments_match_the_cpu_reference() {
 
 /// `Levels` and `Curves` of CMYK and Lab documents.
 fn converted_space_adjustments() -> Vec<(&'static str, Adjustment)> {
-    let levels = LevelsChannel {
-        gamma: 1.4,
+    let levels = |gamma, out_black| LevelsChannel {
+        gamma,
+        out_black,
         ..LevelsChannel::default()
+    };
+    let curve = |from: f32, middle: f32, to: f32| {
+        [(0.0, from), (0.5, middle), (1.0, to)]
+            .map(|(input, output)| CurvePoint { input, output })
+            .to_vec()
+    };
+    let cmyk_levels = |master, per_channel, black| Adjustment::Levels {
+        master,
+        per_channel,
+        space: ToneSpace::Cmyk,
+        black,
+    };
+    let curves = |space, per_channel, black| Adjustment::Curves {
+        master: Vec::new(),
+        per_channel,
+        space,
+        black,
+        pencil: false,
     };
     vec![
         (
             "Levels (CMYK)",
-            Adjustment::Levels {
-                master: levels,
-                per_channel: Default::default(),
-                space: ToneSpace::Cmyk,
-                black: LevelsChannel::default(),
-            },
+            cmyk_levels(levels(1.4, 0.0), Default::default(), Default::default()),
+        ),
+        (
+            "Levels (CMYK) inks",
+            cmyk_levels(
+                LevelsChannel::default(),
+                [levels(0.6, 0.2), levels(1.0, 0.0), levels(1.8, 0.0)],
+                levels(1.0, 0.3),
+            ),
+        ),
+        (
+            "Curves (CMYK)",
+            curves(
+                ToneSpace::Cmyk,
+                [curve(0.0, 0.8, 1.0), Vec::new(), curve(0.1, 0.3, 0.9)],
+                curve(0.0, 0.3, 1.0),
+            ),
         ),
         (
             "Curves (Lab)",
-            Adjustment::Curves {
-                master: Vec::new(),
-                per_channel: [
-                    vec![
-                        CurvePoint {
-                            input: 0.0,
-                            output: 0.2,
-                        },
-                        CurvePoint {
-                            input: 1.0,
-                            output: 1.0,
-                        },
-                    ],
-                    Vec::new(),
-                    Vec::new(),
-                ],
+            curves(
+                ToneSpace::Lab,
+                [curve(0.2, 0.6, 1.0), Vec::new(), Vec::new()],
+                Vec::new(),
+            ),
+        ),
+        (
+            "Curves (Lab) colour axes",
+            curves(
+                ToneSpace::Lab,
+                [Vec::new(), curve(0.1, 0.65, 0.9), curve(0.0, 0.35, 1.0)],
+                Vec::new(),
+            ),
+        ),
+        (
+            "Levels (Lab)",
+            Adjustment::Levels {
+                master: LevelsChannel::default(),
+                per_channel: [levels(1.6, 0.0), levels(0.8, 0.1), levels(1.0, 0.0)],
                 space: ToneSpace::Lab,
-                black: Vec::new(),
-                pencil: false,
+                black: LevelsChannel::default(),
             },
         ),
     ]
+}
+
+/// The GPU reads the same CMYK profile as the CPU reference: the one active on
+/// the rendering thread, not always the built-in one.
+#[test]
+fn gpu_cmyk_adjustments_follow_the_active_profile() {
+    use rust_motion_cms::synth::{cmyk_profile, CmykParams};
+    use rust_motion_color::convert::{with_cmyk_space, CmykSpace};
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping CMYK profile test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let cpu = crate::tiny_skia_backend::TinySkiaBackend::headless();
+    let config = FrameConfig::new(SIZE, SIZE, 0, 30.0);
+    let bytes = cmyk_profile(&CmykParams {
+        description: "Test Uncoated".into(),
+        tvi: [0.26, 0.26, 0.26, 0.3],
+        grid_a2b: 5,
+        grid_b2a: 9,
+        ..Default::default()
+    })
+    .to_bytes();
+    let space = CmykSpace::for_profile(Some(&bytes)).expect("a CMYK profile");
+    let (_, adjustment) = converted_space_adjustments().swap_remove(2);
+    let mut scene = filtered(SceneFilter::Adjustment(Box::new(adjustment)));
+    if let Some(SceneNode::Layer { children, .. }) = scene.nodes.first_mut() {
+        *children = colour_tiles();
+    }
+    let built_in = cpu.render_frame(&scene, &config).unwrap();
+    let (expected, actual) = with_cmyk_space(Some(&space), || {
+        (
+            cpu.render_frame(&scene, &config).unwrap(),
+            gpu.render_frame(&scene, &config).unwrap(),
+        )
+    });
+    let max_difference = |a: &image::RgbaImage, b: &image::RgbaImage| {
+        a.as_raw()
+            .iter()
+            .zip(b.as_raw())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0)
+    };
+    assert!(
+        max_difference(&expected, &built_in) > 8,
+        "the test profile must change the result"
+    );
+    assert!(max_difference(&actual, &expected) <= 1);
 }
 
 fn scene_filters() -> Vec<(&'static str, SceneFilter)> {
@@ -1369,6 +1455,63 @@ fn assert_full_canvas_filter_parity(filters: Vec<SceneFilter>) {
 /// Lens Blur repeats the edges of the canvas, and its widest iris spans more
 /// of it than the content of the other tests covers.
 #[test]
+fn gpu_fractal_noise_filter_matches_the_cpu() {
+    use crate::scene::BlendMode;
+    use crate::vfx::{FractalNoiseType, FractalType};
+    let noise = |noise_type, fractal_type, blend_mode, opacity| SceneFilter::FractalNoise {
+        noise_type,
+        fractal_type,
+        contrast: 1.3,
+        brightness: -0.05,
+        complexity: 4,
+        scale_x: 23.0,
+        scale_y: 41.0,
+        evolution: 0.7,
+        seed: 9,
+        blend_mode,
+        opacity,
+    };
+    assert_full_canvas_filter_parity(vec![
+        noise(
+            FractalNoiseType::Perlin,
+            FractalType::Basic,
+            BlendMode::Normal,
+            1.0,
+        ),
+        noise(
+            FractalNoiseType::Simplex,
+            FractalType::Turbulent,
+            BlendMode::Multiply,
+            0.6,
+        ),
+        noise(
+            FractalNoiseType::Cellular,
+            FractalType::Stringy,
+            BlendMode::Screen,
+            0.8,
+        ),
+        noise(
+            FractalNoiseType::Perlin,
+            FractalType::Turbulent,
+            BlendMode::Overlay,
+            1.4,
+        ),
+        noise(
+            FractalNoiseType::Simplex,
+            FractalType::Basic,
+            BlendMode::SoftLight,
+            0.5,
+        ),
+        noise(
+            FractalNoiseType::Perlin,
+            FractalType::Basic,
+            BlendMode::Color,
+            0.75,
+        ),
+    ]);
+}
+
+#[test]
 fn gpu_lens_blur_matches_the_cpu_up_to_the_edges() {
     assert_full_canvas_parity(
         [
@@ -1504,11 +1647,11 @@ fn scene_filters_that_still_use_the_cpu() {
         .into_iter()
         .map(|(name, filter)| (name.to_string(), filtered(filter)))
         .collect();
-    assert_cpu_list(cases, &["fractal_noise", "inpaint"]);
+    assert_cpu_list(cases, &["inpaint"]);
 }
 
 #[test]
-fn adjustments_that_still_use_the_cpu() {
+fn every_adjustment_runs_on_the_gpu() {
     let named = |name: String, adjustment: Adjustment| {
         (
             name,
@@ -1524,7 +1667,7 @@ fn adjustments_that_still_use_the_cpu() {
                 .map(|(name, adjustment)| named(name.to_string(), adjustment)),
         )
         .collect();
-    assert_cpu_list(cases, &["Curves (Lab)", "Levels (CMYK)"]);
+    assert_cpu_list(cases, &[]);
 }
 
 #[test]

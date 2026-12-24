@@ -75,6 +75,7 @@ ffmpeg-cli = []
 [dev-dependencies]
 criterion = { workspace = true, features = ["html_reports"] }
 rust-motion-lensdb = { workspace = true }
+rust-motion-cms = { workspace = true }
 
 [[bench]]
 name = "render_bench"

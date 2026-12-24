@@ -16,6 +16,10 @@ pub(crate) const POINT_OP_STRIDE: usize = 16;
 /// Entries of a channel table: every channel value at every alpha.
 pub(crate) const CHANNEL_TABLE_LEN: usize = 256 * 256;
 
+/// Entries of one tone or output curve table, as `color.rs` and the CPU
+/// reference build them.
+const TONE_LUT_LEN: usize = 4096;
+
 /// Largest Color Lookup table uploaded to the GPU, per axis.
 const MAX_LOOKUP_SIZE: u32 = 129;
 
@@ -116,9 +120,45 @@ fn adjustment_class(adjustment: &Adjustment) -> Option<ColorClass> {
         | Adjustment::GradientMap { .. }
         | Adjustment::SelectiveColor { .. }
         | Adjustment::Unsupported { .. } => Some(ColorClass::Point),
-        // Levels and Curves in CMYK or Lab convert each pixel first.
-        Adjustment::Levels { .. } | Adjustment::Curves { .. } => None,
+        // Levels and Curves in CMYK or Lab convert each pixel first; the kernel
+        // does so itself, for CMYK from the grids of the active profile.
+        Adjustment::Levels { space, .. } | Adjustment::Curves { space, .. } => {
+            (*space != ToneSpace::Cmyk || cmyk_tables().is_some()).then_some(ColorClass::Point)
+        }
     }
+}
+
+/// The two CMYK transforms as `cmyk_tone` of the point kernel reads them: each
+/// as `[nodes per axis, outputs, has curves, node values]`, the nodes, then the
+/// output curves. `None` if a transform has no grid of that shape.
+fn cmyk_tables() -> Option<Vec<f32>> {
+    rust_motion_color::convert::with_cmyk_tables(|from_rgb, to_rgb| {
+        let mut data = Vec::new();
+        for (tables, inputs, outputs) in [(from_rgb, 3, 4), (to_rgb, 4, 3)] {
+            let grid = tables.grid;
+            let nodes = *grid.grid.first()?;
+            if grid.inputs != inputs
+                || grid.outputs != outputs
+                || nodes < 2
+                || grid.grid.iter().any(|&n| n != nodes)
+            {
+                return None;
+            }
+            let curves = tables.output_curves.unwrap_or_default();
+            if curves.iter().any(|curve| curve.len() != TONE_LUT_LEN) {
+                return None;
+            }
+            data.extend([
+                nodes as f32,
+                outputs as f32,
+                f32::from(u8::from(!curves.is_empty())),
+                grid.data.len() as f32,
+            ]);
+            data.extend_from_slice(&grid.data);
+            data.extend(curves.iter().flatten());
+        }
+        Some(data)
+    })?
 }
 
 /// One point-colour operation and the variable-length data it reads.
@@ -150,7 +190,7 @@ fn dither_offset(dither: bool) -> f32 {
 
 /// `None` for an adjustment that leaves every pixel as it is.
 fn adjustment_op(adjustment: &Adjustment) -> Option<PointOp> {
-    use rust_motion_color::adjust::{hue_range_tables, lut3d_len, photo_filter_matrix};
+    use rust_motion_color::adjust::{hue_range_tables, lut3d_len, photo_filter_matrix, tone_luts};
     let flag = |b: bool| f32::from(u8::from(b));
     match adjustment {
         Adjustment::Threshold { level } => PointOp::new(vec![9.0, (level * 255.0).round()]),
@@ -244,6 +284,19 @@ fn adjustment_op(adjustment: &Adjustment) -> Option<PointOp> {
             vibrance,
             saturation,
         } => PointOp::new(vec![17.0, vibrance / 100.0, saturation / 100.0]),
+        Adjustment::Levels { space, .. } | Adjustment::Curves { space, .. } => {
+            let luts = tone_luts(adjustment);
+            let (kind, data) = match space {
+                ToneSpace::Lab => (18.0, luts[..3].concat()),
+                ToneSpace::Cmyk => (19.0, [luts.concat(), cmyk_tables()?].concat()),
+                // Baked into a channel table instead.
+                ToneSpace::Rgb => return None,
+            };
+            Some(PointOp {
+                values: vec![kind],
+                data,
+            })
+        }
         _ => None,
     }
 }
