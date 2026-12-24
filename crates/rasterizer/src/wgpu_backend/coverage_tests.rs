@@ -858,6 +858,33 @@ fn photo_filter_variants() -> Vec<FilterParams> {
             });
         }
     }
+    for (variance, strength, seed) in [(1.0, 1.0, 0), (64.0, 64.0, u32::MAX), (23.5, 7.0, 91)] {
+        variants.push(FilterParams::Fibers {
+            variance,
+            strength,
+            seed,
+            foreground: [0.9, 0.2, 0.1, 1.0],
+            background: [0.1, 0.4, 0.8, 1.0],
+        });
+    }
+    // Every lens, centred, off centre and outside the canvas.
+    for lens in [
+        LensType::Zoom,
+        LensType::Prime35,
+        LensType::Prime105,
+        LensType::MoviePrime,
+    ] {
+        for (brightness, center_x, center_y) in
+            [(300.0, 0.5, 0.5), (140.0, 0.21, 0.8), (100.0, 1.3, -0.1)]
+        {
+            variants.push(FilterParams::LensFlare {
+                brightness,
+                center_x,
+                center_y,
+                lens,
+            });
+        }
+    }
     for method in [WindMethod::Wind, WindMethod::Blast, WindMethod::Stagger] {
         for from_right in [false, true] {
             variants.push(FilterParams::Wind {
@@ -979,11 +1006,9 @@ fn photo_filters_that_still_use_the_cpu() {
             "Displace",
             "Extrude",
             "Facet",
-            "Fibers",
             "Field Blur",
             "Iris Blur",
             "Lens Blur",
-            "Lens Flare",
             "Lighting Effects",
             "Oil Paint",
             "Path Blur",

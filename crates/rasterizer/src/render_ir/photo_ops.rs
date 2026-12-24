@@ -5,8 +5,8 @@
 
 use rust_motion_algo::{
     blur_weights, motion_blur_taps, BlurQuality, DiffuseMode, Distribution, FilterParams, HsbModel,
-    MezzotintType, PolarMode, Preserve, RadialMethod, RadialQuality, RippleSize, SmartBlurMode,
-    SpherizeMode, TileFill, UndefinedAreas, WaveType, WindMethod, ZigZagStyle,
+    LensType, MezzotintType, PolarMode, Preserve, RadialMethod, RadialQuality, RippleSize,
+    SmartBlurMode, SpherizeMode, TileFill, UndefinedAreas, WaveType, WindMethod, ZigZagStyle,
 };
 
 fn edge_code(undefined: UndefinedAreas) -> f32 {
@@ -410,6 +410,32 @@ pub(crate) fn encode_photo_filter(params: &FilterParams) -> Option<Vec<f32>> {
             };
             vec![33.0, method, sweep, limit, center_x, center_y]
         }
+        // `[34, fx, fy, variance, seed, foreground, background]`.
+        FilterParams::Fibers {
+            variance,
+            strength,
+            seed,
+            foreground,
+            background,
+        } if finite(&[variance, strength]) && finite(&foreground) && finite(&background) => {
+            let variance = variance.clamp(1.0, 64.0);
+            // Horizontal frequency rises with variance; vertical falls with strength.
+            let fx = 0.08 + variance / 64.0 * 0.6;
+            let fy = fx / (2.0 + strength.clamp(1.0, 64.0) * 1.5) * (0.5 + variance / 32.0);
+            let mut values = vec![34.0, fx, fy, variance];
+            values.extend(seed_halves(seed));
+            values.extend(foreground);
+            values.extend(background);
+            values
+        }
+        FilterParams::LensFlare {
+            brightness,
+            center_x,
+            center_y,
+            lens,
+        } if finite(&[brightness, center_x, center_y]) => {
+            lens_flare(brightness, center_x, center_y, lens)
+        }
         FilterParams::SmartBlur {
             radius,
             threshold,
@@ -494,6 +520,51 @@ fn smart_blur(radius: f32, threshold: f32, quality: BlurQuality, mode: SmartBlur
             .into_iter()
             .flat_map(|(dx, dy)| [dx as f32, dy as f32]),
     );
+    values
+}
+
+/// `[35, brightness, centre x, centre y, core, glow, ring radius, ring width,
+/// rays, streak, count, (position, radius, red, green, blue, strength)...]`,
+/// with the elements of `rust_motion_algo`'s lenses.
+fn lens_flare(brightness: f32, center_x: f32, center_y: f32, lens: LensType) -> Vec<f32> {
+    let elements: [f32; 6] = match lens {
+        LensType::Zoom => [14.0, 90.0, 0.0, 0.0, 0.5, 0.0],
+        LensType::Prime35 => [12.0, 70.0, 90.0, 6.0, 0.3, 0.0],
+        LensType::Prime105 => [22.0, 130.0, 0.0, 0.0, 0.8, 0.0],
+        LensType::MoviePrime => [10.0, 60.0, 0.0, 0.0, 0.2, 1.0],
+    };
+    let ghosts: &[[f32; 6]] = match lens {
+        LensType::Zoom => &[
+            [0.35, 10.0, 0.6, 0.8, 1.0, 0.18],
+            [0.6, 26.0, 0.5, 1.0, 0.6, 0.10],
+            [0.85, 6.0, 1.0, 0.7, 0.4, 0.25],
+            [1.25, 40.0, 0.7, 0.5, 1.0, 0.08],
+            [1.5, 16.0, 1.0, 0.6, 0.5, 0.15],
+            [1.9, 70.0, 0.5, 0.7, 1.0, 0.06],
+        ],
+        LensType::Prime35 => &[
+            [0.7, 18.0, 0.6, 1.0, 0.7, 0.12],
+            [1.4, 30.0, 1.0, 0.7, 0.5, 0.09],
+        ],
+        LensType::Prime105 => &[
+            [0.5, 14.0, 1.0, 0.8, 0.5, 0.12],
+            [1.6, 50.0, 0.6, 0.7, 1.0, 0.07],
+        ],
+        LensType::MoviePrime => &[
+            [0.4, 8.0, 0.5, 0.7, 1.0, 0.2],
+            [1.0, 20.0, 0.4, 0.6, 1.0, 0.12],
+            [1.6, 12.0, 0.5, 0.8, 1.0, 0.16],
+        ],
+    };
+    let mut values = vec![
+        35.0,
+        brightness.clamp(10.0, 300.0) / 100.0,
+        center_x,
+        center_y,
+    ];
+    values.extend(elements);
+    values.push(ghosts.len() as f32);
+    values.extend(ghosts.iter().flatten());
     values
 }
 

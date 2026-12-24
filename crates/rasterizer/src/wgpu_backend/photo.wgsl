@@ -782,6 +782,101 @@ fn radial_blur(centre: vec2<f32>) -> vec4<f32> {
     return unpremultiplied(sum * (1.0 / f32(n + 1u)));
 }
 
+// Smooth value noise in [0, 1).
+fn value_noise(at: vec2<f32>, seed: u32) -> f32 {
+    let cell = vec2<i32>(floor(at));
+    let t = at - vec2<f32>(cell);
+    let s = t * t * (3.0 - 2.0 * t);
+    let a = hash01(cell.x, cell.y, 0u, seed);
+    let b = hash01(cell.x + 1, cell.y, 0u, seed);
+    let c = hash01(cell.x, cell.y + 1, 0u, seed);
+    let d = hash01(cell.x + 1, cell.y + 1, 0u, seed);
+    let top = a + (b - a) * s.x;
+    let bottom = c + (d - c) * s.x;
+    return top + (bottom - top) * s.y;
+}
+
+// Vertical streaks between the foreground and background colours.
+fn fibers(p: vec2<i32>) -> vec4<f32> {
+    var frequency = vec2<f32>(values[1], values[2]);
+    let variance = values[3];
+    let seed = seed_at(4u);
+    let at = vec2<f32>(p);
+    var sum = 0.0;
+    var amplitude = 1.0;
+    var total = 0.0;
+    for (var octave = 0u; octave < 4u; octave++) {
+        sum += value_noise(at * frequency, seed + octave * 977u) * amplitude;
+        total += amplitude;
+        amplitude *= 0.55;
+        frequency *= 2.0;
+    }
+    // Fine per-column grain gives the hairline texture.
+    let grain = value_noise(vec2<f32>(at.x * 0.9, at.y * values[2] * 0.25), seed ^ 0x5bd1u) - 0.5;
+    let t = clamp((sum / total - 0.5) * (1.6 + variance / 40.0) + 0.5 + grain * 0.25, 0.0, 1.0);
+    let fg = vec3<f32>(values[6], values[7], values[8]);
+    let bg = vec3<f32>(values[10], values[11], values[12]);
+    return vec4<f32>(fg + (bg - fg) * t, 1.0);
+}
+
+fn power8(v: f32) -> f32 {
+    let square = v * v;
+    let fourth = square * square;
+    return fourth * fourth;
+}
+
+// Lens Flare: a screened glow, rays, halo ring and ghost discs along the line
+// through the canvas centre.
+fn lens_flare(p: vec2<i32>) -> vec4<f32> {
+    let pixel = texel(p);
+    let extent = vec2<f32>(canvas());
+    let s = max(length(extent), 1.0) / 1000.0;
+    let hub = vec2<f32>(values[2], values[3]) * extent;
+    let middle = extent / 2.0;
+    let at = vec2<f32>(p) + vec2<f32>(0.5);
+    let delta = at - hub;
+    let d = length(delta);
+    let core = d / (values[4] * s);
+    let glow = values[5];
+    let g = exp(-(core * core)) + 0.35 * exp(-d / (glow * s));
+    var f = g * vec3<f32>(1.0, 0.95, 0.85);
+    let rays = values[8];
+    if rays > 0.0 {
+        var angle = 0.0;
+        if d > 0.0 {
+            angle = atan2(delta.y, delta.x);
+        }
+        let narrow = sin(angle * 7.0 + 1.3) * 0.5 + 0.5;
+        let spread = power8(sin(angle * 12.0) * 0.5 + 0.5)
+            + power8(narrow) * narrow * narrow * narrow * narrow * 0.6;
+        f += vec3<f32>(rays * spread * exp(-d / (glow * 1.6 * s)) * 0.6);
+    }
+    if values[9] > 0.0 {
+        let streak = exp(-(abs(delta.y) / (2.5 * s))) * exp(-(abs(delta.x) / (450.0 * s)));
+        f += streak * vec3<f32>(0.5, 0.7, 1.0);
+    }
+    let ring = values[6];
+    if ring > 0.0 {
+        let width = values[7] * s;
+        let r = (vec3<f32>(d) - ring * s * vec3<f32>(1.04, 1.0, 0.96)) / width;
+        f += 0.18 * exp(-r * r);
+    }
+    let count = u32(values[10]);
+    for (var i = 0u; i < count; i++) {
+        let base = 11u + i * 6u;
+        let centre = hub + (middle - hub) * values[base] * 2.0;
+        let gd = length(at - centre) / (values[base + 1u] * s);
+        // The CPU's `smoothstep(1.0, 0.85, gd)` is a step at 0.85.
+        if gd < 1.2 && gd >= 0.85 {
+            let e = 0.6 + 0.4 * gd;
+            let tint = vec3<f32>(values[base + 2u], values[base + 3u], values[base + 4u]);
+            f += e * values[base + 5u] * tint;
+        }
+    }
+    let a = min(max(f * values[1], vec3<f32>(0.0)), vec3<f32>(1.0));
+    return vec4<f32>(vec3<f32>(1.0) - (vec3<f32>(1.0) - pixel.rgb) * (vec3<f32>(1.0) - a), pixel.a);
+}
+
 // Square tiles of the canvas, each shifted by a random offset; later tiles are
 // drawn on top.
 fn tiles(p: vec2<i32>) -> vec4<f32> {
@@ -900,6 +995,8 @@ fn filtered(p: vec2<i32>) -> vec4<f32> {
         case 31u: { return wind(p); }
         case 32u: { return smart_blur(p); }
         case 33u: { return radial_blur(centre); }
+        case 34u: { return fibers(p); }
+        case 35u: { return lens_flare(p); }
         default: { return texel(p); }
     }
 }
