@@ -1,13 +1,17 @@
 //! Thread-safe decoded raster image cache shared by frame renders.
 
 use crate::backend::RasterError;
+use crate::scene::ImageFit;
 use crate::security::MediaSecurityPolicy;
+use crate::tiny_skia_backend::media::{fit_image_with_filter, is_opaque, rgba_to_pixmap};
 use base64::Engine as _;
 use image::RgbaImage;
 use resvg::usvg::{ImageHrefResolver, ImageHrefStringResolverFn, Options, Resolvers, Tree};
 use std::collections::{HashMap, VecDeque};
+use std::mem::{discriminant, Discriminant};
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use tiny_skia::Pixmap;
 
 /// Resolve non-`data:` image references found inside an SVG under `policy`.
 ///
@@ -87,7 +91,60 @@ fn rasterize_svg(
 
 pub(crate) struct ImageCache {
     decoded: Mutex<ImageCacheState>,
+    fitted: Mutex<FittedState>,
     max_bytes: usize,
+}
+
+/// A resized image and whether all of its pixels are opaque.
+pub(crate) struct Fitted {
+    pub(crate) pixmap: Pixmap,
+    pub(crate) opaque: bool,
+}
+
+/// Source address, destination width and height, and fit.
+type FittedKey = (usize, u32, u32, Discriminant<ImageFit>);
+
+/// Images resized to their destination. The `Weak` keeps the source address of
+/// a key from being reused while the entry exists.
+#[derive(Default)]
+struct FittedState {
+    entries: HashMap<FittedKey, (Weak<RgbaImage>, Arc<Fitted>)>,
+    lru: VecDeque<FittedKey>,
+    bytes: usize,
+}
+
+impl FittedState {
+    fn get(&mut self, key: FittedKey) -> Option<Arc<Fitted>> {
+        let (_, fitted) = self.entries.get(&key)?;
+        let fitted = Arc::clone(fitted);
+        self.lru.retain(|entry| *entry != key);
+        self.lru.push_back(key);
+        Some(fitted)
+    }
+
+    fn insert(
+        &mut self,
+        key: FittedKey,
+        source: Weak<RgbaImage>,
+        fitted: Arc<Fitted>,
+        max_bytes: usize,
+    ) {
+        let size = fitted.pixmap.data().len();
+        if size > max_bytes || self.entries.contains_key(&key) {
+            return;
+        }
+        self.entries.insert(key, (source, fitted));
+        self.lru.push_back(key);
+        self.bytes += size;
+        while self.bytes > max_bytes {
+            let Some(oldest) = self.lru.pop_front() else {
+                break;
+            };
+            if let Some((_, evicted)) = self.entries.remove(&oldest) {
+                self.bytes -= evicted.pixmap.data().len();
+            }
+        }
+    }
 }
 
 const MAX_DATA_URI_BYTES: usize = 32 * 1024 * 1024;
@@ -139,8 +196,50 @@ impl ImageCache {
     pub(crate) fn with_max_bytes(max_bytes: usize) -> Self {
         Self {
             decoded: Mutex::new(ImageCacheState::default()),
+            fitted: Mutex::new(FittedState::default()),
             max_bytes: max_bytes.max(1),
         }
+    }
+
+    /// `source` resized into a `width` x `height` pixmap, resized once for as
+    /// long as the entry stays within the cache budget. `None` when the
+    /// rasterizer cannot hold those dimensions.
+    pub(crate) fn fitted(
+        &self,
+        source: &Arc<RgbaImage>,
+        width: u32,
+        height: u32,
+        fit: ImageFit,
+    ) -> Option<Arc<Fitted>> {
+        let key = (
+            Arc::as_ptr(source) as usize,
+            width,
+            height,
+            discriminant(&fit),
+        );
+        let lock = || self.fitted.lock().expect("fitted image lock poisoned");
+        if let Some(fitted) = lock().get(key) {
+            return Some(fitted);
+        }
+        // Resized outside the lock so that frames do not wait on each other.
+        let pixmap = rgba_to_pixmap(fit_image_with_filter(
+            source,
+            width,
+            height,
+            fit,
+            image::imageops::FilterType::Lanczos3,
+        ))?;
+        let fitted = Arc::new(Fitted {
+            opaque: is_opaque(&pixmap),
+            pixmap,
+        });
+        lock().insert(
+            key,
+            Arc::downgrade(source),
+            Arc::clone(&fitted),
+            self.max_bytes,
+        );
+        Some(fitted)
     }
 
     #[allow(dead_code)]
@@ -344,6 +443,56 @@ mod tests {
         let cache = ImageCache::default();
         let error = cache.load("https://example.com/image.png").unwrap_err();
         assert!(error.to_string().contains("only local paths"));
+    }
+
+    fn pattern() -> Arc<RgbaImage> {
+        Arc::new(RgbaImage::from_fn(17, 11, |x, y| {
+            image::Rgba([(x * 15) as u8, (y * 23) as u8, 90, (x * y) as u8])
+        }))
+    }
+
+    #[test]
+    fn fitted_images_are_resized_once_per_size_and_fit() {
+        use image::imageops::FilterType;
+
+        let cache = ImageCache::default();
+        let source = pattern();
+        let fitted = |source: &Arc<RgbaImage>, width, fit| {
+            cache.fitted(source, width, 9, fit).expect("fitted pixmap")
+        };
+        let first = fitted(&source, 31, ImageFit::Cover);
+        let direct = rgba_to_pixmap(fit_image_with_filter(
+            &source,
+            31,
+            9,
+            ImageFit::Cover,
+            FilterType::Lanczos3,
+        ))
+        .unwrap();
+        assert_eq!(first.pixmap.data(), direct.data());
+        assert!(Arc::ptr_eq(&first, &fitted(&source, 31, ImageFit::Cover)));
+        // Another size, fit or source is another entry.
+        assert!(!Arc::ptr_eq(&first, &fitted(&source, 30, ImageFit::Cover)));
+        assert!(!Arc::ptr_eq(&first, &fitted(&source, 31, ImageFit::Fill)));
+        assert!(!Arc::ptr_eq(
+            &first,
+            &fitted(&pattern(), 31, ImageFit::Cover)
+        ));
+    }
+
+    #[test]
+    fn fitted_images_stay_within_the_byte_budget() {
+        // Room for two 8 x 9 pixmaps of 288 bytes.
+        let cache = ImageCache::with_max_bytes(600);
+        let source = pattern();
+        let fitted = |width| cache.fitted(&source, width, 9, ImageFit::Fill).unwrap();
+        let first = fitted(8);
+        let second = fitted(7);
+        assert!(Arc::ptr_eq(&first, &fitted(8)));
+        // The third pushes out the least recently used one, the second.
+        fitted(6);
+        assert!(Arc::ptr_eq(&first, &fitted(8)));
+        assert!(!Arc::ptr_eq(&second, &fitted(7)));
     }
 
     #[test]
