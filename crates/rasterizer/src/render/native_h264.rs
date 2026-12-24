@@ -526,11 +526,87 @@ fn rgba_to_yuv420_bt709(
     }
 
     let uv_stride = width / 2;
-    let convert_row_pair = |cy: usize, y_pair: &mut [u8], u_row: &mut [u8], v_row: &mut [u8]| {
-        let row0 = &rgba[cy * 2 * width * 4..(cy * 2 + 1) * width * 4];
-        let row1 = &rgba[(cy * 2 + 1) * width * 4..(cy * 2 + 2) * width * 4];
-        let (y0, y1) = y_pair.split_at_mut(width);
-        for cx in 0..uv_stride {
+    #[cfg(target_arch = "aarch64")]
+    #[inline]
+    unsafe fn neon_luma_16(
+        r: std::arch::aarch64::uint8x16_t,
+        g: std::arch::aarch64::uint8x16_t,
+        b: std::arch::aarch64::uint8x16_t,
+    ) -> std::arch::aarch64::uint8x16_t {
+        use std::arch::aarch64::*;
+        let bias = vdupq_n_u32(32768);
+        let y_off = vdupq_n_u16(16);
+        let y_min = vdupq_n_u16(16);
+        let y_max = vdupq_n_u16(235);
+        let luma_half = |r8: uint8x8_t, g8: uint8x8_t, b8: uint8x8_t| -> uint16x8_t {
+            let r16 = vmovl_u8(r8);
+            let g16 = vmovl_u8(g8);
+            let b16 = vmovl_u8(b8);
+            let lo = vmlal_n_u16(
+                vmlal_n_u16(
+                    vmlal_n_u16(bias, vget_low_u16(r16), 11966),
+                    vget_low_u16(g16),
+                    40254,
+                ),
+                vget_low_u16(b16),
+                4064,
+            );
+            let hi = vmlal_n_u16(
+                vmlal_n_u16(
+                    vmlal_n_u16(bias, vget_high_u16(r16), 11966),
+                    vget_high_u16(g16),
+                    40254,
+                ),
+                vget_high_u16(b16),
+                4064,
+            );
+            let y16 = vaddq_u16(
+                vcombine_u16(vshrn_n_u32::<16>(lo), vshrn_n_u32::<16>(hi)),
+                y_off,
+            );
+            vminq_u16(vmaxq_u16(y16, y_min), y_max)
+        };
+        let lo = luma_half(vget_low_u8(r), vget_low_u8(g), vget_low_u8(b));
+        let hi = luma_half(vget_high_u8(r), vget_high_u8(g), vget_high_u8(b));
+        vcombine_u8(vmovn_u16(lo), vmovn_u16(hi))
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[inline]
+    unsafe fn neon_chroma_8(
+        rs: std::arch::aarch64::int16x8_t,
+        gs: std::arch::aarch64::int16x8_t,
+        bs: std::arch::aarch64::int16x8_t,
+        cr: i16,
+        cg: i16,
+        cb: i16,
+    ) -> std::arch::aarch64::uint8x8_t {
+        use std::arch::aarch64::*;
+        let bias = vdupq_n_s32(131072);
+        let c_off = vdupq_n_s32(128);
+        let c_min = vdupq_n_s32(16);
+        let c_max = vdupq_n_s32(240);
+        let eval = |rs4: int16x4_t, gs4: int16x4_t, bs4: int16x4_t| -> int16x4_t {
+            let acc = vmlal_s16(
+                vmlal_s16(vmlal_s16(bias, rs4, vdup_n_s16(cr)), gs4, vdup_n_s16(cg)),
+                bs4,
+                vdup_n_s16(cb),
+            );
+            let shifted = vaddq_s32(vshrq_n_s32::<18>(acc), c_off);
+            vmovn_s32(vminq_s32(vmaxq_s32(shifted, c_min), c_max))
+        };
+        let lo = eval(vget_low_s16(rs), vget_low_s16(gs), vget_low_s16(bs));
+        let hi = eval(vget_high_s16(rs), vget_high_s16(gs), vget_high_s16(bs));
+        vqmovun_s16(vcombine_s16(lo, hi))
+    }
+
+    let convert_row_pair_scalar = |row0: &[u8],
+                                   row1: &[u8],
+                                   y0: &mut [u8],
+                                   y1: &mut [u8],
+                                   u_row: &mut [u8],
+                                   v_row: &mut [u8]| {
+        for cx in 0..u_row.len() {
             let x = cx * 2;
             let s = x * 4;
             let (r0, g0, b0) = premul_pixel(&row0[s..s + 4]);
@@ -553,18 +629,101 @@ fn rgba_to_yuv420_bt709(
         }
     };
 
+    let convert_row_pair = |cy: usize, y_pair: &mut [u8], u_row: &mut [u8], v_row: &mut [u8]| {
+        let row0 = &rgba[cy * 2 * width * 4..(cy * 2 + 1) * width * 4];
+        let row1 = &rgba[(cy * 2 + 1) * width * 4..(cy * 2 + 2) * width * 4];
+        let (y0, y1) = y_pair.split_at_mut(width);
+        #[cfg(target_arch = "aarch64")]
+        {
+            use std::arch::aarch64::*;
+            let blocks = uv_stride / 8;
+            for b in 0..blocks {
+                let cx = b * 8;
+                let x = cx * 2;
+                let s = x * 4;
+                // SAFETY: `x + 16 <= uv_stride * 2 <= width`, `s + 64 <= width * 4`,
+                // and `cx + 8 <= uv_stride` because `blocks == uv_stride / 8`.
+                let opaque = unsafe {
+                    let p0 = vld4q_u8(row0.as_ptr().add(s));
+                    let p1 = vld4q_u8(row1.as_ptr().add(s));
+                    if vminvq_u8(vandq_u8(p0.3, p1.3)) == 255 {
+                        vst1q_u8(y0.as_mut_ptr().add(x), neon_luma_16(p0.0, p0.1, p0.2));
+                        vst1q_u8(y1.as_mut_ptr().add(x), neon_luma_16(p1.0, p1.1, p1.2));
+                        let rs =
+                            vreinterpretq_s16_u16(vaddq_u16(vpaddlq_u8(p0.0), vpaddlq_u8(p1.0)));
+                        let gs =
+                            vreinterpretq_s16_u16(vaddq_u16(vpaddlq_u8(p0.1), vpaddlq_u8(p1.1)));
+                        let bs =
+                            vreinterpretq_s16_u16(vaddq_u16(vpaddlq_u8(p0.2), vpaddlq_u8(p1.2)));
+                        vst1_u8(
+                            u_row.as_mut_ptr().add(cx),
+                            neon_chroma_8(rs, gs, bs, -6597, -22187, 28784),
+                        );
+                        vst1_u8(
+                            v_row.as_mut_ptr().add(cx),
+                            neon_chroma_8(rs, gs, bs, 28784, -26148, -2636),
+                        );
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if !opaque {
+                    convert_row_pair_scalar(
+                        &row0[s..s + 64],
+                        &row1[s..s + 64],
+                        &mut y0[x..x + 16],
+                        &mut y1[x..x + 16],
+                        &mut u_row[cx..cx + 8],
+                        &mut v_row[cx..cx + 8],
+                    );
+                }
+            }
+            let cx_tail = blocks * 8;
+            if cx_tail < uv_stride {
+                let x_tail = cx_tail * 2;
+                let s_tail = x_tail * 4;
+                convert_row_pair_scalar(
+                    &row0[s_tail..],
+                    &row1[s_tail..],
+                    &mut y0[x_tail..],
+                    &mut y1[x_tail..],
+                    &mut u_row[cx_tail..],
+                    &mut v_row[cx_tail..],
+                );
+            }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            convert_row_pair_scalar(row0, row1, y0, y1, u_row, v_row);
+        }
+    };
+
+    let total_pairs = height / 2;
     if height >= 128 && uv_stride > 0 {
         use rayon::prelude::*;
+        // Coarse bands avoid spawning hundreds of tiny per-row tasks once each
+        // row pair is NEON-accelerated.
+        let pairs_per_band = total_pairs.div_ceil(8).max(16);
+        let y_band = pairs_per_band * width * 2;
+        let uv_band = pairs_per_band * uv_stride;
         y_plane
-            .par_chunks_mut(width * 2)
-            .zip(u_plane.par_chunks_mut(uv_stride))
-            .zip(v_plane.par_chunks_mut(uv_stride))
+            .par_chunks_mut(y_band)
+            .zip(u_plane.par_chunks_mut(uv_band))
+            .zip(v_plane.par_chunks_mut(uv_band))
             .enumerate()
-            .for_each(|(cy, ((y_pair, u_row), v_row))| {
-                convert_row_pair(cy, y_pair, u_row, v_row);
+            .for_each(|(band_idx, ((y_chunk, u_chunk), v_chunk))| {
+                let base_cy = band_idx * pairs_per_band;
+                let count = u_chunk.len() / uv_stride;
+                for local_cy in 0..count {
+                    let y_pair = &mut y_chunk[local_cy * 2 * width..(local_cy * 2 + 2) * width];
+                    let u_row = &mut u_chunk[local_cy * uv_stride..(local_cy + 1) * uv_stride];
+                    let v_row = &mut v_chunk[local_cy * uv_stride..(local_cy + 1) * uv_stride];
+                    convert_row_pair(base_cy + local_cy, y_pair, u_row, v_row);
+                }
             });
     } else if uv_stride > 0 {
-        for cy in 0..height / 2 {
+        for cy in 0..total_pairs {
             let y_pair = &mut y_plane[cy * 2 * width..(cy * 2 + 2) * width];
             let u_row = &mut u_plane[cy * uv_stride..(cy + 1) * uv_stride];
             let v_row = &mut v_plane[cy * uv_stride..(cy + 1) * uv_stride];
