@@ -51,7 +51,9 @@ mod tree;
 /// implemented in the GPU shaders, and `None` for modes requiring CPU fallback.
 pub(crate) fn gpu_blend_mode_code(mode: BlendMode) -> Option<u32> {
     match mode {
-        BlendMode::Normal => Some(0),
+        // The CPU reference does not dither Dissolve; it composites with the
+        // Normal formula.
+        BlendMode::Normal | BlendMode::Dissolve => Some(0),
         BlendMode::Multiply => Some(1),
         BlendMode::Screen => Some(2),
         BlendMode::Darken => Some(3),

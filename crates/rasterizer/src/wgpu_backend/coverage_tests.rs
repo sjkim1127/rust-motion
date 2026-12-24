@@ -2227,6 +2227,22 @@ fn nestings(
             ],
         ),
         (
+            "layer-dissolve",
+            vec![
+                backdrop(),
+                layer(
+                    0.7,
+                    BlendMode::Dissolve,
+                    None,
+                    None,
+                    alpha,
+                    vec![],
+                    None,
+                    n(),
+                ),
+            ],
+        ),
+        (
             "layer-passthrough",
             vec![
                 backdrop(),
@@ -2945,6 +2961,71 @@ fn vector_shapes_match_the_cpu_wherever_they_are_nested() {
                     .unwrap_or(0);
                 if max > 2 {
                     failures.push(format!("{name}: differs by {max}"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The CPU composites Dissolve and Pass Through layers with the Normal formula,
+/// without dithering.
+#[test]
+fn dissolve_and_pass_through_layers_match_the_cpu() {
+    use crate::scene::*;
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping dissolve parity test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let cpu = crate::tiny_skia_backend::TinySkiaBackend::headless();
+    let config = FrameConfig::new(SIZE, SIZE, 0, 30.0);
+
+    let layer = |blend_mode, opacity, children| SceneNode::Layer {
+        opacity,
+        blend_mode,
+        clip: None,
+        mask: None,
+        mask_mode: MaskMode::Alpha,
+        filters: vec![],
+        shadow: None,
+        children,
+    };
+    let mut failures = Vec::new();
+    for mode in [BlendMode::Dissolve, BlendMode::PassThrough] {
+        let one = || vec![pane(8, 8, 32, 32, 180)];
+        let two = || vec![pane(8, 8, 32, 32, 180), pane(20, 20, 32, 32, 180)];
+        let cases = [
+            ("one", layer(mode, 1.0, one())),
+            ("faded", layer(mode, 0.6, one())),
+            ("overlapping", layer(mode, 0.6, two())),
+            (
+                "in-group",
+                SceneNode::Group {
+                    transform: Transform2D::default(),
+                    opacity: 0.8,
+                    children: vec![layer(mode, 1.0, two())],
+                },
+            ),
+        ];
+        for (name, node) in cases {
+            let scene = Scene {
+                nodes: vec![pane(0, 0, 40, 64, 220), node],
+            };
+            let expected = cpu.render_frame(&scene, &config).unwrap();
+            match gpu.render_frame(&scene, &config) {
+                Err(error) => failures.push(format!("{mode:?}/{name}: {error}")),
+                Ok(actual) => {
+                    let max = actual
+                        .as_raw()
+                        .iter()
+                        .zip(expected.as_raw())
+                        .map(|(a, b)| a.abs_diff(*b))
+                        .max()
+                        .unwrap_or(0);
+                    if max > 2 {
+                        failures.push(format!("{mode:?}/{name}: differs by {max}"));
+                    }
                 }
             }
         }

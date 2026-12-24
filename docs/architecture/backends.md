@@ -64,8 +64,7 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
   - `rust-motion doctor` and `rust-motion inspect --backends` show the adapter, graphics API, device type and driver.
 - **Per-frame CPU fallback**: scenes the GPU path does not implement are rendered by the CPU rasterizer on worker threads while later frames continue, and the frames reach the encoder in order. Every such frame is counted (`cpu_fallback_frames` in the render statistics) with the last reason available as `last_cpu_fallback_reason()`. A scene (or bounded halo-aware CPU island) uses the CPU when it contains any of:
   - a layer filter outside the capability matrix (for example `Inpaint` or `WasmPlugin`). The filters that still need the CPU are pinned in `wgpu_backend/coverage_tests.rs`;
-  - a `Dissolve` layer, or a `Shader` inside a layer, group or track matte;
-  - a blend mode outside the 25 W3C/PSD GPU modes (for example legacy custom modes);
+  - a `Shader` inside a layer, group or track matte;
   - a frame larger than the adapter's maximum texture size.
   A scene that falls back on every frame renders at CPU speed, and on the GPU path those frames use worker threads instead of the native backend's frame-parallel renderer, so `--backend native` can be faster for such compositions. Check `cpu_fallback_frames` before choosing.
 - **Fallback categories**: `WgpuBackend::fallback_breakdown()` counts whole-frame fallbacks as `texture_limit`, `offscreen_composite` or `unsupported_content`. Frames that render on the GPU with a bounded CPU island are counted apart, in `cpu_island_frames()`. With `--json`, a GPU render adds a `gpu` object to the result: the adapter, `gpu_frames`, `cpu_fallback_frames`, the breakdown under `fallback`, the last reason, and the island counts.

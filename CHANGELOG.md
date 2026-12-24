@@ -12,6 +12,8 @@
 
 ### Added
 
+- **`Dissolve` layers on the GPU**: they used the CPU. Both renderers composite them with the `Normal` formula, without dithering.
+
 - **Wide box blurs on the GPU**: a `BoxBlur` of a scene runs on `wgpu` up to a radius of 2000; above 128 it used the CPU.
 
 - **Nested layers, groups and track mattes on the GPU**: a layer with effects inside a group or another layer, a track matte of layers, a layer used as a mask, a photo filter on a layer of one shape, and a second path mask or path clip in a frame now render with `wgpu` passes. Each composites on a surface of its own, as on the CPU reference; before, such frames used the CPU.
