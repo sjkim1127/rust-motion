@@ -964,19 +964,13 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                                 crate::vfx::DisplacementWrap::Clamp
                             };
                             let has_map = params.get(7).copied().unwrap_or(0.0) >= 0.5;
-                            let map_source = if has_map && params.len() > DISPLACEMENT_HEADER_LEN {
-                                let mut bytes = Vec::with_capacity(
-                                    (params.len() - DISPLACEMENT_HEADER_LEN) * 2,
-                                );
-                                for &v in &params[DISPLACEMENT_HEADER_LEN..] {
-                                    let u = v.clamp(0.0, 65535.0) as u16;
-                                    bytes.push((u & 0xff) as u8);
-                                    bytes.push((u >> 8) as u8);
-                                }
-                                Some(bytes)
-                            } else {
-                                None
-                            };
+                            let map_source = (has_map && params.len() > DISPLACEMENT_HEADER_LEN)
+                                .then(|| {
+                                    params[DISPLACEMENT_HEADER_LEN..]
+                                        .iter()
+                                        .flat_map(|word| word.to_bits().to_le_bytes())
+                                        .collect()
+                                });
                             crate::vfx::apply_displacement_map(
                                 &mut tmp,
                                 &crate::vfx::DisplacementMap {

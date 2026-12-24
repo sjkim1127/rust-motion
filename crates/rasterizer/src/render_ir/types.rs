@@ -53,6 +53,7 @@ pub(crate) const KERNEL_HALATION_BLUR: &str = "halation_blur";
 pub(crate) const KERNEL_HALATION_BLEND: &str = "halation_blend";
 
 /// Header length in `f32` elements for [`KERNEL_DISPLACEMENT_MAP`] parameters.
+/// The map follows it, four bytes per element, as raw bits.
 pub(crate) const DISPLACEMENT_HEADER_LEN: usize = 8;
 
 /// Mode selectors passed as `params[0]` for [`KERNEL_DISTORT`].

@@ -3316,3 +3316,26 @@ fn a_shader_that_does_not_compile_is_an_error() {
     };
     gpu.render_frame(&scene, &config).unwrap();
 }
+
+/// A map with more than 4 MiB of bytes, as a map the size of a video frame has.
+#[test]
+fn gpu_large_displacement_maps_match_the_cpu() {
+    use crate::vfx::{DisplacementChannel, DisplacementWrap};
+    let (width, height) = (1280u32, 960u32);
+    let map: Vec<u8> = (0..width * height)
+        .flat_map(|i| {
+            let (x, y) = (i % width, i / width);
+            [(x * 255 / width) as u8, (y * 255 / height) as u8, 128, 255]
+        })
+        .collect();
+    assert_full_canvas_filter_parity(vec![SceneFilter::DisplacementMap {
+        channel_x: DisplacementChannel::Red,
+        channel_y: DisplacementChannel::Green,
+        max_horizontal: 24.0,
+        max_vertical: 16.0,
+        wrap_mode: DisplacementWrap::Wrap,
+        map_source: Some(map),
+        map_width: width,
+        map_height: height,
+    }]);
+}

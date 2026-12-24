@@ -912,16 +912,10 @@ impl WgpuBackend {
                             let max_h = params.get(5).copied().unwrap_or(0.0);
                             let max_v = params.get(6).copied().unwrap_or(0.0);
                             let has_map = params.get(7).copied().unwrap_or(0.0) >= 0.5;
-                            let mut map_words = Vec::new();
-                            if has_map && params.len() > DISPLACEMENT_HEADER_LEN {
-                                let pairs = &params[DISPLACEMENT_HEADER_LEN..];
-                                map_words.reserve(pairs.len() / 2);
-                                for chunk in pairs.chunks_exact(2) {
-                                    let lo = chunk[0].clamp(0.0, 65535.0) as u32;
-                                    let hi = chunk[1].clamp(0.0, 65535.0) as u32;
-                                    map_words.push(lo | (hi << 16));
-                                }
-                            }
+                            let map_words: &[u32] = match params.get(DISPLACEMENT_HEADER_LEN..) {
+                                Some(words) if has_map => bytemuck::cast_slice(words),
+                                _ => &[],
+                            };
                             self.encode_displacement_map_compute(
                                 &mut encoder,
                                 &src_surf.view,
@@ -935,7 +929,7 @@ impl WgpuBackend {
                                 wrap,
                                 max_h,
                                 max_v,
-                                &map_words,
+                                map_words,
                             );
                         }
                         KERNEL_OPTICAL_GLOW_EXTRACT => {

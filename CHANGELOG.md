@@ -12,6 +12,8 @@
 
 ### Added
 
+- **Large displacement maps on the GPU**: a `DisplacementMap` filter with a `map_source` over 4 MiB, such as a map the size of a video frame, used the CPU. `wgpu` now takes maps up to 128 MiB, which holds an 8K RGBA map.
+
 - **Shaders anywhere on the GPU**: a `Shader` inside a layer, group, mask or track matte now runs its WGSL on the `wgpu` backend; before, such frames used the CPU, which draws a placeholder gradient instead of running the source. Shaders are no longer read back to the CPU to be composited, and the GPU-native frame sinks accept them.
 
 - **`Dissolve` layers on the GPU**: they used the CPU. Both renderers composite them with the `Normal` formula, without dithering.

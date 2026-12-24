@@ -378,6 +378,30 @@ pub(crate) fn required_capabilities_for_nodes(nodes: &[SceneNode]) -> Capability
     caps
 }
 
+/// The largest map bound to the displacement kernel: the storage binding every
+/// adapter offers, which holds an 8K map.
+const MAX_DISPLACEMENT_MAP_BYTES: u64 = 128 * 1024 * 1024;
+
+/// The part of a displacement map that is sampled, as the words the kernel
+/// reads. `None` if it holds no whole pixel or is too large to bind.
+fn displacement_map_words(bytes: &[u8], width: u32, height: u32) -> Option<Vec<f32>> {
+    // A side of zero stands for the side of the canvas.
+    let sampled = if width == 0 || height == 0 {
+        bytes.len() as u64
+    } else {
+        (bytes.len() as u64).min(u64::from(width) * u64::from(height) * 4)
+    };
+    if !(4..=MAX_DISPLACEMENT_MAP_BYTES).contains(&sampled) {
+        return None;
+    }
+    Some(
+        bytes[..sampled as usize]
+            .chunks_exact(4)
+            .map(|word| f32::from_bits(u32::from_le_bytes([word[0], word[1], word[2], word[3]])))
+            .collect(),
+    )
+}
+
 enum GpuLayerFilter {
     /// Consecutive colour filters that share a kernel. `params` is filled once
     /// the layer is known to need an offscreen surface.
@@ -435,7 +459,8 @@ enum GpuLayerFilter {
         max_h: f32,
         max_v: f32,
         has_map: bool,
-        packed_pairs: Vec<f32>,
+        /// The map, four bytes per element, as raw bits.
+        map_words: Vec<f32>,
     },
     OpticalGlow {
         threshold: f32,
@@ -806,16 +831,11 @@ fn parse_gpu_layer_filters(
                     crate::vfx::DisplacementChannel::Alpha => 3,
                     crate::vfx::DisplacementChannel::Luminance => 4,
                 };
-                let (has_map, packed_pairs) = match map_source {
-                    Some(bytes) if bytes.len() >= 4 && bytes.len() <= 4 * 1024 * 1024 => {
-                        let mut pairs = Vec::with_capacity(bytes.len() / 2);
-                        for chunk in bytes.chunks_exact(2) {
-                            let u = u16::from_le_bytes([chunk[0], chunk[1]]);
-                            pairs.push(f32::from(u));
-                        }
-                        (true, pairs)
+                let (has_map, map_words) = match map_source {
+                    Some(bytes) => {
+                        let words = displacement_map_words(bytes, *map_width, *map_height)?;
+                        (true, words)
                     }
-                    Some(_) => return None,
                     None => (false, Vec::new()),
                 };
                 compute_filters.push(GpuLayerFilter::DisplacementMap {
@@ -827,7 +847,7 @@ fn parse_gpu_layer_filters(
                     max_h: *max_horizontal,
                     max_v: *max_vertical,
                     has_map,
-                    packed_pairs,
+                    map_words,
                 });
             }
             SceneFilter::OpticalGlow {
@@ -2916,7 +2936,7 @@ fn emit_layer_effects(
                 max_h,
                 max_v,
                 has_map,
-                packed_pairs,
+                map_words,
             } => {
                 let dm_res = graph.add_resource(ResourceDesc {
                     id: ResourceId(*next_res_id),
@@ -2932,7 +2952,7 @@ fn emit_layer_effects(
                 *next_res_id += 1;
                 let eff_mw = if map_w > 0 { map_w } else { canvas_w };
                 let eff_mh = if map_h > 0 { map_h } else { canvas_h };
-                let mut params = Vec::with_capacity(DISPLACEMENT_HEADER_LEN + packed_pairs.len());
+                let mut params = Vec::with_capacity(DISPLACEMENT_HEADER_LEN + map_words.len());
                 params.extend_from_slice(&[
                     eff_mw as f32,
                     eff_mh as f32,
@@ -2943,7 +2963,7 @@ fn emit_layer_effects(
                     max_v,
                     if has_map { 1.0 } else { 0.0 },
                 ]);
-                params.extend_from_slice(&packed_pairs);
+                params.extend_from_slice(&map_words);
                 let p_dm = PassId(*next_pass_id);
                 *next_pass_id += 1;
                 graph.add_pass(PassNode {
