@@ -1,4 +1,4 @@
-# ADR 0007: Custom shader output is outside the CPU oracle
+# ADR 0008: Custom shader output is outside the CPU oracle
 
 - Status: Accepted
 - Date: 2026-12-24
