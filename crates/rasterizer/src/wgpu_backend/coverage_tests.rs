@@ -677,7 +677,7 @@ fn photo_filter_variants() -> Vec<FilterParams> {
         undefined,
         seed: 11,
     };
-    vec![
+    let mut variants = vec![
         offset(UndefinedAreas::Repeat),
         offset(UndefinedAreas::Transparent),
         spherize(80.0, SpherizeMode::Normal),
@@ -724,7 +724,45 @@ fn photo_filter_variants() -> Vec<FilterParams> {
             ridges: 3.0,
             style: ZigZagStyle::AroundCenter,
         },
-    ]
+    ];
+    let noise = |distribution, monochromatic, seed| FilterParams::AddNoise {
+        amount: 60.0,
+        distribution,
+        monochromatic,
+        seed,
+    };
+    variants.extend([
+        noise(Distribution::Uniform, true, u32::MAX),
+        noise(Distribution::Gaussian, false, 0x9abc_def1),
+        FilterParams::TraceContour {
+            level: 77.5,
+            upper: false,
+        },
+        FilterParams::Pointillize {
+            cell_size: 11.0,
+            seed: u32::MAX - 5,
+            background: [0.5, 0.25, 0.75, 0.0],
+        },
+    ]);
+    for kind in [
+        MezzotintType::FineDots,
+        MezzotintType::MediumDots,
+        MezzotintType::CoarseDots,
+        MezzotintType::ShortLines,
+        MezzotintType::LongLines,
+        MezzotintType::ShortStrokes,
+        MezzotintType::MediumStrokes,
+        MezzotintType::LongStrokes,
+    ] {
+        variants.push(FilterParams::Mezzotint { kind, seed: 77 });
+    }
+    for mode in [DiffuseMode::DarkenOnly, DiffuseMode::LightenOnly] {
+        variants.push(FilterParams::Diffuse {
+            mode,
+            seed: u32::MAX,
+        });
+    }
+    variants
 }
 
 /// Every photo filter that has a GPU kernel, on flat tiles with mixed alphas.
@@ -817,11 +855,9 @@ fn photo_filters_that_still_use_the_cpu() {
     assert_cpu_list(
         cases,
         &[
-            "Add Noise",
             "Box Blur",
             "Color Halftone",
             "Crystallize",
-            "Diffuse",
             "Displace",
             "Dust & Scratches",
             "Extrude",
@@ -836,13 +872,11 @@ fn photo_filters_that_still_use_the_cpu() {
             "Lighting Effects",
             "Maximum",
             "Median",
-            "Mezzotint",
             "Minimum",
             "Mosaic",
             "Motion Blur",
             "Oil Paint",
             "Path Blur",
-            "Pointillize",
             "Radial Blur",
             "Reduce Noise",
             "Relight",
@@ -853,7 +887,6 @@ fn photo_filters_that_still_use_the_cpu() {
             "Surface Blur",
             "Tiles",
             "Tilt-Shift",
-            "Trace Contour",
             "Unsharp Mask",
             "Wind",
         ],

@@ -4,8 +4,8 @@
 //! the formulas of `rust_motion_algo`, which measures everything against the canvas.
 
 use rust_motion_algo::{
-    FilterParams, HsbModel, PolarMode, RippleSize, SpherizeMode, UndefinedAreas, WaveType,
-    ZigZagStyle,
+    DiffuseMode, Distribution, FilterParams, HsbModel, MezzotintType, PolarMode, RippleSize,
+    SpherizeMode, UndefinedAreas, WaveType, ZigZagStyle,
 };
 
 fn edge_code(undefined: UndefinedAreas) -> f32 {
@@ -14,6 +14,11 @@ fn edge_code(undefined: UndefinedAreas) -> f32 {
         UndefinedAreas::Repeat => 1.0,
         UndefinedAreas::Wrap => 2.0,
     }
+}
+
+/// A seed as two values that `f32` holds exactly.
+fn seed_halves(seed: u32) -> [f32; 2] {
+    [(seed & 0xffff) as f32, (seed >> 16) as f32]
 }
 
 /// The kernel parameters for `params`, or `None` if the filter has no GPU kernel.
@@ -172,6 +177,62 @@ pub(crate) fn encode_photo_filter(params: &FilterParams) -> Option<Vec<f32>> {
                 ZigZagStyle::PondRipples => 2.0,
             },
         ],
+        FilterParams::AddNoise {
+            amount,
+            distribution,
+            monochromatic,
+            seed,
+        } if amount.is_finite() => {
+            let mut values = vec![
+                19.0,
+                amount.max(0.0) / 100.0 * 0.5,
+                f32::from(u8::from(distribution == Distribution::Gaussian)),
+                f32::from(u8::from(monochromatic)),
+            ];
+            values.extend(seed_halves(seed));
+            values
+        }
+        FilterParams::Mezzotint { kind, seed } => {
+            let kind = match kind {
+                MezzotintType::FineDots => 0.0,
+                MezzotintType::MediumDots => 1.0,
+                MezzotintType::GrainyDots => 2.0,
+                MezzotintType::CoarseDots => 3.0,
+                MezzotintType::ShortLines => 4.0,
+                MezzotintType::MediumLines => 5.0,
+                MezzotintType::LongLines => 6.0,
+                MezzotintType::ShortStrokes => 7.0,
+                MezzotintType::MediumStrokes => 8.0,
+                MezzotintType::LongStrokes => 9.0,
+            };
+            let mut values = vec![20.0, kind];
+            values.extend(seed_halves(seed));
+            values
+        }
+        FilterParams::Diffuse { mode, seed } => {
+            let mode = match mode {
+                DiffuseMode::Normal => 0.0,
+                DiffuseMode::DarkenOnly => 1.0,
+                DiffuseMode::LightenOnly => 2.0,
+                DiffuseMode::Anisotropic => 3.0,
+            };
+            let mut values = vec![21.0, mode];
+            values.extend(seed_halves(seed));
+            values
+        }
+        FilterParams::TraceContour { level, upper } if level.is_finite() => {
+            vec![22.0, level.clamp(0.0, 255.0), f32::from(u8::from(upper))]
+        }
+        FilterParams::Pointillize {
+            cell_size,
+            seed,
+            background,
+        } if finite(&background) && cell_size.is_finite() => {
+            let mut values = vec![23.0, cell_size.max(2.0)];
+            values.extend(seed_halves(seed));
+            values.extend(background);
+            values
+        }
         _ => return None,
     };
     Some(values)

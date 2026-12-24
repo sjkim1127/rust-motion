@@ -507,6 +507,195 @@ fn zigzag(p: vec2<f32>, half: vec2<f32>) -> vec2<f32> {
     return half + max(r + radial, 0.0) * vec2<f32>(cos(theta), sin(theta));
 }
 
+// The seed stored as two halves from `values[at]`.
+fn seed_at(at: u32) -> u32 {
+    return u32(values[at]) | (u32(values[at + 1u]) << 16u);
+}
+
+// The per-lattice-point random number of `rust_motion_algo`'s noise filters.
+fn hash01(x: i32, y: i32, c: u32, seed: u32) -> f32 {
+    var h = (bitcast<u32>(x) * 0x8da6b343u) ^ (bitcast<u32>(y) * 0xd8163841u)
+        ^ (c * 0xcb1ab31fu) ^ (seed * 0x9e3779b9u);
+    h ^= h >> 16u;
+    h *= 0x7feb352du;
+    h ^= h >> 15u;
+    h *= 0x846ca68bu;
+    h ^= h >> 16u;
+    return f32(h >> 8u) / 16777216.0;
+}
+
+fn add_noise(p: vec2<i32>) -> vec4<f32> {
+    var pixel = texel(p);
+    if pixel.a <= 0.0 {
+        return pixel;
+    }
+    let amount = values[1];
+    let gaussian = values[2] > 0.5;
+    let mono = values[3] > 0.5;
+    let seed = seed_at(4u);
+    for (var c = 0u; c < 3u; c++) {
+        let channel = select(c, 0u, mono);
+        var noise: f32;
+        if gaussian {
+            let u1 = max(hash01(p.x, p.y, channel * 2u + 101u, seed), 1e-7);
+            let u2 = hash01(p.x, p.y, channel * 2u + 102u, seed);
+            noise = sqrt(-2.0 * log(u1)) * cos(TAU * u2) * amount * 0.5;
+        } else {
+            noise = (hash01(p.x, p.y, channel, seed) - 0.5) * 2.0 * amount;
+        }
+        pixel[c] += noise;
+    }
+    return pixel;
+}
+
+fn floor_div(a: i32, b: i32) -> i32 {
+    let q = a / b;
+    if a % b < 0 {
+        return q - 1;
+    }
+    return q;
+}
+
+fn mezzo_lines(p: vec2<i32>, c: u32, seed: u32, len: i32) -> f32 {
+    let phase = i32(hash01(0, p.y, c + 40u, seed) * f32(len));
+    return hash01(floor_div(p.x + phase, len), p.y, c, seed);
+}
+
+fn mezzo_strokes(p: vec2<i32>, c: u32, seed: u32, len: i32) -> f32 {
+    let d = p.x - p.y;
+    let phase = i32(hash01(d, 0, c + 50u, seed) * f32(len));
+    return hash01(floor_div(p.x + p.y + phase, len), d, c + 60u, seed);
+}
+
+fn mezzo_threshold(p: vec2<i32>, c: u32, seed: u32) -> f32 {
+    switch u32(values[1]) {
+        case 0u: { return hash01(p.x, p.y, c, seed); }
+        case 1u: { return hash01(p.x / 2, p.y / 2, c, seed); }
+        case 2u: {
+            return 0.5 * hash01(p.x, p.y, c, seed) + 0.5 * hash01(p.x / 3, p.y / 3, c + 7u, seed);
+        }
+        case 3u: { return hash01(p.x / 3, p.y / 3, c, seed); }
+        case 4u: { return mezzo_lines(p, c, seed, 6); }
+        case 5u: { return mezzo_lines(p, c, seed, 14); }
+        case 6u: { return mezzo_lines(p, c, seed, 32); }
+        case 7u: { return mezzo_strokes(p, c, seed, 5); }
+        case 8u: { return mezzo_strokes(p, c, seed, 10); }
+        default: { return mezzo_strokes(p, c, seed, 20); }
+    }
+}
+
+fn mezzotint(p: vec2<i32>) -> vec4<f32> {
+    var pixel = texel(p);
+    let seed = seed_at(2u);
+    for (var c = 0u; c < 3u; c++) {
+        pixel[c] = select(0.0, 1.0, pixel[c] > mezzo_threshold(p, c, seed));
+    }
+    return pixel;
+}
+
+fn ring(i: u32) -> vec2<i32> {
+    switch i {
+        case 0u: { return vec2<i32>(1, 0); }
+        case 1u: { return vec2<i32>(1, 1); }
+        case 2u: { return vec2<i32>(0, 1); }
+        case 3u: { return vec2<i32>(-1, 1); }
+        case 4u: { return vec2<i32>(-1, 0); }
+        case 5u: { return vec2<i32>(-1, -1); }
+        case 6u: { return vec2<i32>(0, -1); }
+        default: { return vec2<i32>(1, -1); }
+    }
+}
+
+fn diffuse(p: vec2<i32>) -> vec4<f32> {
+    let mode = u32(values[1]);
+    let seed = seed_at(2u);
+    let pixel = texel(p);
+    let own = luma(pixel.rgb);
+    if mode == 3u {
+        // Anisotropic: move half way to the most similar neighbour.
+        let start = u32(hash01(p.x, p.y, 3u, seed) * 8.0);
+        var best = 3.4e38;
+        var step = vec2<i32>(0);
+        for (var k = 0u; k < 8u; k++) {
+            let candidate = ring((start + k) % 8u);
+            let difference = abs(luma(clamped(p + candidate).rgb) - own);
+            if difference < best {
+                best = difference;
+                step = candidate;
+            }
+        }
+        return 0.5 * (pixel + clamped(p + step));
+    }
+    let dx = i32(hash01(p.x, p.y, 1u, seed) * 3.0) - 1;
+    let dy = i32(hash01(p.x, p.y, 2u, seed) * 3.0) - 1;
+    let other = clamped(p + vec2<i32>(dx, dy));
+    if other.a <= 0.0 && pixel.a > 0.0 && mode != 0u {
+        return pixel;
+    }
+    if (mode == 1u && !(luma(other.rgb) < own)) || (mode == 2u && !(luma(other.rgb) > own)) {
+        return pixel;
+    }
+    return other;
+}
+
+// Whether a channel is above the level, compared in bytes so that it is exact.
+fn above(p: vec2<i32>, c: u32) -> bool {
+    return floor(clamped(p)[c] * 255.0 + 0.5) > values[1];
+}
+
+fn trace_contour(p: vec2<i32>) -> vec4<f32> {
+    let upper = values[2] > 0.5;
+    var pixel = texel(p);
+    for (var c = 0u; c < 3u; c++) {
+        let me = above(p, c);
+        let line = me == upper
+            && (above(p + vec2<i32>(1, 0), c) != me || above(p + vec2<i32>(-1, 0), c) != me
+                || above(p + vec2<i32>(0, 1), c) != me || above(p + vec2<i32>(0, -1), c) != me);
+        pixel[c] = select(1.0, 0.0, line);
+    }
+    return pixel;
+}
+
+// One jittered dot per cell over the background colour.
+fn pointillize(p: vec2<i32>) -> vec4<f32> {
+    let cell = values[1];
+    let seed = seed_at(2u);
+    let background = vec4<f32>(values[4], values[5], values[6], values[7]);
+    let at = vec2<f32>(p) + vec2<f32>(0.5);
+    let home = vec2<i32>(floor(at / cell));
+    var found = false;
+    var depth = 0.0;
+    var winner = vec2<i32>(0);
+    var site = vec2<f32>(0.0);
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let g = home + vec2<i32>(dx, dy);
+            let jitter = vec2<f32>(hash01(g.x, g.y, 11u, seed), hash01(g.x, g.y, 12u, seed));
+            let point = (vec2<f32>(g) + vec2<f32>(0.1) + 0.8 * jitter) * cell;
+            let radius = cell * (0.45 + 0.35 * hash01(g.x, g.y, 13u, seed));
+            let inside = radius - distance(point, at);
+            if inside > -0.5 && (!found || inside > depth) {
+                found = true;
+                depth = inside;
+                winner = g;
+                site = point;
+            }
+        }
+    }
+    let original = texel(p).a;
+    var result = vec4<f32>(background.rgb, max(original, min(background.a, 1.0)));
+    if found {
+        var dot_color = clamped(vec2<i32>(floor(site)));
+        let j = (hash01(winner.x, winner.y, 17u, seed) - 0.5) * 0.08;
+        dot_color = vec4<f32>(
+            clamp(dot_color.rgb + vec3<f32>(j), vec3<f32>(0.0), vec3<f32>(1.0)),
+            dot_color.a,
+        );
+        result += (dot_color - result) * clamp(depth + 0.5, 0.0, 1.0);
+    }
+    return result;
+}
+
 fn filtered(p: vec2<i32>) -> vec4<f32> {
     let centre = vec2<f32>(p) + vec2<f32>(0.5);
     let half = vec2<f32>(canvas()) / 2.0;
@@ -532,6 +721,11 @@ fn filtered(p: vec2<i32>) -> vec4<f32> {
         case 16u: { return custom(p); }
         case 17u: { return bilinear(shear(centre, half), u32(values[1])); }
         case 18u: { return bilinear(zigzag(centre, half), EDGE_REPEAT); }
+        case 19u: { return add_noise(p); }
+        case 20u: { return mezzotint(p); }
+        case 21u: { return diffuse(p); }
+        case 22u: { return trace_contour(p); }
+        case 23u: { return pointillize(p); }
         default: { return texel(p); }
     }
 }
