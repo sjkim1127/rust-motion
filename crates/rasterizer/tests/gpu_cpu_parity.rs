@@ -197,10 +197,12 @@ fn unsupported_filter_scene(frame: u32) -> Scene {
     Scene {
         nodes: vec![
             background(),
+            // Content-aware fill stays on the CPU.
             layer(
-                vec![SceneFilter::PhotoFilter(Box::new(
-                    rust_motion_algo::FilterParams::Pinch { amount: 25.0 },
-                ))],
+                vec![SceneFilter::Inpaint {
+                    hole_rect: [0.15, 0.25, 0.05, 0.05],
+                    patch_radius: 3,
+                }],
                 frame,
             ),
         ],

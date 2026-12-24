@@ -14,7 +14,6 @@ impl WgpuBackend {
         let height = submission.height;
         let sampling_fps = submission.sampling_fps;
         let slot = submission.slot;
-        let shader_suffix = submission.shader_suffix;
         let readback = submission.readback;
         let device = &self.ctx.device;
         let queue = &self.ctx.queue;
@@ -113,6 +112,16 @@ impl WgpuBackend {
                 DrawCommand::AnimatedStroke { key, image, .. } => {
                     (self.gpu_pixels(key, image)?, ImageFit::Fill)
                 }
+                DrawCommand::Shader {
+                    source,
+                    time,
+                    params,
+                    size,
+                    ..
+                } => (
+                    self.gpu_shader(&mut encoder, source, *time, *params, *size)?,
+                    ImageFit::Fill,
+                ),
                 DrawCommand::Text { entry, .. } => {
                     let (atlas_snapshot, _) = text_atlas
                         .as_ref()
@@ -253,7 +262,8 @@ impl WgpuBackend {
                     | DrawCommand::Emoji { .. }
                     | DrawCommand::AudioVisualizer { .. }
                     | DrawCommand::AnimatedStroke { .. }
-                    | DrawCommand::Text { .. } => None,
+                    | DrawCommand::Text { .. }
+                    | DrawCommand::Shader { .. } => None,
                 })
                 .collect();
 
@@ -403,7 +413,8 @@ impl WgpuBackend {
                         | DrawCommand::Emoji { .. }
                         | DrawCommand::AudioVisualizer { .. }
                         | DrawCommand::AnimatedStroke { .. }
-                        | DrawCommand::Text { .. } => {
+                        | DrawCommand::Text { .. }
+                        | DrawCommand::Shader { .. } => {
                             if matches!(commands[i], DrawCommand::Text { .. }) {
                                 let (_, atlas_resource) = text_atlas
                                     .as_ref()
@@ -448,60 +459,6 @@ impl WgpuBackend {
                 })],
                 ..Default::default()
             });
-        }
-
-        if let Some(shader_nodes) = shader_suffix {
-            for node in shader_nodes {
-                let SceneNode::Shader {
-                    x,
-                    y,
-                    w,
-                    h,
-                    source,
-                    time,
-                    params,
-                    opacity,
-                } = node
-                else {
-                    return Err(RasterError::Scene(
-                        "GPU shader suffix contains a non-shader node".into(),
-                    ));
-                };
-                if ![*x, *y, *w, *h, *time, *opacity]
-                    .iter()
-                    .all(|value| value.is_finite())
-                    || !(*opacity >= 0.0 && *opacity <= 1.0)
-                    || *x < 0.0
-                    || *y < 0.0
-                    || *w <= 0.0
-                    || *h <= 0.0
-                    || *x + *w > width as f32
-                    || *y + *h > height as f32
-                {
-                    return Err(RasterError::Scene(
-                        "invalid GPU shader suffix region".into(),
-                    ));
-                }
-                let shader_source = shader_source_with_opacity(source, *opacity);
-                self.shader_runner.render_into_region(
-                    &mut encoder,
-                    resolve_view,
-                    crate::shader::ShaderRenderRegion {
-                        target_width: width,
-                        target_height: height,
-                        x: *x,
-                        y: *y,
-                        width: *w,
-                        height: *h,
-                    },
-                    crate::shader::ShaderRenderParams {
-                        time: *time,
-                        params: *params,
-                        source: &shader_source,
-                        load: wgpu::LoadOp::Load,
-                    },
-                )?;
-            }
         }
 
         let readback_buf = readback.then(|| slot.readback(device));

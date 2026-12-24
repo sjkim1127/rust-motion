@@ -42,6 +42,19 @@ impl Default for LowerOptions {
     }
 }
 
+mod tree;
+
+/// The opacity a layer composites with, as the CPU reference computes it: a
+/// transparent layer or surroundings draw nothing, and the product of the two
+/// saturates at one.
+pub(crate) fn layer_opacity(inherited: f32, own: f32) -> f32 {
+    if inherited <= 0.0 || own <= 0.0 {
+        0.0
+    } else {
+        (inherited * own).min(1.0)
+    }
+}
+
 /// Canonical GPU shader blend code for a [`BlendMode`], shared by lowering,
 /// inline compilation, and offscreen `PassOp::Composite`.
 ///
@@ -49,7 +62,9 @@ impl Default for LowerOptions {
 /// implemented in the GPU shaders, and `None` for modes requiring CPU fallback.
 pub(crate) fn gpu_blend_mode_code(mode: BlendMode) -> Option<u32> {
     match mode {
-        BlendMode::Normal => Some(0),
+        // The CPU reference does not dither Dissolve; it composites with the
+        // Normal formula.
+        BlendMode::Normal | BlendMode::Dissolve => Some(0),
         BlendMode::Multiply => Some(1),
         BlendMode::Screen => Some(2),
         BlendMode::Darken => Some(3),
@@ -77,11 +92,6 @@ pub(crate) fn gpu_blend_mode_code(mode: BlendMode) -> Option<u32> {
         BlendMode::Luminosity => Some(25),
         _ => None,
     }
-}
-
-/// Whether inline opacity rewriting is supported for an expression-style WGSL shader snippet.
-pub(crate) fn shader_inline_opacity_supported(source: &str) -> bool {
-    !source.contains("@fragment") && source.contains("return ")
 }
 
 /// Texture children can carry the layer opacity directly on their GPU
@@ -368,6 +378,30 @@ pub(crate) fn required_capabilities_for_nodes(nodes: &[SceneNode]) -> Capability
     caps
 }
 
+/// The largest map bound to the displacement kernel: the storage binding every
+/// adapter offers, which holds an 8K map.
+const MAX_DISPLACEMENT_MAP_BYTES: u64 = 128 * 1024 * 1024;
+
+/// The part of a displacement map that is sampled, as the words the kernel
+/// reads. `None` if it holds no whole pixel or is too large to bind.
+fn displacement_map_words(bytes: &[u8], width: u32, height: u32) -> Option<Vec<f32>> {
+    // A side of zero stands for the side of the canvas.
+    let sampled = if width == 0 || height == 0 {
+        bytes.len() as u64
+    } else {
+        (bytes.len() as u64).min(u64::from(width) * u64::from(height) * 4)
+    };
+    if !(4..=MAX_DISPLACEMENT_MAP_BYTES).contains(&sampled) {
+        return None;
+    }
+    Some(
+        bytes[..sampled as usize]
+            .chunks_exact(4)
+            .map(|word| f32::from_bits(u32::from_le_bytes([word[0], word[1], word[2], word[3]])))
+            .collect(),
+    )
+}
+
 enum GpuLayerFilter {
     /// Consecutive colour filters that share a kernel. `params` is filled once
     /// the layer is known to need an offscreen surface.
@@ -425,7 +459,8 @@ enum GpuLayerFilter {
         max_h: f32,
         max_v: f32,
         has_map: bool,
-        packed_pairs: Vec<f32>,
+        /// The map, four bytes per element, as raw bits.
+        map_words: Vec<f32>,
     },
     OpticalGlow {
         threshold: f32,
@@ -450,6 +485,10 @@ enum GpuLayerFilter {
 /// Fold `Opacity` filters into a single multiplier and lower any sequence of
 /// GPU compute filters (`Blur`, `BoxBlur`, `Lut3D`) in authored order.
 /// Returns `None` if any filter is unsupported or has invalid parameters.
+/// The widest box blur the sliding-window kernel takes: the limit of
+/// Photoshop's dialog. Its cost per pixel barely depends on the radius.
+const MAX_BOX_BLUR_RADIUS: f32 = 2000.0;
+
 fn parse_gpu_layer_filters(
     filters: &[SceneFilter],
     opts: &LowerOptions,
@@ -495,9 +534,7 @@ fn parse_gpu_layer_filters(
                     });
                 }
             }
-            SceneFilter::BoxBlur { radius }
-                if radius.is_finite() && (0.0..=128.0).contains(radius) =>
-            {
+            SceneFilter::BoxBlur { radius } if (0.0..=MAX_BOX_BLUR_RADIUS).contains(radius) => {
                 if !opts.capabilities.contains(CapabilityFlags::COMPUTE_PASS) {
                     return None;
                 }
@@ -794,16 +831,11 @@ fn parse_gpu_layer_filters(
                     crate::vfx::DisplacementChannel::Alpha => 3,
                     crate::vfx::DisplacementChannel::Luminance => 4,
                 };
-                let (has_map, packed_pairs) = match map_source {
-                    Some(bytes) if bytes.len() >= 4 && bytes.len() <= 4 * 1024 * 1024 => {
-                        let mut pairs = Vec::with_capacity(bytes.len() / 2);
-                        for chunk in bytes.chunks_exact(2) {
-                            let u = u16::from_le_bytes([chunk[0], chunk[1]]);
-                            pairs.push(f32::from(u));
-                        }
-                        (true, pairs)
+                let (has_map, map_words) = match map_source {
+                    Some(bytes) => {
+                        let words = displacement_map_words(bytes, *map_width, *map_height)?;
+                        (true, words)
                     }
-                    Some(_) => return None,
                     None => (false, Vec::new()),
                 };
                 compute_filters.push(GpuLayerFilter::DisplacementMap {
@@ -815,7 +847,7 @@ fn parse_gpu_layer_filters(
                     max_h: *max_horizontal,
                     max_v: *max_vertical,
                     has_map,
-                    packed_pairs,
+                    map_words,
                 });
             }
             SceneFilter::OpticalGlow {
@@ -965,74 +997,72 @@ fn gpu_offscreen_children_supported(nodes: &[SceneNode], opts: &LowerOptions) ->
     }
     if !has_noise {
         let child_caps = required_capabilities_for_nodes(nodes);
-        if child_caps.contains(CapabilityFlags::SHADER_PASS)
-            || !child_caps.missing(opts.capabilities).is_empty()
-        {
+        if !child_caps.missing(opts.capabilities).is_empty() {
             return false;
         }
     }
-    nodes.iter().all(|node| match node {
-        SceneNode::FractalNoise {
-            x,
-            y,
-            w,
-            h,
-            opacity,
-            ..
-        } => {
-            opts.capabilities
-                .contains(CapabilityFlags::PROCEDURAL_NOISE)
-                && [*x, *y, *w, *h, *opacity].iter().all(|v| v.is_finite())
-        }
-        SceneNode::Group { children, .. } | SceneNode::NullObject { children, .. } => {
-            gpu_offscreen_children_supported(children, opts)
-        }
-        SceneNode::Layer {
-            opacity,
-            blend_mode,
-            clip,
-            mask,
-            filters,
-            shadow: None,
-            children,
-            ..
-        } => {
-            let child_has_noise = nodes_contain_fractal_noise(children);
-            opacity.is_finite()
-                && (0.0..=1.0).contains(opacity)
-                && gpu_blend_mode_code(*blend_mode).is_some()
-                && clip.is_none()
-                && mask.is_none()
-                && (if child_has_noise {
-                    filters.is_empty()
-                } else {
-                    crate::render_ir::validate::layer_has_only_gpu_basic_effects(node)
-                        && inline_effects_exact(filters, children)
-                        && (if *blend_mode == BlendMode::Normal {
-                            *opacity >= 1.0
-                                || gpu_normal_texture_layer_supported(
-                                    children,
-                                    Transform::identity(),
-                                )
-                                || gpu_inline_blend_children(children)
-                        } else {
-                            filters.iter().all(|f| {
-                                matches!(
-                                    f,
-                                    SceneFilter::Opacity { amount }
-                                        if amount.is_finite() && (0.0..=1.0).contains(amount)
-                                )
-                            }) && gpu_inline_blend_children(children)
-                        })
-                })
-                && gpu_offscreen_children_supported(children, opts)
-        }
-        SceneNode::Layer { .. } => false,
-        other => {
-            let c = required_capabilities_for_nodes(std::slice::from_ref(other));
-            !c.contains(CapabilityFlags::SHADER_PASS) && c.missing(opts.capabilities).is_empty()
-        }
-    })
+    tree::path_masks(nodes) <= 1
+        && nodes.iter().all(tree::inline_exact)
+        && nodes.iter().all(|node| match node {
+            SceneNode::FractalNoise {
+                x,
+                y,
+                w,
+                h,
+                opacity,
+                ..
+            } => {
+                opts.capabilities
+                    .contains(CapabilityFlags::PROCEDURAL_NOISE)
+                    && [*x, *y, *w, *h, *opacity].iter().all(|v| v.is_finite())
+            }
+            SceneNode::Group { children, .. } | SceneNode::NullObject { children, .. } => {
+                gpu_offscreen_children_supported(children, opts)
+            }
+            SceneNode::Layer {
+                opacity,
+                blend_mode,
+                clip,
+                mask,
+                filters,
+                shadow: None,
+                children,
+                ..
+            } => {
+                let child_has_noise = nodes_contain_fractal_noise(children);
+                opacity.is_finite()
+                    && gpu_blend_mode_code(*blend_mode).is_some()
+                    && clip.is_none()
+                    && mask.is_none()
+                    && (if child_has_noise {
+                        filters.is_empty()
+                    } else {
+                        crate::render_ir::validate::layer_has_only_gpu_basic_effects(node)
+                            && inline_effects_exact(filters, children)
+                            && (if *blend_mode == BlendMode::Normal {
+                                *opacity >= 1.0
+                                    || gpu_normal_texture_layer_supported(
+                                        children,
+                                        Transform::identity(),
+                                    )
+                                    || gpu_inline_blend_children(children)
+                            } else {
+                                filters.iter().all(|f| {
+                                    matches!(
+                                        f,
+                                        SceneFilter::Opacity { amount }
+                                            if amount.is_finite() && (0.0..=1.0).contains(amount)
+                                    )
+                                }) && gpu_inline_blend_children(children)
+                            })
+                    })
+                    && gpu_offscreen_children_supported(children, opts)
+            }
+            SceneNode::Layer { .. } => false,
+            other => required_capabilities_for_nodes(std::slice::from_ref(other))
+                .missing(opts.capabilities)
+                .is_empty(),
+        })
 }
 
 fn resolve_lut3d_for_gpu(cube_content: &str) -> Option<crate::lut3d::Lut3d> {
@@ -1114,6 +1144,57 @@ fn mask_mode_code(mode: crate::scene::MaskMode) -> f32 {
     }
 }
 
+/// `Some(None)` for no shadow, `None` for one the GPU cannot draw.
+fn shadow_parts(
+    shadow: Option<&crate::scene::SceneShadow>,
+    opts: &LowerOptions,
+) -> Option<Option<GpuShadowParts>> {
+    let Some(s) = shadow else {
+        return Some(None);
+    };
+    if !opts
+        .capabilities
+        .contains(CapabilityFlags::EXTENDED_KERNELS)
+        || !s.blur_sigma.is_finite()
+        || !(0.0..=100.0).contains(&s.blur_sigma)
+        || !s.offset_x.is_finite()
+        || !s.offset_y.is_finite()
+    {
+        return None;
+    }
+    Some(Some(GpuShadowParts {
+        offset_x: s.offset_x.round(),
+        offset_y: s.offset_y.round(),
+        blur_radius: (s.blur_sigma * 1.5).ceil().clamp(0.0, 128.0) as u32,
+        color: [
+            f32::from(s.color.r) / 255.0,
+            f32::from(s.color.g) / 255.0,
+            f32::from(s.color.b) / 255.0,
+            f32::from(s.color.a) / 255.0,
+        ],
+    }))
+}
+
+/// Encode the parameters of the colour kernels, once the layer is known to need
+/// a surface of its own.
+fn fill_color_params(filters: &mut [GpuLayerFilter]) -> Option<()> {
+    for filter in filters {
+        if let GpuLayerFilter::Color {
+            class,
+            filters,
+            params,
+        } = filter
+        {
+            *params = match class {
+                ColorClass::Table => bake_channel_table(filters)?,
+                ColorClass::Point => encode_point_ops(filters),
+                ColorClass::Photo => photo_values(filters.first()?)?,
+            };
+        }
+    }
+    Some(())
+}
+
 struct GpuShadowParts {
     offset_x: f32,
     offset_y: f32,
@@ -1136,6 +1217,15 @@ struct GpuTrackMatteParts<'a> {
     target: &'a SceneNode,
     matte: &'a SceneNode,
     mode_code: f32,
+}
+
+fn matte_mode_code(mode: crate::scene::TrackMatteMode) -> f32 {
+    match mode {
+        crate::scene::TrackMatteMode::Alpha => MASK_MODE_ALPHA,
+        crate::scene::TrackMatteMode::AlphaInverted => MASK_MODE_ALPHA_INVERTED,
+        crate::scene::TrackMatteMode::Luma => MASK_MODE_LUMINANCE,
+        crate::scene::TrackMatteMode::LumaInverted => MASK_MODE_LUMINANCE_INVERTED,
+    }
 }
 
 fn gpu_track_matte_parts<'a>(
@@ -1161,12 +1251,7 @@ fn gpu_track_matte_parts<'a>(
     {
         return None;
     }
-    let mode_code = match mode {
-        crate::scene::TrackMatteMode::Alpha => MASK_MODE_ALPHA,
-        crate::scene::TrackMatteMode::AlphaInverted => MASK_MODE_ALPHA_INVERTED,
-        crate::scene::TrackMatteMode::Luma => MASK_MODE_LUMINANCE,
-        crate::scene::TrackMatteMode::LumaInverted => MASK_MODE_LUMINANCE_INVERTED,
-    };
+    let mode_code = matte_mode_code(*mode);
     Some(GpuTrackMatteParts {
         target: target.as_ref(),
         matte: matte.as_ref(),
@@ -1205,9 +1290,9 @@ fn gpu_offscreen_layer_parts<'a>(
     } = node
     {
         if opacity.is_finite()
-            && (0.0..=1.0).contains(opacity)
             && nodes_contain_fractal_noise(children)
             && gpu_offscreen_children_supported(children, opts)
+            && tree::inline_exact(node)
         {
             return Some(GpuOffscreenLayerParts {
                 // Group opacity applies to each child, not to the composite.
@@ -1236,38 +1321,13 @@ fn gpu_offscreen_layer_parts<'a>(
     else {
         return None;
     };
-    if !opacity.is_finite() || !(0.0..=1.0).contains(opacity) {
+    if !opacity.is_finite() {
         return None;
     }
     gpu_blend_mode_code(*blend_mode)?;
     let (filter_opacity, mut compute_filters) = parse_gpu_layer_filters(filters, opts)?;
 
-    let shadow_part = match shadow {
-        Some(s) => {
-            if !opts
-                .capabilities
-                .contains(CapabilityFlags::EXTENDED_KERNELS)
-                || !s.blur_sigma.is_finite()
-                || !(0.0..=100.0).contains(&s.blur_sigma)
-                || !s.offset_x.is_finite()
-                || !s.offset_y.is_finite()
-            {
-                return None;
-            }
-            Some(GpuShadowParts {
-                offset_x: s.offset_x.round(),
-                offset_y: s.offset_y.round(),
-                blur_radius: (s.blur_sigma * 1.5).ceil().clamp(0.0, 128.0) as u32,
-                color: [
-                    f32::from(s.color.r) / 255.0,
-                    f32::from(s.color.g) / 255.0,
-                    f32::from(s.color.b) / 255.0,
-                    f32::from(s.color.a) / 255.0,
-                ],
-            })
-        }
-        None => None,
-    };
+    let shadow_part = shadow_parts(shadow.as_ref(), opts)?;
 
     // Colour filters that the single-pass rasterizer reproduces exactly do not need
     // a surface of their own.
@@ -1275,7 +1335,8 @@ fn gpu_offscreen_layer_parts<'a>(
         .iter()
         .any(|f| matches!(f, GpuLayerFilter::Color { .. }));
     let has_compute_filter = if has_color_filter {
-        !inline_effects_exact(filters, children)
+        !super::validate::layer_has_only_gpu_basic_effects(node)
+            || !inline_effects_exact(filters, children)
             || compute_filters
                 .iter()
                 .any(|f| !matches!(f, GpuLayerFilter::Color { .. } | GpuLayerFilter::Opacity(_)))
@@ -1330,7 +1391,7 @@ fn gpu_offscreen_layer_parts<'a>(
         return None;
     }
 
-    let mut eff_opacity = opacity * filter_opacity;
+    let mut eff_opacity = layer_opacity(1.0, *opacity) * filter_opacity;
     let clip_node = match clip {
         Some(c) => match clip_to_mask_node(c)? {
             ClipMaskNode::Node(n) => Some(*n),
@@ -1356,20 +1417,7 @@ fn gpu_offscreen_layer_parts<'a>(
         None => None,
     };
 
-    for filter in &mut compute_filters {
-        if let GpuLayerFilter::Color {
-            class,
-            filters,
-            params,
-        } = filter
-        {
-            *params = match class {
-                ColorClass::Table => bake_channel_table(filters)?,
-                ColorClass::Point => encode_point_ops(filters),
-                ColorClass::Photo => photo_values(filters.first()?)?,
-            };
-        }
-    }
+    fill_color_params(&mut compute_filters)?;
 
     Some(GpuOffscreenLayerParts {
         opacity: eff_opacity,
@@ -1421,7 +1469,13 @@ fn gpu_inverted_vector_shape_parts(
     else {
         return None;
     };
-    if !path.inverted || !opacity.is_finite() || *opacity < 0.0 || !stroke_width.is_finite() {
+    if !path.inverted || !opacity.is_finite() || !stroke_width.is_finite() {
+        return None;
+    }
+    // The compute passes need a path to mask with, and fade fill and stroke one
+    // at a time. The raster patch covers the rest.
+    let both = fill.is_some() && stroke_color.is_some() && *stroke_width > 0.0;
+    if path.subpaths.is_empty() || (*opacity < 1.0 && both) {
         return None;
     }
     Some(GpuInvertedVectorShapeParts {
@@ -1429,8 +1483,7 @@ fn gpu_inverted_vector_shape_parts(
         fill: *fill,
         stroke_color: *stroke_color,
         stroke_width: *stroke_width,
-        // The reference saturates at full alpha, and a composite rejects more.
-        opacity: opacity.min(1.0),
+        opacity: opacity.clamp(0.0, 1.0),
     })
 }
 
@@ -2385,6 +2438,1039 @@ fn color_output_desc(
 }
 
 /// Lower a 1.x [`Scene`] into a declarative [`RenderGraph`].
+/// What a layer does to its drawn content before it reaches the surface below.
+struct LayerEffects {
+    filters: Vec<GpuLayerFilter>,
+    clip: Option<SceneNode>,
+    /// The drawn mask, its last pass and the mask mode.
+    mask: Option<(ResourceId, PassId, f32)>,
+    shadow: Option<GpuShadowParts>,
+    opacity: f32,
+    blend_mode: BlendMode,
+}
+
+/// Applies `effects` to `content` and composites the result, with its shadow
+/// beneath it, onto `target`, whose last writer is `after`. Returns the last
+/// pass.
+#[allow(clippy::too_many_arguments)]
+fn emit_layer_effects(
+    graph: &mut RenderGraph,
+    effects: LayerEffects,
+    content: (ResourceId, PassId),
+    target: ResourceId,
+    mut after: Option<PassId>,
+    canvas_w: u32,
+    canvas_h: u32,
+    msaa: u32,
+    next_res_id: &mut u32,
+    next_pass_id: &mut u32,
+) -> PassId {
+    let (mut cur_res, mut cur_dep) = content;
+    let wg = [canvas_w.div_ceil(8), canvas_h.div_ceil(8), 1];
+
+    // 1. Apply compute filters in exact authored order (matches CPU).
+    for filter in effects.filters {
+        match filter {
+            GpuLayerFilter::Color { class, params, .. } => {
+                let out_res = graph.add_resource(ResourceDesc {
+                    id: ResourceId(*next_res_id),
+                    label: "color_layer_out".into(),
+                    width: canvas_w,
+                    height: canvas_h,
+                    format: PixelFormat::Rgba8Unorm,
+                    color: ColorMetadata::srgb_premultiplied(),
+                    sample_count: 1,
+                    usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
+                    lifetime: ResourceLifetime::Transient,
+                });
+                *next_res_id += 1;
+                let pass = PassId(*next_pass_id);
+                *next_pass_id += 1;
+                let (label, kernel) = match class {
+                    ColorClass::Table => ("compute_channel_table", KERNEL_CHANNEL_TABLE),
+                    ColorClass::Point => ("compute_point_color", KERNEL_POINT_COLOR),
+                    ColorClass::Photo => ("compute_photo_filter", KERNEL_PHOTO_FILTER),
+                };
+                graph.add_pass(PassNode {
+                    id: pass,
+                    label: label.into(),
+                    op: PassOp::Compute {
+                        kernel: kernel.into(),
+                        workgroups: wg,
+                        params,
+                    },
+                    reads: vec![cur_res],
+                    writes: vec![out_res],
+                    order_deps: vec![cur_dep],
+                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
+                });
+                cur_res = out_res;
+                cur_dep = pass;
+            }
+            GpuLayerFilter::Opacity(amount) => {
+                let faded = graph.add_resource(color_output_desc(
+                    ResourceId(*next_res_id),
+                    "faded_layer",
+                    canvas_w,
+                    canvas_h,
+                    msaa,
+                    ResourceLifetime::Transient,
+                    TextureUsage::SAMPLED,
+                ));
+                *next_res_id += 1;
+                let p_clear = emit_scene_into(
+                    graph,
+                    &[],
+                    &[],
+                    faded,
+                    "faded_layer_clear",
+                    canvas_w,
+                    canvas_h,
+                    msaa,
+                    next_res_id,
+                    next_pass_id,
+                );
+                let p_fade = PassId(*next_pass_id);
+                *next_pass_id += 1;
+                graph.add_pass(PassNode {
+                    id: p_fade,
+                    label: "composite_filter_opacity".into(),
+                    op: PassOp::Composite {
+                        source: cur_res,
+                        opacity: amount,
+                        blend_mode: BlendMode::Normal,
+                        region: None,
+                    },
+                    reads: vec![cur_res, faded],
+                    writes: vec![faded],
+                    order_deps: vec![cur_dep, p_clear],
+                    required_capabilities: CapabilityFlags::OFFSCREEN_COMPOSITE,
+                });
+                cur_res = faded;
+                cur_dep = p_fade;
+            }
+            GpuLayerFilter::FractalNoise {
+                config: noise,
+                opacity,
+                blend_mode,
+            } => {
+                let noise_res = graph.add_resource(color_output_desc(
+                    ResourceId(*next_res_id),
+                    "fractal_noise_surface",
+                    canvas_w,
+                    canvas_h,
+                    1,
+                    ResourceLifetime::Transient,
+                    TextureUsage::SAMPLED.union(TextureUsage::STORAGE),
+                ));
+                *next_res_id += 1;
+                let p_noise = PassId(*next_pass_id);
+                *next_pass_id += 1;
+                graph.add_pass(PassNode {
+                    id: p_noise,
+                    label: "fractal_noise".into(),
+                    op: PassOp::FractalNoise {
+                        config: noise,
+                        origin: [0, 0],
+                        size: [canvas_w, canvas_h],
+                        transform: None,
+                    },
+                    reads: Vec::new(),
+                    writes: vec![noise_res],
+                    order_deps: Vec::new(),
+                    required_capabilities: CapabilityFlags::PROCEDURAL_NOISE,
+                });
+                // The noise is blended over a copy of the layer.
+                let noised = graph.add_resource(color_output_desc(
+                    ResourceId(*next_res_id),
+                    "noised_layer",
+                    canvas_w,
+                    canvas_h,
+                    msaa,
+                    ResourceLifetime::Transient,
+                    TextureUsage::SAMPLED,
+                ));
+                *next_res_id += 1;
+                let mut last = emit_scene_into(
+                    graph,
+                    &[],
+                    &[],
+                    noised,
+                    "noised_layer_clear",
+                    canvas_w,
+                    canvas_h,
+                    msaa,
+                    next_res_id,
+                    next_pass_id,
+                );
+                for (label, source, opacity, blend_mode, ready) in [
+                    (
+                        "composite_noise_base",
+                        cur_res,
+                        1.0,
+                        BlendMode::Normal,
+                        cur_dep,
+                    ),
+                    (
+                        "composite_noise_over",
+                        noise_res,
+                        opacity,
+                        blend_mode,
+                        p_noise,
+                    ),
+                ] {
+                    let pass = PassId(*next_pass_id);
+                    *next_pass_id += 1;
+                    graph.add_pass(PassNode {
+                        id: pass,
+                        label: label.into(),
+                        op: PassOp::Composite {
+                            source,
+                            opacity,
+                            blend_mode,
+                            region: None,
+                        },
+                        reads: vec![source, noised],
+                        writes: vec![noised],
+                        order_deps: vec![ready, last],
+                        required_capabilities: CapabilityFlags::OFFSCREEN_COMPOSITE,
+                    });
+                    last = pass;
+                }
+                cur_res = noised;
+                cur_dep = last;
+            }
+            GpuLayerFilter::BoxBlur {
+                radius,
+                edge_repeat,
+            } => {
+                let blur_h_res = graph.add_resource(ResourceDesc {
+                    id: ResourceId(*next_res_id),
+                    label: "blur_h".into(),
+                    width: canvas_w,
+                    height: canvas_h,
+                    format: PixelFormat::Rgba8Unorm,
+                    color: ColorMetadata::srgb_premultiplied(),
+                    sample_count: 1,
+                    usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
+                    lifetime: ResourceLifetime::Transient,
+                });
+                *next_res_id += 1;
+                let blur_v_res = graph.add_resource(ResourceDesc {
+                    id: ResourceId(*next_res_id),
+                    label: "blur_v".into(),
+                    width: canvas_w,
+                    height: canvas_h,
+                    format: PixelFormat::Rgba8Unorm,
+                    color: ColorMetadata::srgb_premultiplied(),
+                    sample_count: 1,
+                    usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
+                    lifetime: ResourceLifetime::Transient,
+                });
+                *next_res_id += 1;
+                let mut params = vec![radius as f32];
+                if edge_repeat {
+                    params.push(1.0);
+                }
+                let p_h = PassId(*next_pass_id);
+                *next_pass_id += 1;
+                graph.add_pass(PassNode {
+                    id: p_h,
+                    label: "compute_blur_h".into(),
+                    op: PassOp::Compute {
+                        kernel: KERNEL_SEPARABLE_BOX_BLUR_H.into(),
+                        workgroups: wg,
+                        params: params.clone(),
+                    },
+                    reads: vec![cur_res],
+                    writes: vec![blur_h_res],
+                    order_deps: vec![cur_dep],
+                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
+                });
+                let p_v = PassId(*next_pass_id);
+                *next_pass_id += 1;
+                graph.add_pass(PassNode {
+                    id: p_v,
+                    label: "compute_blur_v".into(),
+                    op: PassOp::Compute {
+                        kernel: KERNEL_SEPARABLE_BOX_BLUR_V.into(),
+                        workgroups: wg,
+                        params,
+                    },
+                    reads: vec![blur_h_res],
+                    writes: vec![blur_v_res],
+                    order_deps: vec![p_h],
+                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
+                });
+                cur_res = blur_v_res;
+                cur_dep = p_v;
+            }
+            GpuLayerFilter::Lut3D(params) => {
+                let lut_res = graph.add_resource(ResourceDesc {
+                    id: ResourceId(*next_res_id),
+                    label: "lut_layer_out".into(),
+                    width: canvas_w,
+                    height: canvas_h,
+                    format: PixelFormat::Rgba8Unorm,
+                    color: ColorMetadata::srgb_premultiplied(),
+                    sample_count: 1,
+                    usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
+                    lifetime: ResourceLifetime::Transient,
+                });
+                *next_res_id += 1;
+                let p_lut = PassId(*next_pass_id);
+                *next_pass_id += 1;
+                graph.add_pass(PassNode {
+                    id: p_lut,
+                    label: "compute_lut_3d".into(),
+                    op: PassOp::Compute {
+                        kernel: KERNEL_LUT_3D.into(),
+                        workgroups: wg,
+                        params,
+                    },
+                    reads: vec![cur_res],
+                    writes: vec![lut_res],
+                    order_deps: vec![cur_dep],
+                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
+                });
+                cur_res = lut_res;
+                cur_dep = p_lut;
+            }
+            GpuLayerFilter::ChromaticAberration { dx, dy } => {
+                let ca_res = graph.add_resource(ResourceDesc {
+                    id: ResourceId(*next_res_id),
+                    label: "ca_layer_out".into(),
+                    width: canvas_w,
+                    height: canvas_h,
+                    format: PixelFormat::Rgba8Unorm,
+                    color: ColorMetadata::srgb_premultiplied(),
+                    sample_count: 1,
+                    usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
+                    lifetime: ResourceLifetime::Transient,
+                });
+                *next_res_id += 1;
+                let p_ca = PassId(*next_pass_id);
+                *next_pass_id += 1;
+                graph.add_pass(PassNode {
+                    id: p_ca,
+                    label: "compute_chromatic_aberration".into(),
+                    op: PassOp::Compute {
+                        kernel: KERNEL_CHROMATIC_ABERRATION.into(),
+                        workgroups: wg,
+                        params: vec![dx, dy],
+                    },
+                    reads: vec![cur_res],
+                    writes: vec![ca_res],
+                    order_deps: vec![cur_dep],
+                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
+                });
+                cur_res = ca_res;
+                cur_dep = p_ca;
+            }
+            GpuLayerFilter::Distort {
+                mode,
+                param0,
+                param1,
+            } => {
+                let dist_res = graph.add_resource(ResourceDesc {
+                    id: ResourceId(*next_res_id),
+                    label: "distort_layer_out".into(),
+                    width: canvas_w,
+                    height: canvas_h,
+                    format: PixelFormat::Rgba8Unorm,
+                    color: ColorMetadata::srgb_premultiplied(),
+                    sample_count: 1,
+                    usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
+                    lifetime: ResourceLifetime::Transient,
+                });
+                *next_res_id += 1;
+                let p_dist = PassId(*next_pass_id);
+                *next_pass_id += 1;
+                graph.add_pass(PassNode {
+                    id: p_dist,
+                    label: "compute_distort".into(),
+                    op: PassOp::Compute {
+                        kernel: KERNEL_DISTORT.into(),
+                        workgroups: wg,
+                        params: vec![mode, param0, param1],
+                    },
+                    reads: vec![cur_res],
+                    writes: vec![dist_res],
+                    order_deps: vec![cur_dep],
+                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
+                });
+                cur_res = dist_res;
+                cur_dep = p_dist;
+            }
+            GpuLayerFilter::RadialBlur {
+                amount,
+                spin,
+                center_x,
+                center_y,
+            } => {
+                let rb_res = graph.add_resource(ResourceDesc {
+                    id: ResourceId(*next_res_id),
+                    label: "radial_blur_out".into(),
+                    width: canvas_w,
+                    height: canvas_h,
+                    format: PixelFormat::Rgba8Unorm,
+                    color: ColorMetadata::srgb_premultiplied(),
+                    sample_count: 1,
+                    usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
+                    lifetime: ResourceLifetime::Transient,
+                });
+                *next_res_id += 1;
+                let p_rb = PassId(*next_pass_id);
+                *next_pass_id += 1;
+                graph.add_pass(PassNode {
+                    id: p_rb,
+                    label: "compute_radial_blur".into(),
+                    op: PassOp::Compute {
+                        kernel: KERNEL_RADIAL_BLUR.into(),
+                        workgroups: wg,
+                        params: vec![amount, if spin { 1.0 } else { 0.0 }, center_x, center_y],
+                    },
+                    reads: vec![cur_res],
+                    writes: vec![rb_res],
+                    order_deps: vec![cur_dep],
+                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
+                });
+                cur_res = rb_res;
+                cur_dep = p_rb;
+            }
+            GpuLayerFilter::MotionBlur {
+                dx_total,
+                dy_total,
+                samples,
+                kernel_kind,
+            } => {
+                let is_camera = (kernel_kind & 0x8000_0000) != 0;
+                let kind = kernel_kind & 0x7fff_ffff;
+                let (dx, dy) = if is_camera {
+                    let cos_e = -dx_total;
+                    let sin_e = -dy_total;
+                    let mag = (cos_e * cos_e + sin_e * sin_e).sqrt().max(1e-6);
+                    let exposure = (mag - 1.0).clamp(0.0, 1.0);
+                    let len = (canvas_w as f32 * 0.2 * exposure).max(4.0);
+                    ((cos_e / mag) * len, (sin_e / mag) * len)
+                } else {
+                    (dx_total, dy_total)
+                };
+                let mb_res = graph.add_resource(ResourceDesc {
+                    id: ResourceId(*next_res_id),
+                    label: "motion_blur_out".into(),
+                    width: canvas_w,
+                    height: canvas_h,
+                    format: PixelFormat::Rgba8Unorm,
+                    color: ColorMetadata::srgb_premultiplied(),
+                    sample_count: 1,
+                    usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
+                    lifetime: ResourceLifetime::Transient,
+                });
+                *next_res_id += 1;
+                let p_mb = PassId(*next_pass_id);
+                *next_pass_id += 1;
+                graph.add_pass(PassNode {
+                    id: p_mb,
+                    label: "compute_motion_blur".into(),
+                    op: PassOp::Compute {
+                        kernel: KERNEL_MOTION_BLUR.into(),
+                        workgroups: wg,
+                        params: vec![dx, dy, samples as f32, kind as f32],
+                    },
+                    reads: vec![cur_res],
+                    writes: vec![mb_res],
+                    order_deps: vec![cur_dep],
+                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
+                });
+                cur_res = mb_res;
+                cur_dep = p_mb;
+            }
+            GpuLayerFilter::LensCorrection {
+                distortion,
+                vignette,
+                tca,
+                center,
+            } => {
+                let lc_res = graph.add_resource(ResourceDesc {
+                    id: ResourceId(*next_res_id),
+                    label: "lens_correction_out".into(),
+                    width: canvas_w,
+                    height: canvas_h,
+                    format: PixelFormat::Rgba8Unorm,
+                    color: ColorMetadata::srgb_premultiplied(),
+                    sample_count: 1,
+                    usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
+                    lifetime: ResourceLifetime::Transient,
+                });
+                *next_res_id += 1;
+                let p_lc = PassId(*next_pass_id);
+                *next_pass_id += 1;
+                let mut params = Vec::with_capacity(11);
+                params.extend_from_slice(&distortion);
+                params.extend_from_slice(&vignette);
+                params.extend_from_slice(&tca);
+                params.extend_from_slice(&center);
+                graph.add_pass(PassNode {
+                    id: p_lc,
+                    label: "compute_lens_correction".into(),
+                    op: PassOp::Compute {
+                        kernel: KERNEL_LENS_CORRECTION.into(),
+                        workgroups: wg,
+                        params,
+                    },
+                    reads: vec![cur_res],
+                    writes: vec![lc_res],
+                    order_deps: vec![cur_dep],
+                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
+                });
+                cur_res = lc_res;
+                cur_dep = p_lc;
+            }
+            GpuLayerFilter::DisplacementMap {
+                map_w,
+                map_h,
+                channel_x,
+                channel_y,
+                wrap,
+                max_h,
+                max_v,
+                has_map,
+                map_words,
+            } => {
+                let dm_res = graph.add_resource(ResourceDesc {
+                    id: ResourceId(*next_res_id),
+                    label: "displacement_map_out".into(),
+                    width: canvas_w,
+                    height: canvas_h,
+                    format: PixelFormat::Rgba8Unorm,
+                    color: ColorMetadata::srgb_premultiplied(),
+                    sample_count: 1,
+                    usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
+                    lifetime: ResourceLifetime::Transient,
+                });
+                *next_res_id += 1;
+                let eff_mw = if map_w > 0 { map_w } else { canvas_w };
+                let eff_mh = if map_h > 0 { map_h } else { canvas_h };
+                let mut params = Vec::with_capacity(DISPLACEMENT_HEADER_LEN + map_words.len());
+                params.extend_from_slice(&[
+                    eff_mw as f32,
+                    eff_mh as f32,
+                    channel_x as f32,
+                    channel_y as f32,
+                    wrap as f32,
+                    max_h,
+                    max_v,
+                    if has_map { 1.0 } else { 0.0 },
+                ]);
+                params.extend_from_slice(&map_words);
+                let p_dm = PassId(*next_pass_id);
+                *next_pass_id += 1;
+                graph.add_pass(PassNode {
+                    id: p_dm,
+                    label: "compute_displacement_map".into(),
+                    op: PassOp::Compute {
+                        kernel: KERNEL_DISPLACEMENT_MAP.into(),
+                        workgroups: wg,
+                        params,
+                    },
+                    reads: vec![cur_res],
+                    writes: vec![dm_res],
+                    order_deps: vec![cur_dep],
+                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
+                });
+                cur_res = dm_res;
+                cur_dep = p_dm;
+            }
+            GpuLayerFilter::OpticalGlow {
+                threshold,
+                radius,
+                intensity,
+                anamorphic_ratio,
+                tint,
+                blend_screen,
+            } => {
+                let make_surf = |graph: &mut RenderGraph, next_res_id: &mut u32, label: &str| {
+                    let id = ResourceId(*next_res_id);
+                    *next_res_id += 1;
+                    graph.add_resource(ResourceDesc {
+                        id,
+                        label: label.into(),
+                        width: canvas_w,
+                        height: canvas_h,
+                        format: PixelFormat::Rgba8Unorm,
+                        color: ColorMetadata::srgb_premultiplied(),
+                        sample_count: 1,
+                        usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
+                        lifetime: ResourceLifetime::Transient,
+                    })
+                };
+                let hi_res = make_surf(graph, next_res_id, "glow_hi");
+                let p_hi = PassId(*next_pass_id);
+                *next_pass_id += 1;
+                graph.add_pass(PassNode {
+                    id: p_hi,
+                    label: "compute_optical_glow_extract".into(),
+                    op: PassOp::Compute {
+                        kernel: KERNEL_OPTICAL_GLOW_EXTRACT.into(),
+                        workgroups: wg,
+                        params: vec![threshold],
+                    },
+                    reads: vec![cur_res],
+                    writes: vec![hi_res],
+                    order_deps: vec![cur_dep],
+                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
+                });
+
+                let mut acc_res = hi_res;
+                let mut acc_dep = p_hi;
+                let octaves = [
+                    (1.0f32, 1.0f32),
+                    (2.0f32, 0.5f32),
+                    (4.0f32, 0.25f32),
+                    (8.0f32, 0.125f32),
+                ];
+                for (idx, &(scale, weight)) in octaves.iter().enumerate() {
+                    let rx = ((radius * scale * anamorphic_ratio).round() as u32)
+                        .clamp(1, canvas_w.saturating_sub(1).max(1));
+                    let ry = ((radius * scale / anamorphic_ratio).round() as u32)
+                        .clamp(1, canvas_h.saturating_sub(1).max(1));
+                    let bh_res = make_surf(graph, next_res_id, "glow_bh");
+                    let p_bh = PassId(*next_pass_id);
+                    *next_pass_id += 1;
+                    graph.add_pass(PassNode {
+                        id: p_bh,
+                        label: "compute_glow_blur_h".into(),
+                        op: PassOp::Compute {
+                            kernel: KERNEL_SEPARABLE_BOX_BLUR_H.into(),
+                            workgroups: wg,
+                            params: vec![rx as f32],
+                        },
+                        reads: vec![hi_res],
+                        writes: vec![bh_res],
+                        order_deps: vec![p_hi],
+                        required_capabilities: CapabilityFlags::COMPUTE_PASS,
+                    });
+                    let bv_res = make_surf(graph, next_res_id, "glow_bv");
+                    let p_bv = PassId(*next_pass_id);
+                    *next_pass_id += 1;
+                    graph.add_pass(PassNode {
+                        id: p_bv,
+                        label: "compute_glow_blur_v".into(),
+                        op: PassOp::Compute {
+                            kernel: KERNEL_SEPARABLE_BOX_BLUR_V.into(),
+                            workgroups: wg,
+                            params: vec![ry as f32],
+                        },
+                        reads: vec![bh_res],
+                        writes: vec![bv_res],
+                        order_deps: vec![p_bh],
+                        required_capabilities: CapabilityFlags::COMPUTE_PASS,
+                    });
+                    let next_acc = make_surf(graph, next_res_id, "glow_acc");
+                    let p_acc = PassId(*next_pass_id);
+                    *next_pass_id += 1;
+                    graph.add_pass(PassNode {
+                        id: p_acc,
+                        label: "compute_optical_glow_acc".into(),
+                        op: PassOp::Compute {
+                            kernel: KERNEL_OPTICAL_GLOW_ACC.into(),
+                            workgroups: wg,
+                            params: vec![weight, if idx == 0 { 1.0 } else { 0.0 }],
+                        },
+                        reads: vec![acc_res, bv_res],
+                        writes: vec![next_acc],
+                        order_deps: vec![acc_dep, p_bv],
+                        required_capabilities: CapabilityFlags::COMPUTE_PASS,
+                    });
+                    acc_res = next_acc;
+                    acc_dep = p_acc;
+                }
+
+                let out_res = make_surf(graph, next_res_id, "optical_glow_out");
+                let p_blend = PassId(*next_pass_id);
+                *next_pass_id += 1;
+                graph.add_pass(PassNode {
+                    id: p_blend,
+                    label: "compute_optical_glow_blend".into(),
+                    op: PassOp::Compute {
+                        kernel: KERNEL_OPTICAL_GLOW_BLEND.into(),
+                        workgroups: wg,
+                        params: vec![
+                            intensity,
+                            if blend_screen { 1.0 } else { 0.0 },
+                            tint[0],
+                            tint[1],
+                            tint[2],
+                            tint[3],
+                        ],
+                    },
+                    reads: vec![cur_res, acc_res],
+                    writes: vec![out_res],
+                    order_deps: vec![cur_dep, acc_dep],
+                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
+                });
+                cur_res = out_res;
+                cur_dep = p_blend;
+            }
+            GpuLayerFilter::FilmEmulation {
+                grain_amount,
+                grain_size,
+                grain_roughness,
+                grain_seed,
+                halation_intensity,
+                halation_threshold,
+                halation_radius,
+                halation_color,
+            } => {
+                let make_surf = |graph: &mut RenderGraph, next_res_id: &mut u32, label: &str| {
+                    let id = ResourceId(*next_res_id);
+                    *next_res_id += 1;
+                    graph.add_resource(ResourceDesc {
+                        id,
+                        label: label.into(),
+                        width: canvas_w,
+                        height: canvas_h,
+                        format: PixelFormat::Rgba8Unorm,
+                        color: ColorMetadata::srgb_premultiplied(),
+                        sample_count: 1,
+                        usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
+                        lifetime: ResourceLifetime::Transient,
+                    })
+                };
+                if halation_intensity > 0.0 && halation_radius > 0.5 {
+                    let hi_res = make_surf(graph, next_res_id, "halation_hi");
+                    let bh_res = make_surf(graph, next_res_id, "halation_bh");
+                    let bv_res = make_surf(graph, next_res_id, "halation_bv");
+                    let out_res = make_surf(graph, next_res_id, "halation_out");
+                    let r_int = halation_radius.clamp(1.0, 100.0).round();
+                    let p_hi = PassId(*next_pass_id);
+                    *next_pass_id += 1;
+                    graph.add_pass(PassNode {
+                        id: p_hi,
+                        label: "compute_halation_extract".into(),
+                        op: PassOp::Compute {
+                            kernel: KERNEL_HALATION_EXTRACT.into(),
+                            workgroups: wg,
+                            params: vec![halation_threshold.clamp(0.0, 1.0)],
+                        },
+                        reads: vec![cur_res],
+                        writes: vec![hi_res],
+                        order_deps: vec![cur_dep],
+                        required_capabilities: CapabilityFlags::COMPUTE_PASS,
+                    });
+                    let p_bh = PassId(*next_pass_id);
+                    *next_pass_id += 1;
+                    graph.add_pass(PassNode {
+                        id: p_bh,
+                        label: "compute_halation_blur_h".into(),
+                        op: PassOp::Compute {
+                            kernel: KERNEL_HALATION_BLUR.into(),
+                            workgroups: wg,
+                            params: vec![r_int, 0.0],
+                        },
+                        reads: vec![hi_res],
+                        writes: vec![bh_res],
+                        order_deps: vec![p_hi],
+                        required_capabilities: CapabilityFlags::COMPUTE_PASS,
+                    });
+                    let p_bv = PassId(*next_pass_id);
+                    *next_pass_id += 1;
+                    graph.add_pass(PassNode {
+                        id: p_bv,
+                        label: "compute_halation_blur_v".into(),
+                        op: PassOp::Compute {
+                            kernel: KERNEL_HALATION_BLUR.into(),
+                            workgroups: wg,
+                            params: vec![r_int, 1.0],
+                        },
+                        reads: vec![bh_res],
+                        writes: vec![bv_res],
+                        order_deps: vec![p_bh],
+                        required_capabilities: CapabilityFlags::COMPUTE_PASS,
+                    });
+                    let p_bl = PassId(*next_pass_id);
+                    *next_pass_id += 1;
+                    graph.add_pass(PassNode {
+                        id: p_bl,
+                        label: "compute_halation_blend".into(),
+                        op: PassOp::Compute {
+                            kernel: KERNEL_HALATION_BLEND.into(),
+                            workgroups: wg,
+                            params: vec![
+                                halation_intensity.clamp(0.0, 2.0),
+                                halation_color[0],
+                                halation_color[1],
+                                halation_color[2],
+                                halation_color[3],
+                            ],
+                        },
+                        reads: vec![cur_res, bv_res],
+                        writes: vec![out_res],
+                        order_deps: vec![cur_dep, p_bv],
+                        required_capabilities: CapabilityFlags::COMPUTE_PASS,
+                    });
+                    cur_res = out_res;
+                    cur_dep = p_bl;
+                }
+                if grain_amount > 0.0 {
+                    let fg_res = make_surf(graph, next_res_id, "film_grain_out");
+                    let p_fg = PassId(*next_pass_id);
+                    *next_pass_id += 1;
+                    graph.add_pass(PassNode {
+                        id: p_fg,
+                        label: "compute_film_grain".into(),
+                        op: PassOp::Compute {
+                            kernel: KERNEL_FILM_GRAIN.into(),
+                            workgroups: wg,
+                            params: vec![
+                                grain_amount,
+                                grain_size,
+                                grain_roughness,
+                                // `f32` holds 16 bits exactly.
+                                (grain_seed & 0xffff) as f32,
+                                (grain_seed >> 16) as f32,
+                            ],
+                        },
+                        reads: vec![cur_res],
+                        writes: vec![fg_res],
+                        order_deps: vec![cur_dep],
+                        required_capabilities: CapabilityFlags::COMPUTE_PASS,
+                    });
+                    cur_res = fg_res;
+                    cur_dep = p_fg;
+                }
+            }
+        }
+    }
+
+    // 2. Apply clip mask after filters (matches CPU order).
+    if let Some(clip_node) = effects.clip {
+        let clip_res = graph.add_resource(color_output_desc(
+            ResourceId(*next_res_id),
+            "offscreen_clip_mask",
+            canvas_w,
+            canvas_h,
+            msaa,
+            ResourceLifetime::Transient,
+            TextureUsage::SAMPLED,
+        ));
+        *next_res_id += 1;
+        let p_clip = PassId(*next_pass_id);
+        *next_pass_id += 1;
+        let clip_caps = required_capabilities_for_nodes(std::slice::from_ref(&clip_node));
+        graph.add_pass(PassNode {
+            id: p_clip,
+            label: "offscreen_clip_raster".into(),
+            op: PassOp::Raster2D {
+                scene: Scene {
+                    nodes: vec![clip_node],
+                },
+                clear: ClearOp::Clear(Color::TRANSPARENT),
+                path_mask: None,
+            },
+            reads: Vec::new(),
+            writes: vec![clip_res],
+            order_deps: Vec::new(),
+            required_capabilities: clip_caps,
+        });
+        let clipped_res = graph.add_resource(ResourceDesc {
+            id: ResourceId(*next_res_id),
+            label: "offscreen_clipped".into(),
+            width: canvas_w,
+            height: canvas_h,
+            format: PixelFormat::Rgba8Unorm,
+            color: ColorMetadata::srgb_premultiplied(),
+            sample_count: 1,
+            usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
+            lifetime: ResourceLifetime::Transient,
+        });
+        *next_res_id += 1;
+        let p_apply = PassId(*next_pass_id);
+        *next_pass_id += 1;
+        graph.add_pass(PassNode {
+            id: p_apply,
+            label: "compute_apply_clip".into(),
+            op: PassOp::Compute {
+                kernel: KERNEL_APPLY_MASK.into(),
+                workgroups: wg,
+                params: vec![MASK_MODE_ALPHA],
+            },
+            reads: vec![cur_res, clip_res],
+            writes: vec![clipped_res],
+            order_deps: vec![cur_dep, p_clip],
+            required_capabilities: CapabilityFlags::COMPUTE_PASS,
+        });
+        cur_res = clipped_res;
+        cur_dep = p_apply;
+    }
+
+    // 3. Apply layer mask after clip (matches CPU order).
+    if let Some((mask_res, p_mask, mode_code)) = effects.mask {
+        let masked_res = graph.add_resource(ResourceDesc {
+            id: ResourceId(*next_res_id),
+            label: "offscreen_masked".into(),
+            width: canvas_w,
+            height: canvas_h,
+            format: PixelFormat::Rgba8Unorm,
+            color: ColorMetadata::srgb_premultiplied(),
+            sample_count: 1,
+            usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
+            lifetime: ResourceLifetime::Transient,
+        });
+        *next_res_id += 1;
+        let p_apply = PassId(*next_pass_id);
+        *next_pass_id += 1;
+        graph.add_pass(PassNode {
+            id: p_apply,
+            label: "compute_apply_mask".into(),
+            op: PassOp::Compute {
+                kernel: KERNEL_APPLY_MASK.into(),
+                workgroups: wg,
+                params: vec![mode_code],
+            },
+            reads: vec![cur_res, mask_res],
+            writes: vec![masked_res],
+            order_deps: vec![cur_dep, p_mask],
+            required_capabilities: CapabilityFlags::COMPUTE_PASS,
+        });
+        cur_res = masked_res;
+        cur_dep = p_apply;
+    }
+
+    // 4. Composite optional drop shadow beneath the layer (matches CPU).
+    if let Some(shadow) = effects.shadow {
+        let tint_res = graph.add_resource(ResourceDesc {
+            id: ResourceId(*next_res_id),
+            label: "shadow_tint".into(),
+            width: canvas_w,
+            height: canvas_h,
+            format: PixelFormat::Rgba8Unorm,
+            color: ColorMetadata::srgb_premultiplied(),
+            sample_count: 1,
+            usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
+            lifetime: ResourceLifetime::Transient,
+        });
+        *next_res_id += 1;
+        let p_tint = PassId(*next_pass_id);
+        *next_pass_id += 1;
+        graph.add_pass(PassNode {
+            id: p_tint,
+            label: "compute_shadow_tint".into(),
+            op: PassOp::Compute {
+                kernel: KERNEL_SHADOW_TINT.into(),
+                workgroups: wg,
+                params: shadow.color.to_vec(),
+            },
+            reads: vec![cur_res],
+            writes: vec![tint_res],
+            order_deps: vec![cur_dep],
+            required_capabilities: CapabilityFlags::COMPUTE_PASS,
+        });
+        let (shadow_res, shadow_dep) = if shadow.blur_radius > 0 {
+            let sh_h = graph.add_resource(ResourceDesc {
+                id: ResourceId(*next_res_id),
+                label: "shadow_blur_h".into(),
+                width: canvas_w,
+                height: canvas_h,
+                format: PixelFormat::Rgba8Unorm,
+                color: ColorMetadata::srgb_premultiplied(),
+                sample_count: 1,
+                usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
+                lifetime: ResourceLifetime::Transient,
+            });
+            *next_res_id += 1;
+            let sh_v = graph.add_resource(ResourceDesc {
+                id: ResourceId(*next_res_id),
+                label: "shadow_blur_v".into(),
+                width: canvas_w,
+                height: canvas_h,
+                format: PixelFormat::Rgba8Unorm,
+                color: ColorMetadata::srgb_premultiplied(),
+                sample_count: 1,
+                usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
+                lifetime: ResourceLifetime::Transient,
+            });
+            *next_res_id += 1;
+            let p_h = PassId(*next_pass_id);
+            *next_pass_id += 1;
+            graph.add_pass(PassNode {
+                id: p_h,
+                label: "compute_shadow_blur_h".into(),
+                op: PassOp::Compute {
+                    kernel: KERNEL_SEPARABLE_BOX_BLUR_H.into(),
+                    workgroups: wg,
+                    params: vec![shadow.blur_radius as f32],
+                },
+                reads: vec![tint_res],
+                writes: vec![sh_h],
+                order_deps: vec![p_tint],
+                required_capabilities: CapabilityFlags::COMPUTE_PASS,
+            });
+            let p_v = PassId(*next_pass_id);
+            *next_pass_id += 1;
+            graph.add_pass(PassNode {
+                id: p_v,
+                label: "compute_shadow_blur_v".into(),
+                op: PassOp::Compute {
+                    kernel: KERNEL_SEPARABLE_BOX_BLUR_V.into(),
+                    workgroups: wg,
+                    params: vec![shadow.blur_radius as f32],
+                },
+                reads: vec![sh_h],
+                writes: vec![sh_v],
+                order_deps: vec![p_h],
+                required_capabilities: CapabilityFlags::COMPUTE_PASS,
+            });
+            (sh_v, p_v)
+        } else {
+            (tint_res, p_tint)
+        };
+        let p_shadow_comp = PassId(*next_pass_id);
+        *next_pass_id += 1;
+        graph.add_pass(PassNode {
+            id: p_shadow_comp,
+            label: "composite_layer_shadow".into(),
+            op: PassOp::Composite {
+                source: shadow_res,
+                opacity: effects.opacity,
+                blend_mode: effects.blend_mode,
+                region: Some(RectBounds {
+                    x: shadow.offset_x,
+                    y: shadow.offset_y,
+                    w: canvas_w as f32,
+                    h: canvas_h as f32,
+                }),
+            },
+            reads: vec![shadow_res, target],
+            writes: vec![target],
+            order_deps: after.into_iter().chain(Some(shadow_dep)).collect(),
+            required_capabilities: CapabilityFlags::OFFSCREEN_COMPOSITE,
+        });
+        after = Some(p_shadow_comp);
+    }
+
+    // 5. Composite final filtered/clipped/masked layer with opacity & blend mode.
+    let p_comp = PassId(*next_pass_id);
+    *next_pass_id += 1;
+    graph.add_pass(PassNode {
+        id: p_comp,
+        label: "composite_offscreen_layer".into(),
+        op: PassOp::Composite {
+            source: cur_res,
+            opacity: effects.opacity,
+            blend_mode: effects.blend_mode,
+            region: None,
+        },
+        reads: vec![cur_res, target],
+        writes: vec![target],
+        order_deps: after.into_iter().chain(Some(cur_dep)).collect(),
+        required_capabilities: CapabilityFlags::OFFSCREEN_COMPOSITE,
+    });
+
+    p_comp
+}
+
 pub(crate) fn lower_scene_to_graph(
     scene: &Scene,
     config: &FrameConfig,
@@ -2422,195 +3508,10 @@ pub(crate) fn lower_scene_to_graph(
         return graph;
     }
 
-    // 2. Pure shader-node scene.
-    if !scene.nodes.is_empty()
-        && scene
-            .nodes
-            .iter()
-            .all(|node| matches!(node, SceneNode::Shader { .. }))
-        && opts.capabilities.contains(CapabilityFlags::SHADER_PASS)
-    {
-        let out = graph.add_resource(color_output_desc(
-            ResourceId(0),
-            "shader_output",
-            config.width,
-            config.height,
-            1,
-            ResourceLifetime::Output,
-            TextureUsage::CPU_READBACK,
-        ));
-        graph.set_output(out);
-        for (idx, node) in scene.nodes.iter().enumerate() {
-            let SceneNode::Shader {
-                x,
-                y,
-                w,
-                h,
-                source,
-                time,
-                params,
-                opacity,
-            } = node
-            else {
-                unreachable!();
-            };
-            graph.add_pass(PassNode {
-                id: PassId(idx as u32),
-                label: format!("shader_{idx}"),
-                op: PassOp::Shader {
-                    x: *x,
-                    y: *y,
-                    w: *w,
-                    h: *h,
-                    source: source.clone(),
-                    time: *time,
-                    params: *params,
-                    opacity: *opacity,
-                    clear: if idx == 0 {
-                        ClearOp::Clear(Color::TRANSPARENT)
-                    } else {
-                        ClearOp::Load
-                    },
-                },
-                reads: if idx == 0 { Vec::new() } else { vec![out] },
-                writes: vec![out],
-                order_deps: Vec::new(),
-                required_capabilities: CapabilityFlags::SHADER_PASS,
-            });
-        }
-        return graph;
-    }
-
-    // 3. Trailing valid shader suffix after regular scene nodes.
-    let trailing_shader_suffix_start = scene
-        .nodes
-        .iter()
-        .position(|node| matches!(node, SceneNode::Shader { .. }))
-        .filter(|start| {
-            *start > 0
-                && scene.nodes[*start..].iter().all(|node| {
-                    matches!(
-                        node,
-                        SceneNode::Shader { x, y, w, h, source, opacity, .. }
-                        if *opacity >= 0.0
-                            && *opacity <= 1.0
-                            && shader_inline_opacity_supported(source)
-                            && *x >= 0.0
-                            && *y >= 0.0
-                            && *w > 0.0
-                            && *h > 0.0
-                            && *x + *w <= config.width as f32
-                            && *y + *h <= config.height as f32
-                    )
-                })
-        });
-
-    // 4. Interleaved shaders (shader present, not a pure trailing suffix).
-    if scene
-        .nodes
-        .iter()
-        .any(|node| matches!(node, SceneNode::Shader { .. }))
-        && trailing_shader_suffix_start.is_none()
-        && opts.capabilities.contains(CapabilityFlags::SHADER_PASS)
-    {
-        let out = graph.add_resource(color_output_desc(
-            ResourceId(0),
-            "interleaved_output",
-            config.width,
-            config.height,
-            msaa,
-            ResourceLifetime::Output,
-            TextureUsage::CPU_READBACK,
-        ));
-        graph.set_output(out);
-
-        let mut regular_nodes = Vec::new();
-        let mut next_pass_id = 0u32;
-        let push_regular =
-            |graph: &mut RenderGraph, nodes: Vec<SceneNode>, pass_id: &mut u32, out: ResourceId| {
-                let pid = PassId(*pass_id);
-                *pass_id += 1;
-                let clear = if pid.0 == 0 {
-                    ClearOp::Clear(Color::TRANSPARENT)
-                } else {
-                    ClearOp::Load
-                };
-                let caps = required_capabilities_for_nodes(&nodes);
-                graph.add_pass(PassNode {
-                    id: pid,
-                    label: format!("raster_segment_{}", pid.0),
-                    op: PassOp::Raster2D {
-                        scene: Scene { nodes },
-                        clear,
-                        path_mask: None,
-                    },
-                    reads: if pid.0 == 0 { Vec::new() } else { vec![out] },
-                    writes: vec![out],
-                    order_deps: Vec::new(),
-                    required_capabilities: caps,
-                });
-            };
-
-        for node in &scene.nodes {
-            if let SceneNode::Shader {
-                x,
-                y,
-                w,
-                h,
-                source,
-                time,
-                params,
-                opacity,
-            } = node
-            {
-                if !regular_nodes.is_empty() {
-                    push_regular(
-                        &mut graph,
-                        std::mem::take(&mut regular_nodes),
-                        &mut next_pass_id,
-                        out,
-                    );
-                }
-                let pid = PassId(next_pass_id);
-                next_pass_id += 1;
-                graph.add_pass(PassNode {
-                    id: pid,
-                    label: format!("shader_segment_{}", pid.0),
-                    op: PassOp::Shader {
-                        x: *x,
-                        y: *y,
-                        w: *w,
-                        h: *h,
-                        source: source.clone(),
-                        time: *time,
-                        params: *params,
-                        opacity: *opacity,
-                        clear: if pid.0 == 0 {
-                            ClearOp::Clear(Color::TRANSPARENT)
-                        } else {
-                            ClearOp::Load
-                        },
-                    },
-                    reads: if pid.0 == 0 { Vec::new() } else { vec![out] },
-                    writes: vec![out],
-                    order_deps: Vec::new(),
-                    required_capabilities: CapabilityFlags::SHADER_PASS,
-                });
-            } else {
-                regular_nodes.push(node.clone());
-            }
-        }
-        if !regular_nodes.is_empty() {
-            push_regular(&mut graph, regular_nodes, &mut next_pass_id, out);
-        }
-        return graph;
-    }
-
-    // 5. Trailing overlapping texture layer -> 3-pass offscreen composite graph.
-    if trailing_shader_suffix_start.is_none()
-        && opts
-            .capabilities
-            .contains(CapabilityFlags::OFFSCREEN_COMPOSITE)
+    // 2. Trailing overlapping texture layer -> 3-pass offscreen composite graph.
+    if opts
+        .capabilities
+        .contains(CapabilityFlags::OFFSCREEN_COMPOSITE)
     {
         if let Some((base_scene, layer_scene, layer_opacity)) =
             trailing_overlap_texture_layer(scene)
@@ -2690,78 +3591,10 @@ pub(crate) fn lower_scene_to_graph(
         }
     }
 
-    // 6. Regular scene + optional trailing shader suffix.
-    if let Some(suffix_start) = trailing_shader_suffix_start {
-        if opts.capabilities.contains(CapabilityFlags::SHADER_PASS) {
-            let out = graph.add_resource(color_output_desc(
-                ResourceId(0),
-                "frame_output",
-                config.width,
-                config.height,
-                msaa,
-                ResourceLifetime::Output,
-                TextureUsage::CPU_READBACK,
-            ));
-            graph.set_output(out);
-            let prefix_nodes = scene.nodes[..suffix_start].to_vec();
-            let prefix_caps = required_capabilities_for_nodes(&prefix_nodes);
-            graph.add_pass(PassNode {
-                id: PassId(0),
-                label: "main_scene".into(),
-                op: PassOp::Raster2D {
-                    scene: Scene {
-                        nodes: prefix_nodes,
-                    },
-                    clear: ClearOp::Clear(Color::TRANSPARENT),
-                    path_mask: None,
-                },
-                reads: Vec::new(),
-                writes: vec![out],
-                order_deps: Vec::new(),
-                required_capabilities: prefix_caps,
-            });
-            for (offset, node) in scene.nodes[suffix_start..].iter().enumerate() {
-                let SceneNode::Shader {
-                    x,
-                    y,
-                    w,
-                    h,
-                    source,
-                    time,
-                    params,
-                    opacity,
-                } = node
-                else {
-                    unreachable!();
-                };
-                let pid = PassId((offset + 1) as u32);
-                graph.add_pass(PassNode {
-                    id: pid,
-                    label: format!("shader_suffix_{offset}"),
-                    op: PassOp::Shader {
-                        x: *x,
-                        y: *y,
-                        w: *w,
-                        h: *h,
-                        source: source.clone(),
-                        time: *time,
-                        params: *params,
-                        opacity: *opacity,
-                        clear: ClearOp::Load,
-                    },
-                    reads: vec![out],
-                    writes: vec![out],
-                    order_deps: Vec::new(),
-                    required_capabilities: CapabilityFlags::SHADER_PASS,
-                });
-            }
-            return graph;
-        }
-    }
-
-    // 7. Partition scenes with GPU compute blur layers and/or isolatable bounded CPU islands
+    // 3. Partition scenes with GPU compute blur layers and/or isolatable bounded CPU islands
     // (preserving painter order and falling back whole-frame if any node is non-isolatable).
     enum PartitionItem<'a> {
+        Tree(&'a SceneNode),
         GpuNode(&'a SceneNode),
         GpuOffscreenLayer(Box<GpuOffscreenLayerParts<'a>>),
         GpuTrackMatte(GpuTrackMatteParts<'a>),
@@ -2778,6 +3611,7 @@ pub(crate) fn lower_scene_to_graph(
     let mut has_bounded_island = false;
     let mut has_gpu_noise = false;
     let mut gpu_node_count = 0usize;
+    let mut path_masks = 0usize;
     let mut non_isolatable = false;
 
     for node in &scene.nodes {
@@ -2796,7 +3630,12 @@ pub(crate) fn lower_scene_to_graph(
             }
         } else {
             let node_caps = required_capabilities_for_nodes(std::slice::from_ref(node));
-            if node_caps.missing(opts.capabilities).is_empty() {
+            let own_path_masks = tree::path_masks(std::slice::from_ref(node));
+            if node_caps.missing(opts.capabilities).is_empty()
+                && tree::inline_exact(node)
+                && (own_path_masks == 0 || path_masks + own_path_masks == 1)
+            {
+                path_masks += own_path_masks;
                 gpu_node_count += 1;
                 items.push(PartitionItem::GpuNode(node));
             } else if let Some(parts) = gpu_noise_parts(node, opts, config.width, config.height)
@@ -2806,6 +3645,9 @@ pub(crate) fn lower_scene_to_graph(
                 if let Some(parts) = parts {
                     items.push(PartitionItem::GpuNoise(parts));
                 }
+            } else if tree::supported(node, opts) {
+                has_offscreen_layer = true;
+                items.push(PartitionItem::Tree(node));
             } else if opts
                 .capabilities
                 .contains(CapabilityFlags::OFFSCREEN_COMPOSITE.union(CapabilityFlags::CPU_ISLAND))
@@ -2955,6 +3797,40 @@ pub(crate) fn lower_scene_to_graph(
 
         for item in items {
             match item {
+                PartitionItem::Tree(node) => {
+                    flush_gpu(
+                        &mut graph,
+                        &mut pending_gpu,
+                        &mut output_initialized,
+                        &mut last_out_writer,
+                        &mut next_res_id,
+                        &mut next_pass_id,
+                    );
+                    ensure_output_initialized(
+                        &mut graph,
+                        &mut output_initialized,
+                        &mut last_out_writer,
+                        &mut next_pass_id,
+                    );
+                    last_out_writer = last_out_writer.map(|after| {
+                        tree::Tree {
+                            graph: &mut graph,
+                            opts,
+                            width: config.width,
+                            height: config.height,
+                            msaa,
+                            next_res_id: &mut next_res_id,
+                            next_pass_id: &mut next_pass_id,
+                        }
+                        .draw(
+                            std::slice::from_ref(node),
+                            &[],
+                            1.0,
+                            out,
+                            after,
+                        )
+                    });
+                }
                 PartitionItem::GpuNode(node) => {
                     pending_gpu.push(node.clone());
                 }
@@ -2974,7 +3850,7 @@ pub(crate) fn lower_scene_to_graph(
                         &mut last_out_writer,
                         &mut next_pass_id,
                     );
-                    let mut cur_res = graph.add_resource(color_output_desc(
+                    let cur_res = graph.add_resource(color_output_desc(
                         ResourceId(next_res_id),
                         "offscreen_layer_src",
                         config.width,
@@ -2984,7 +3860,7 @@ pub(crate) fn lower_scene_to_graph(
                         TextureUsage::SAMPLED,
                     ));
                     next_res_id += 1;
-                    let mut cur_dep = emit_scene_into(
+                    let cur_dep = emit_scene_into(
                         &mut graph,
                         parts.children,
                         parts.outer_group.as_slice(),
@@ -2997,876 +3873,7 @@ pub(crate) fn lower_scene_to_graph(
                         &mut next_pass_id,
                     );
 
-                    let wg = [config.width.div_ceil(8), config.height.div_ceil(8), 1];
-
-                    // 1. Apply compute filters in exact authored order (matches CPU).
-                    for filter in parts.filters {
-                        match filter {
-                            GpuLayerFilter::Color { class, params, .. } => {
-                                let out_res = graph.add_resource(ResourceDesc {
-                                    id: ResourceId(next_res_id),
-                                    label: "color_layer_out".into(),
-                                    width: config.width,
-                                    height: config.height,
-                                    format: PixelFormat::Rgba8Unorm,
-                                    color: ColorMetadata::srgb_premultiplied(),
-                                    sample_count: 1,
-                                    usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
-                                    lifetime: ResourceLifetime::Transient,
-                                });
-                                next_res_id += 1;
-                                let pass = PassId(next_pass_id);
-                                next_pass_id += 1;
-                                let (label, kernel) = match class {
-                                    ColorClass::Table => {
-                                        ("compute_channel_table", KERNEL_CHANNEL_TABLE)
-                                    }
-                                    ColorClass::Point => {
-                                        ("compute_point_color", KERNEL_POINT_COLOR)
-                                    }
-                                    ColorClass::Photo => {
-                                        ("compute_photo_filter", KERNEL_PHOTO_FILTER)
-                                    }
-                                };
-                                graph.add_pass(PassNode {
-                                    id: pass,
-                                    label: label.into(),
-                                    op: PassOp::Compute {
-                                        kernel: kernel.into(),
-                                        workgroups: wg,
-                                        params,
-                                    },
-                                    reads: vec![cur_res],
-                                    writes: vec![out_res],
-                                    order_deps: vec![cur_dep],
-                                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                                });
-                                cur_res = out_res;
-                                cur_dep = pass;
-                            }
-                            GpuLayerFilter::Opacity(amount) => {
-                                let faded = graph.add_resource(color_output_desc(
-                                    ResourceId(next_res_id),
-                                    "faded_layer",
-                                    config.width,
-                                    config.height,
-                                    msaa,
-                                    ResourceLifetime::Transient,
-                                    TextureUsage::SAMPLED,
-                                ));
-                                next_res_id += 1;
-                                let p_clear = emit_scene_into(
-                                    &mut graph,
-                                    &[],
-                                    &[],
-                                    faded,
-                                    "faded_layer_clear",
-                                    config.width,
-                                    config.height,
-                                    msaa,
-                                    &mut next_res_id,
-                                    &mut next_pass_id,
-                                );
-                                let p_fade = PassId(next_pass_id);
-                                next_pass_id += 1;
-                                graph.add_pass(PassNode {
-                                    id: p_fade,
-                                    label: "composite_filter_opacity".into(),
-                                    op: PassOp::Composite {
-                                        source: cur_res,
-                                        opacity: amount,
-                                        blend_mode: BlendMode::Normal,
-                                        region: None,
-                                    },
-                                    reads: vec![cur_res, faded],
-                                    writes: vec![faded],
-                                    order_deps: vec![cur_dep, p_clear],
-                                    required_capabilities: CapabilityFlags::OFFSCREEN_COMPOSITE,
-                                });
-                                cur_res = faded;
-                                cur_dep = p_fade;
-                            }
-                            GpuLayerFilter::FractalNoise {
-                                config: noise,
-                                opacity,
-                                blend_mode,
-                            } => {
-                                let noise_res = graph.add_resource(color_output_desc(
-                                    ResourceId(next_res_id),
-                                    "fractal_noise_surface",
-                                    config.width,
-                                    config.height,
-                                    1,
-                                    ResourceLifetime::Transient,
-                                    TextureUsage::SAMPLED.union(TextureUsage::STORAGE),
-                                ));
-                                next_res_id += 1;
-                                let p_noise = PassId(next_pass_id);
-                                next_pass_id += 1;
-                                graph.add_pass(PassNode {
-                                    id: p_noise,
-                                    label: "fractal_noise".into(),
-                                    op: PassOp::FractalNoise {
-                                        config: noise,
-                                        origin: [0, 0],
-                                        size: [config.width, config.height],
-                                        transform: None,
-                                    },
-                                    reads: Vec::new(),
-                                    writes: vec![noise_res],
-                                    order_deps: Vec::new(),
-                                    required_capabilities: CapabilityFlags::PROCEDURAL_NOISE,
-                                });
-                                // The noise is blended over a copy of the layer.
-                                let noised = graph.add_resource(color_output_desc(
-                                    ResourceId(next_res_id),
-                                    "noised_layer",
-                                    config.width,
-                                    config.height,
-                                    msaa,
-                                    ResourceLifetime::Transient,
-                                    TextureUsage::SAMPLED,
-                                ));
-                                next_res_id += 1;
-                                let mut last = emit_scene_into(
-                                    &mut graph,
-                                    &[],
-                                    &[],
-                                    noised,
-                                    "noised_layer_clear",
-                                    config.width,
-                                    config.height,
-                                    msaa,
-                                    &mut next_res_id,
-                                    &mut next_pass_id,
-                                );
-                                for (label, source, opacity, blend_mode, ready) in [
-                                    (
-                                        "composite_noise_base",
-                                        cur_res,
-                                        1.0,
-                                        BlendMode::Normal,
-                                        cur_dep,
-                                    ),
-                                    (
-                                        "composite_noise_over",
-                                        noise_res,
-                                        opacity,
-                                        blend_mode,
-                                        p_noise,
-                                    ),
-                                ] {
-                                    let pass = PassId(next_pass_id);
-                                    next_pass_id += 1;
-                                    graph.add_pass(PassNode {
-                                        id: pass,
-                                        label: label.into(),
-                                        op: PassOp::Composite {
-                                            source,
-                                            opacity,
-                                            blend_mode,
-                                            region: None,
-                                        },
-                                        reads: vec![source, noised],
-                                        writes: vec![noised],
-                                        order_deps: vec![ready, last],
-                                        required_capabilities: CapabilityFlags::OFFSCREEN_COMPOSITE,
-                                    });
-                                    last = pass;
-                                }
-                                cur_res = noised;
-                                cur_dep = last;
-                            }
-                            GpuLayerFilter::BoxBlur {
-                                radius,
-                                edge_repeat,
-                            } => {
-                                let blur_h_res = graph.add_resource(ResourceDesc {
-                                    id: ResourceId(next_res_id),
-                                    label: "blur_h".into(),
-                                    width: config.width,
-                                    height: config.height,
-                                    format: PixelFormat::Rgba8Unorm,
-                                    color: ColorMetadata::srgb_premultiplied(),
-                                    sample_count: 1,
-                                    usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
-                                    lifetime: ResourceLifetime::Transient,
-                                });
-                                next_res_id += 1;
-                                let blur_v_res = graph.add_resource(ResourceDesc {
-                                    id: ResourceId(next_res_id),
-                                    label: "blur_v".into(),
-                                    width: config.width,
-                                    height: config.height,
-                                    format: PixelFormat::Rgba8Unorm,
-                                    color: ColorMetadata::srgb_premultiplied(),
-                                    sample_count: 1,
-                                    usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
-                                    lifetime: ResourceLifetime::Transient,
-                                });
-                                next_res_id += 1;
-                                let mut params = vec![radius as f32];
-                                if edge_repeat {
-                                    params.push(1.0);
-                                }
-                                let p_h = PassId(next_pass_id);
-                                next_pass_id += 1;
-                                graph.add_pass(PassNode {
-                                    id: p_h,
-                                    label: "compute_blur_h".into(),
-                                    op: PassOp::Compute {
-                                        kernel: KERNEL_SEPARABLE_BOX_BLUR_H.into(),
-                                        workgroups: wg,
-                                        params: params.clone(),
-                                    },
-                                    reads: vec![cur_res],
-                                    writes: vec![blur_h_res],
-                                    order_deps: vec![cur_dep],
-                                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                                });
-                                let p_v = PassId(next_pass_id);
-                                next_pass_id += 1;
-                                graph.add_pass(PassNode {
-                                    id: p_v,
-                                    label: "compute_blur_v".into(),
-                                    op: PassOp::Compute {
-                                        kernel: KERNEL_SEPARABLE_BOX_BLUR_V.into(),
-                                        workgroups: wg,
-                                        params,
-                                    },
-                                    reads: vec![blur_h_res],
-                                    writes: vec![blur_v_res],
-                                    order_deps: vec![p_h],
-                                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                                });
-                                cur_res = blur_v_res;
-                                cur_dep = p_v;
-                            }
-                            GpuLayerFilter::Lut3D(params) => {
-                                let lut_res = graph.add_resource(ResourceDesc {
-                                    id: ResourceId(next_res_id),
-                                    label: "lut_layer_out".into(),
-                                    width: config.width,
-                                    height: config.height,
-                                    format: PixelFormat::Rgba8Unorm,
-                                    color: ColorMetadata::srgb_premultiplied(),
-                                    sample_count: 1,
-                                    usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
-                                    lifetime: ResourceLifetime::Transient,
-                                });
-                                next_res_id += 1;
-                                let p_lut = PassId(next_pass_id);
-                                next_pass_id += 1;
-                                graph.add_pass(PassNode {
-                                    id: p_lut,
-                                    label: "compute_lut_3d".into(),
-                                    op: PassOp::Compute {
-                                        kernel: KERNEL_LUT_3D.into(),
-                                        workgroups: wg,
-                                        params,
-                                    },
-                                    reads: vec![cur_res],
-                                    writes: vec![lut_res],
-                                    order_deps: vec![cur_dep],
-                                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                                });
-                                cur_res = lut_res;
-                                cur_dep = p_lut;
-                            }
-                            GpuLayerFilter::ChromaticAberration { dx, dy } => {
-                                let ca_res = graph.add_resource(ResourceDesc {
-                                    id: ResourceId(next_res_id),
-                                    label: "ca_layer_out".into(),
-                                    width: config.width,
-                                    height: config.height,
-                                    format: PixelFormat::Rgba8Unorm,
-                                    color: ColorMetadata::srgb_premultiplied(),
-                                    sample_count: 1,
-                                    usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
-                                    lifetime: ResourceLifetime::Transient,
-                                });
-                                next_res_id += 1;
-                                let p_ca = PassId(next_pass_id);
-                                next_pass_id += 1;
-                                graph.add_pass(PassNode {
-                                    id: p_ca,
-                                    label: "compute_chromatic_aberration".into(),
-                                    op: PassOp::Compute {
-                                        kernel: KERNEL_CHROMATIC_ABERRATION.into(),
-                                        workgroups: wg,
-                                        params: vec![dx, dy],
-                                    },
-                                    reads: vec![cur_res],
-                                    writes: vec![ca_res],
-                                    order_deps: vec![cur_dep],
-                                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                                });
-                                cur_res = ca_res;
-                                cur_dep = p_ca;
-                            }
-                            GpuLayerFilter::Distort {
-                                mode,
-                                param0,
-                                param1,
-                            } => {
-                                let dist_res = graph.add_resource(ResourceDesc {
-                                    id: ResourceId(next_res_id),
-                                    label: "distort_layer_out".into(),
-                                    width: config.width,
-                                    height: config.height,
-                                    format: PixelFormat::Rgba8Unorm,
-                                    color: ColorMetadata::srgb_premultiplied(),
-                                    sample_count: 1,
-                                    usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
-                                    lifetime: ResourceLifetime::Transient,
-                                });
-                                next_res_id += 1;
-                                let p_dist = PassId(next_pass_id);
-                                next_pass_id += 1;
-                                graph.add_pass(PassNode {
-                                    id: p_dist,
-                                    label: "compute_distort".into(),
-                                    op: PassOp::Compute {
-                                        kernel: KERNEL_DISTORT.into(),
-                                        workgroups: wg,
-                                        params: vec![mode, param0, param1],
-                                    },
-                                    reads: vec![cur_res],
-                                    writes: vec![dist_res],
-                                    order_deps: vec![cur_dep],
-                                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                                });
-                                cur_res = dist_res;
-                                cur_dep = p_dist;
-                            }
-                            GpuLayerFilter::RadialBlur {
-                                amount,
-                                spin,
-                                center_x,
-                                center_y,
-                            } => {
-                                let rb_res = graph.add_resource(ResourceDesc {
-                                    id: ResourceId(next_res_id),
-                                    label: "radial_blur_out".into(),
-                                    width: config.width,
-                                    height: config.height,
-                                    format: PixelFormat::Rgba8Unorm,
-                                    color: ColorMetadata::srgb_premultiplied(),
-                                    sample_count: 1,
-                                    usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
-                                    lifetime: ResourceLifetime::Transient,
-                                });
-                                next_res_id += 1;
-                                let p_rb = PassId(next_pass_id);
-                                next_pass_id += 1;
-                                graph.add_pass(PassNode {
-                                    id: p_rb,
-                                    label: "compute_radial_blur".into(),
-                                    op: PassOp::Compute {
-                                        kernel: KERNEL_RADIAL_BLUR.into(),
-                                        workgroups: wg,
-                                        params: vec![
-                                            amount,
-                                            if spin { 1.0 } else { 0.0 },
-                                            center_x,
-                                            center_y,
-                                        ],
-                                    },
-                                    reads: vec![cur_res],
-                                    writes: vec![rb_res],
-                                    order_deps: vec![cur_dep],
-                                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                                });
-                                cur_res = rb_res;
-                                cur_dep = p_rb;
-                            }
-                            GpuLayerFilter::MotionBlur {
-                                dx_total,
-                                dy_total,
-                                samples,
-                                kernel_kind,
-                            } => {
-                                let is_camera = (kernel_kind & 0x8000_0000) != 0;
-                                let kind = kernel_kind & 0x7fff_ffff;
-                                let (dx, dy) = if is_camera {
-                                    let cos_e = -dx_total;
-                                    let sin_e = -dy_total;
-                                    let mag = (cos_e * cos_e + sin_e * sin_e).sqrt().max(1e-6);
-                                    let exposure = (mag - 1.0).clamp(0.0, 1.0);
-                                    let len = (config.width as f32 * 0.2 * exposure).max(4.0);
-                                    ((cos_e / mag) * len, (sin_e / mag) * len)
-                                } else {
-                                    (dx_total, dy_total)
-                                };
-                                let mb_res = graph.add_resource(ResourceDesc {
-                                    id: ResourceId(next_res_id),
-                                    label: "motion_blur_out".into(),
-                                    width: config.width,
-                                    height: config.height,
-                                    format: PixelFormat::Rgba8Unorm,
-                                    color: ColorMetadata::srgb_premultiplied(),
-                                    sample_count: 1,
-                                    usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
-                                    lifetime: ResourceLifetime::Transient,
-                                });
-                                next_res_id += 1;
-                                let p_mb = PassId(next_pass_id);
-                                next_pass_id += 1;
-                                graph.add_pass(PassNode {
-                                    id: p_mb,
-                                    label: "compute_motion_blur".into(),
-                                    op: PassOp::Compute {
-                                        kernel: KERNEL_MOTION_BLUR.into(),
-                                        workgroups: wg,
-                                        params: vec![dx, dy, samples as f32, kind as f32],
-                                    },
-                                    reads: vec![cur_res],
-                                    writes: vec![mb_res],
-                                    order_deps: vec![cur_dep],
-                                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                                });
-                                cur_res = mb_res;
-                                cur_dep = p_mb;
-                            }
-                            GpuLayerFilter::LensCorrection {
-                                distortion,
-                                vignette,
-                                tca,
-                                center,
-                            } => {
-                                let lc_res = graph.add_resource(ResourceDesc {
-                                    id: ResourceId(next_res_id),
-                                    label: "lens_correction_out".into(),
-                                    width: config.width,
-                                    height: config.height,
-                                    format: PixelFormat::Rgba8Unorm,
-                                    color: ColorMetadata::srgb_premultiplied(),
-                                    sample_count: 1,
-                                    usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
-                                    lifetime: ResourceLifetime::Transient,
-                                });
-                                next_res_id += 1;
-                                let p_lc = PassId(next_pass_id);
-                                next_pass_id += 1;
-                                let mut params = Vec::with_capacity(11);
-                                params.extend_from_slice(&distortion);
-                                params.extend_from_slice(&vignette);
-                                params.extend_from_slice(&tca);
-                                params.extend_from_slice(&center);
-                                graph.add_pass(PassNode {
-                                    id: p_lc,
-                                    label: "compute_lens_correction".into(),
-                                    op: PassOp::Compute {
-                                        kernel: KERNEL_LENS_CORRECTION.into(),
-                                        workgroups: wg,
-                                        params,
-                                    },
-                                    reads: vec![cur_res],
-                                    writes: vec![lc_res],
-                                    order_deps: vec![cur_dep],
-                                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                                });
-                                cur_res = lc_res;
-                                cur_dep = p_lc;
-                            }
-                            GpuLayerFilter::DisplacementMap {
-                                map_w,
-                                map_h,
-                                channel_x,
-                                channel_y,
-                                wrap,
-                                max_h,
-                                max_v,
-                                has_map,
-                                packed_pairs,
-                            } => {
-                                let dm_res = graph.add_resource(ResourceDesc {
-                                    id: ResourceId(next_res_id),
-                                    label: "displacement_map_out".into(),
-                                    width: config.width,
-                                    height: config.height,
-                                    format: PixelFormat::Rgba8Unorm,
-                                    color: ColorMetadata::srgb_premultiplied(),
-                                    sample_count: 1,
-                                    usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
-                                    lifetime: ResourceLifetime::Transient,
-                                });
-                                next_res_id += 1;
-                                let eff_mw = if map_w > 0 { map_w } else { config.width };
-                                let eff_mh = if map_h > 0 { map_h } else { config.height };
-                                let mut params = Vec::with_capacity(
-                                    DISPLACEMENT_HEADER_LEN + packed_pairs.len(),
-                                );
-                                params.extend_from_slice(&[
-                                    eff_mw as f32,
-                                    eff_mh as f32,
-                                    channel_x as f32,
-                                    channel_y as f32,
-                                    wrap as f32,
-                                    max_h,
-                                    max_v,
-                                    if has_map { 1.0 } else { 0.0 },
-                                ]);
-                                params.extend_from_slice(&packed_pairs);
-                                let p_dm = PassId(next_pass_id);
-                                next_pass_id += 1;
-                                graph.add_pass(PassNode {
-                                    id: p_dm,
-                                    label: "compute_displacement_map".into(),
-                                    op: PassOp::Compute {
-                                        kernel: KERNEL_DISPLACEMENT_MAP.into(),
-                                        workgroups: wg,
-                                        params,
-                                    },
-                                    reads: vec![cur_res],
-                                    writes: vec![dm_res],
-                                    order_deps: vec![cur_dep],
-                                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                                });
-                                cur_res = dm_res;
-                                cur_dep = p_dm;
-                            }
-                            GpuLayerFilter::OpticalGlow {
-                                threshold,
-                                radius,
-                                intensity,
-                                anamorphic_ratio,
-                                tint,
-                                blend_screen,
-                            } => {
-                                let make_surf =
-                                    |graph: &mut RenderGraph,
-                                     next_res_id: &mut u32,
-                                     label: &str| {
-                                        let id = ResourceId(*next_res_id);
-                                        *next_res_id += 1;
-                                        graph.add_resource(ResourceDesc {
-                                            id,
-                                            label: label.into(),
-                                            width: config.width,
-                                            height: config.height,
-                                            format: PixelFormat::Rgba8Unorm,
-                                            color: ColorMetadata::srgb_premultiplied(),
-                                            sample_count: 1,
-                                            usage: TextureUsage::STORAGE
-                                                .union(TextureUsage::SAMPLED),
-                                            lifetime: ResourceLifetime::Transient,
-                                        })
-                                    };
-                                let hi_res = make_surf(&mut graph, &mut next_res_id, "glow_hi");
-                                let p_hi = PassId(next_pass_id);
-                                next_pass_id += 1;
-                                graph.add_pass(PassNode {
-                                    id: p_hi,
-                                    label: "compute_optical_glow_extract".into(),
-                                    op: PassOp::Compute {
-                                        kernel: KERNEL_OPTICAL_GLOW_EXTRACT.into(),
-                                        workgroups: wg,
-                                        params: vec![threshold],
-                                    },
-                                    reads: vec![cur_res],
-                                    writes: vec![hi_res],
-                                    order_deps: vec![cur_dep],
-                                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                                });
-
-                                let mut acc_res = hi_res;
-                                let mut acc_dep = p_hi;
-                                let octaves = [
-                                    (1.0f32, 1.0f32),
-                                    (2.0f32, 0.5f32),
-                                    (4.0f32, 0.25f32),
-                                    (8.0f32, 0.125f32),
-                                ];
-                                for (idx, &(scale, weight)) in octaves.iter().enumerate() {
-                                    let rx = ((radius * scale * anamorphic_ratio).round() as u32)
-                                        .clamp(1, config.width.saturating_sub(1).max(1));
-                                    let ry = ((radius * scale / anamorphic_ratio).round() as u32)
-                                        .clamp(1, config.height.saturating_sub(1).max(1));
-                                    let bh_res = make_surf(&mut graph, &mut next_res_id, "glow_bh");
-                                    let p_bh = PassId(next_pass_id);
-                                    next_pass_id += 1;
-                                    graph.add_pass(PassNode {
-                                        id: p_bh,
-                                        label: "compute_glow_blur_h".into(),
-                                        op: PassOp::Compute {
-                                            kernel: KERNEL_SEPARABLE_BOX_BLUR_H.into(),
-                                            workgroups: wg,
-                                            params: vec![rx as f32],
-                                        },
-                                        reads: vec![hi_res],
-                                        writes: vec![bh_res],
-                                        order_deps: vec![p_hi],
-                                        required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                                    });
-                                    let bv_res = make_surf(&mut graph, &mut next_res_id, "glow_bv");
-                                    let p_bv = PassId(next_pass_id);
-                                    next_pass_id += 1;
-                                    graph.add_pass(PassNode {
-                                        id: p_bv,
-                                        label: "compute_glow_blur_v".into(),
-                                        op: PassOp::Compute {
-                                            kernel: KERNEL_SEPARABLE_BOX_BLUR_V.into(),
-                                            workgroups: wg,
-                                            params: vec![ry as f32],
-                                        },
-                                        reads: vec![bh_res],
-                                        writes: vec![bv_res],
-                                        order_deps: vec![p_bh],
-                                        required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                                    });
-                                    let next_acc =
-                                        make_surf(&mut graph, &mut next_res_id, "glow_acc");
-                                    let p_acc = PassId(next_pass_id);
-                                    next_pass_id += 1;
-                                    graph.add_pass(PassNode {
-                                        id: p_acc,
-                                        label: "compute_optical_glow_acc".into(),
-                                        op: PassOp::Compute {
-                                            kernel: KERNEL_OPTICAL_GLOW_ACC.into(),
-                                            workgroups: wg,
-                                            params: vec![weight, if idx == 0 { 1.0 } else { 0.0 }],
-                                        },
-                                        reads: vec![acc_res, bv_res],
-                                        writes: vec![next_acc],
-                                        order_deps: vec![acc_dep, p_bv],
-                                        required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                                    });
-                                    acc_res = next_acc;
-                                    acc_dep = p_acc;
-                                }
-
-                                let out_res =
-                                    make_surf(&mut graph, &mut next_res_id, "optical_glow_out");
-                                let p_blend = PassId(next_pass_id);
-                                next_pass_id += 1;
-                                graph.add_pass(PassNode {
-                                    id: p_blend,
-                                    label: "compute_optical_glow_blend".into(),
-                                    op: PassOp::Compute {
-                                        kernel: KERNEL_OPTICAL_GLOW_BLEND.into(),
-                                        workgroups: wg,
-                                        params: vec![
-                                            intensity,
-                                            if blend_screen { 1.0 } else { 0.0 },
-                                            tint[0],
-                                            tint[1],
-                                            tint[2],
-                                            tint[3],
-                                        ],
-                                    },
-                                    reads: vec![cur_res, acc_res],
-                                    writes: vec![out_res],
-                                    order_deps: vec![cur_dep, acc_dep],
-                                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                                });
-                                cur_res = out_res;
-                                cur_dep = p_blend;
-                            }
-                            GpuLayerFilter::FilmEmulation {
-                                grain_amount,
-                                grain_size,
-                                grain_roughness,
-                                grain_seed,
-                                halation_intensity,
-                                halation_threshold,
-                                halation_radius,
-                                halation_color,
-                            } => {
-                                let make_surf =
-                                    |graph: &mut RenderGraph,
-                                     next_res_id: &mut u32,
-                                     label: &str| {
-                                        let id = ResourceId(*next_res_id);
-                                        *next_res_id += 1;
-                                        graph.add_resource(ResourceDesc {
-                                            id,
-                                            label: label.into(),
-                                            width: config.width,
-                                            height: config.height,
-                                            format: PixelFormat::Rgba8Unorm,
-                                            color: ColorMetadata::srgb_premultiplied(),
-                                            sample_count: 1,
-                                            usage: TextureUsage::STORAGE
-                                                .union(TextureUsage::SAMPLED),
-                                            lifetime: ResourceLifetime::Transient,
-                                        })
-                                    };
-                                if halation_intensity > 0.0 && halation_radius > 0.5 {
-                                    let hi_res =
-                                        make_surf(&mut graph, &mut next_res_id, "halation_hi");
-                                    let bh_res =
-                                        make_surf(&mut graph, &mut next_res_id, "halation_bh");
-                                    let bv_res =
-                                        make_surf(&mut graph, &mut next_res_id, "halation_bv");
-                                    let out_res =
-                                        make_surf(&mut graph, &mut next_res_id, "halation_out");
-                                    let r_int = halation_radius.clamp(1.0, 100.0).round();
-                                    let p_hi = PassId(next_pass_id);
-                                    next_pass_id += 1;
-                                    graph.add_pass(PassNode {
-                                        id: p_hi,
-                                        label: "compute_halation_extract".into(),
-                                        op: PassOp::Compute {
-                                            kernel: KERNEL_HALATION_EXTRACT.into(),
-                                            workgroups: wg,
-                                            params: vec![halation_threshold.clamp(0.0, 1.0)],
-                                        },
-                                        reads: vec![cur_res],
-                                        writes: vec![hi_res],
-                                        order_deps: vec![cur_dep],
-                                        required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                                    });
-                                    let p_bh = PassId(next_pass_id);
-                                    next_pass_id += 1;
-                                    graph.add_pass(PassNode {
-                                        id: p_bh,
-                                        label: "compute_halation_blur_h".into(),
-                                        op: PassOp::Compute {
-                                            kernel: KERNEL_HALATION_BLUR.into(),
-                                            workgroups: wg,
-                                            params: vec![r_int, 0.0],
-                                        },
-                                        reads: vec![hi_res],
-                                        writes: vec![bh_res],
-                                        order_deps: vec![p_hi],
-                                        required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                                    });
-                                    let p_bv = PassId(next_pass_id);
-                                    next_pass_id += 1;
-                                    graph.add_pass(PassNode {
-                                        id: p_bv,
-                                        label: "compute_halation_blur_v".into(),
-                                        op: PassOp::Compute {
-                                            kernel: KERNEL_HALATION_BLUR.into(),
-                                            workgroups: wg,
-                                            params: vec![r_int, 1.0],
-                                        },
-                                        reads: vec![bh_res],
-                                        writes: vec![bv_res],
-                                        order_deps: vec![p_bh],
-                                        required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                                    });
-                                    let p_bl = PassId(next_pass_id);
-                                    next_pass_id += 1;
-                                    graph.add_pass(PassNode {
-                                        id: p_bl,
-                                        label: "compute_halation_blend".into(),
-                                        op: PassOp::Compute {
-                                            kernel: KERNEL_HALATION_BLEND.into(),
-                                            workgroups: wg,
-                                            params: vec![
-                                                halation_intensity.clamp(0.0, 2.0),
-                                                halation_color[0],
-                                                halation_color[1],
-                                                halation_color[2],
-                                                halation_color[3],
-                                            ],
-                                        },
-                                        reads: vec![cur_res, bv_res],
-                                        writes: vec![out_res],
-                                        order_deps: vec![cur_dep, p_bv],
-                                        required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                                    });
-                                    cur_res = out_res;
-                                    cur_dep = p_bl;
-                                }
-                                if grain_amount > 0.0 {
-                                    let fg_res =
-                                        make_surf(&mut graph, &mut next_res_id, "film_grain_out");
-                                    let p_fg = PassId(next_pass_id);
-                                    next_pass_id += 1;
-                                    graph.add_pass(PassNode {
-                                        id: p_fg,
-                                        label: "compute_film_grain".into(),
-                                        op: PassOp::Compute {
-                                            kernel: KERNEL_FILM_GRAIN.into(),
-                                            workgroups: wg,
-                                            params: vec![
-                                                grain_amount,
-                                                grain_size,
-                                                grain_roughness,
-                                                // `f32` holds 16 bits exactly.
-                                                (grain_seed & 0xffff) as f32,
-                                                (grain_seed >> 16) as f32,
-                                            ],
-                                        },
-                                        reads: vec![cur_res],
-                                        writes: vec![fg_res],
-                                        order_deps: vec![cur_dep],
-                                        required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                                    });
-                                    cur_res = fg_res;
-                                    cur_dep = p_fg;
-                                }
-                            }
-                        }
-                    }
-
-                    // 2. Apply clip mask after filters (matches CPU order).
-                    if let Some(clip_node) = parts.clip_node {
-                        let clip_res = graph.add_resource(color_output_desc(
-                            ResourceId(next_res_id),
-                            "offscreen_clip_mask",
-                            config.width,
-                            config.height,
-                            msaa,
-                            ResourceLifetime::Transient,
-                            TextureUsage::SAMPLED,
-                        ));
-                        next_res_id += 1;
-                        let p_clip = PassId(next_pass_id);
-                        next_pass_id += 1;
-                        let clip_caps =
-                            required_capabilities_for_nodes(std::slice::from_ref(&clip_node));
-                        graph.add_pass(PassNode {
-                            id: p_clip,
-                            label: "offscreen_clip_raster".into(),
-                            op: PassOp::Raster2D {
-                                scene: Scene {
-                                    nodes: vec![clip_node],
-                                },
-                                clear: ClearOp::Clear(Color::TRANSPARENT),
-                                path_mask: None,
-                            },
-                            reads: Vec::new(),
-                            writes: vec![clip_res],
-                            order_deps: Vec::new(),
-                            required_capabilities: clip_caps,
-                        });
-                        let clipped_res = graph.add_resource(ResourceDesc {
-                            id: ResourceId(next_res_id),
-                            label: "offscreen_clipped".into(),
-                            width: config.width,
-                            height: config.height,
-                            format: PixelFormat::Rgba8Unorm,
-                            color: ColorMetadata::srgb_premultiplied(),
-                            sample_count: 1,
-                            usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
-                            lifetime: ResourceLifetime::Transient,
-                        });
-                        next_res_id += 1;
-                        let p_apply = PassId(next_pass_id);
-                        next_pass_id += 1;
-                        graph.add_pass(PassNode {
-                            id: p_apply,
-                            label: "compute_apply_clip".into(),
-                            op: PassOp::Compute {
-                                kernel: KERNEL_APPLY_MASK.into(),
-                                workgroups: wg,
-                                params: vec![MASK_MODE_ALPHA],
-                            },
-                            reads: vec![cur_res, clip_res],
-                            writes: vec![clipped_res],
-                            order_deps: vec![cur_dep, p_clip],
-                            required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                        });
-                        cur_res = clipped_res;
-                        cur_dep = p_apply;
-                    }
-
-                    // 3. Apply layer mask after clip (matches CPU order).
-                    if let Some((mask_nodes, mode_code)) = parts.mask {
+                    let mask = parts.mask.map(|(mask_nodes, mode_code)| {
                         let mask_res = graph.add_resource(color_output_desc(
                             ResourceId(next_res_id),
                             "offscreen_layer_mask",
@@ -3889,170 +3896,28 @@ pub(crate) fn lower_scene_to_graph(
                             &mut next_res_id,
                             &mut next_pass_id,
                         );
-                        let masked_res = graph.add_resource(ResourceDesc {
-                            id: ResourceId(next_res_id),
-                            label: "offscreen_masked".into(),
-                            width: config.width,
-                            height: config.height,
-                            format: PixelFormat::Rgba8Unorm,
-                            color: ColorMetadata::srgb_premultiplied(),
-                            sample_count: 1,
-                            usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
-                            lifetime: ResourceLifetime::Transient,
-                        });
-                        next_res_id += 1;
-                        let p_apply = PassId(next_pass_id);
-                        next_pass_id += 1;
-                        graph.add_pass(PassNode {
-                            id: p_apply,
-                            label: "compute_apply_mask".into(),
-                            op: PassOp::Compute {
-                                kernel: KERNEL_APPLY_MASK.into(),
-                                workgroups: wg,
-                                params: vec![mode_code],
-                            },
-                            reads: vec![cur_res, mask_res],
-                            writes: vec![masked_res],
-                            order_deps: vec![cur_dep, p_mask],
-                            required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                        });
-                        cur_res = masked_res;
-                        cur_dep = p_apply;
-                    }
-
-                    // 4. Composite optional drop shadow beneath the layer (matches CPU).
-                    if let Some(shadow) = parts.shadow {
-                        let tint_res = graph.add_resource(ResourceDesc {
-                            id: ResourceId(next_res_id),
-                            label: "shadow_tint".into(),
-                            width: config.width,
-                            height: config.height,
-                            format: PixelFormat::Rgba8Unorm,
-                            color: ColorMetadata::srgb_premultiplied(),
-                            sample_count: 1,
-                            usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
-                            lifetime: ResourceLifetime::Transient,
-                        });
-                        next_res_id += 1;
-                        let p_tint = PassId(next_pass_id);
-                        next_pass_id += 1;
-                        graph.add_pass(PassNode {
-                            id: p_tint,
-                            label: "compute_shadow_tint".into(),
-                            op: PassOp::Compute {
-                                kernel: KERNEL_SHADOW_TINT.into(),
-                                workgroups: wg,
-                                params: shadow.color.to_vec(),
-                            },
-                            reads: vec![cur_res],
-                            writes: vec![tint_res],
-                            order_deps: vec![cur_dep],
-                            required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                        });
-                        let (shadow_res, shadow_dep) = if shadow.blur_radius > 0 {
-                            let sh_h = graph.add_resource(ResourceDesc {
-                                id: ResourceId(next_res_id),
-                                label: "shadow_blur_h".into(),
-                                width: config.width,
-                                height: config.height,
-                                format: PixelFormat::Rgba8Unorm,
-                                color: ColorMetadata::srgb_premultiplied(),
-                                sample_count: 1,
-                                usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
-                                lifetime: ResourceLifetime::Transient,
-                            });
-                            next_res_id += 1;
-                            let sh_v = graph.add_resource(ResourceDesc {
-                                id: ResourceId(next_res_id),
-                                label: "shadow_blur_v".into(),
-                                width: config.width,
-                                height: config.height,
-                                format: PixelFormat::Rgba8Unorm,
-                                color: ColorMetadata::srgb_premultiplied(),
-                                sample_count: 1,
-                                usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
-                                lifetime: ResourceLifetime::Transient,
-                            });
-                            next_res_id += 1;
-                            let p_h = PassId(next_pass_id);
-                            next_pass_id += 1;
-                            graph.add_pass(PassNode {
-                                id: p_h,
-                                label: "compute_shadow_blur_h".into(),
-                                op: PassOp::Compute {
-                                    kernel: KERNEL_SEPARABLE_BOX_BLUR_H.into(),
-                                    workgroups: wg,
-                                    params: vec![shadow.blur_radius as f32],
-                                },
-                                reads: vec![tint_res],
-                                writes: vec![sh_h],
-                                order_deps: vec![p_tint],
-                                required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                            });
-                            let p_v = PassId(next_pass_id);
-                            next_pass_id += 1;
-                            graph.add_pass(PassNode {
-                                id: p_v,
-                                label: "compute_shadow_blur_v".into(),
-                                op: PassOp::Compute {
-                                    kernel: KERNEL_SEPARABLE_BOX_BLUR_V.into(),
-                                    workgroups: wg,
-                                    params: vec![shadow.blur_radius as f32],
-                                },
-                                reads: vec![sh_h],
-                                writes: vec![sh_v],
-                                order_deps: vec![p_h],
-                                required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                            });
-                            (sh_v, p_v)
-                        } else {
-                            (tint_res, p_tint)
-                        };
-                        let p_shadow_comp = PassId(next_pass_id);
-                        next_pass_id += 1;
-                        graph.add_pass(PassNode {
-                            id: p_shadow_comp,
-                            label: "composite_layer_shadow".into(),
-                            op: PassOp::Composite {
-                                source: shadow_res,
-                                opacity: parts.opacity,
-                                blend_mode: parts.blend_mode,
-                                region: Some(RectBounds {
-                                    x: shadow.offset_x,
-                                    y: shadow.offset_y,
-                                    w: config.width as f32,
-                                    h: config.height as f32,
-                                }),
-                            },
-                            reads: vec![shadow_res, out],
-                            writes: vec![out],
-                            order_deps: last_out_writer
-                                .into_iter()
-                                .chain(Some(shadow_dep))
-                                .collect(),
-                            required_capabilities: CapabilityFlags::OFFSCREEN_COMPOSITE,
-                        });
-                        last_out_writer = Some(p_shadow_comp);
-                    }
-
-                    // 5. Composite final filtered/clipped/masked layer with opacity & blend mode.
-                    let p_comp = PassId(next_pass_id);
-                    next_pass_id += 1;
-                    graph.add_pass(PassNode {
-                        id: p_comp,
-                        label: "composite_offscreen_layer".into(),
-                        op: PassOp::Composite {
-                            source: cur_res,
-                            opacity: parts.opacity,
-                            blend_mode: parts.blend_mode,
-                            region: None,
-                        },
-                        reads: vec![cur_res, out],
-                        writes: vec![out],
-                        order_deps: last_out_writer.into_iter().chain(Some(cur_dep)).collect(),
-                        required_capabilities: CapabilityFlags::OFFSCREEN_COMPOSITE,
+                        (mask_res, p_mask, mode_code)
                     });
-                    last_out_writer = Some(p_comp);
+                    let effects = LayerEffects {
+                        filters: parts.filters,
+                        clip: parts.clip_node,
+                        mask,
+                        shadow: parts.shadow,
+                        opacity: parts.opacity,
+                        blend_mode: parts.blend_mode,
+                    };
+                    last_out_writer = Some(emit_layer_effects(
+                        &mut graph,
+                        effects,
+                        (cur_res, cur_dep),
+                        out,
+                        last_out_writer,
+                        config.width,
+                        config.height,
+                        msaa,
+                        &mut next_res_id,
+                        &mut next_pass_id,
+                    ));
                 }
                 PartitionItem::GpuTrackMatte(parts) => {
                     flush_gpu(
@@ -4551,8 +4416,10 @@ fn doc_path_components_may_overlap(path: &rust_motion_doc::Path) -> bool {
 /// Returns `true` when a [`rust_motion_doc::Path`] can be rendered on the GPU
 /// via a tight cached RGBA patch (non-inverted paths with boolean ops such as
 /// `Subtract`, `Intersect`, or `Exclude`).
+/// Whether the rasterizer can draw `path` as a patch. An inverted path without
+/// subpaths covers the whole canvas.
 pub(crate) fn doc_path_is_gpu_patch_compatible(path: &rust_motion_doc::Path) -> bool {
-    !path.inverted && !path.subpaths.is_empty()
+    path.inverted || !path.subpaths.is_empty()
 }
 
 /// Convert a GPU-compatible [`rust_motion_doc::Path`] into a [`tiny_skia::Path`].

@@ -623,7 +623,7 @@ pub(crate) fn layer_has_only_gpu_basic_effects(node: &SceneNode) -> bool {
 fn pass_reads_existing_target(pass: &PassNode, target: ResourceId) -> bool {
     match &pass.op {
         PassOp::Composite { .. } => pass.writes.contains(&target),
-        PassOp::Raster2D { clear, .. } | PassOp::Shader { clear, .. } => {
+        PassOp::Raster2D { clear, .. } => {
             pass.writes.contains(&target) && matches!(clear, ClearOp::Load)
         }
         _ => false,
@@ -785,36 +785,6 @@ fn validate_pass_semantics(
                 return Err(GraphValidationError::InvalidPassParams {
                     pass: pass.id,
                     reason: "compute workgroup counts must all be non-zero".into(),
-                });
-            }
-        }
-        PassOp::Shader {
-            x,
-            y,
-            w,
-            h,
-            time,
-            opacity,
-            ..
-        } => {
-            if !dst.format.is_color() {
-                return Err(GraphValidationError::IncompatibleFormat {
-                    pass: pass.id,
-                    resource: dst_id,
-                    expected: "color",
-                    actual: dst.format,
-                });
-            }
-            if ![*x, *y, *w, *h, *time, *opacity]
-                .iter()
-                .all(|v| v.is_finite())
-                || *w <= 0.0
-                || *h <= 0.0
-                || !(0.0..=1.0).contains(opacity)
-            {
-                return Err(GraphValidationError::InvalidPassParams {
-                    pass: pass.id,
-                    reason: "invalid shader region or opacity".into(),
                 });
             }
         }

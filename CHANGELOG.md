@@ -12,6 +12,16 @@
 
 ### Added
 
+- **Large displacement maps on the GPU**: a `DisplacementMap` filter with a `map_source` over 4 MiB, such as a map the size of a video frame, used the CPU. `wgpu` now takes maps up to 128 MiB, which holds an 8K RGBA map.
+
+- **Shaders anywhere on the GPU**: a `Shader` inside a layer, group, mask or track matte now runs its WGSL on the `wgpu` backend; before, such frames used the CPU, which draws a placeholder gradient instead of running the source. Shaders are no longer read back to the CPU to be composited, and the GPU-native frame sinks accept them.
+
+- **`Dissolve` layers on the GPU**: they used the CPU. Both renderers composite them with the `Normal` formula, without dithering.
+
+- **Wide box blurs on the GPU**: a `BoxBlur` of a scene runs on `wgpu` up to a radius of 2000; above 128 it used the CPU.
+
+- **Nested layers, groups and track mattes on the GPU**: a layer with effects inside a group or another layer, a track matte of layers, a layer used as a mask, a photo filter on a layer of one shape, and a second path mask or path clip in a frame now render with `wgpu` passes. Each composites on a surface of its own, as on the CPU reference; before, such frames used the CPU.
+
 - **Cold-start CPU/GPU latency and memory optimizations (`rust-motion-rasterizer`)**:
   - `submit/frame.rs` now allocates and uploads the 2048×2048 `TextAtlas` (4 MiB CPU + 4 MiB GPU + 4 MiB upload) only when a frame contains `DrawCommand::Text` nodes.
   - `ColorPipelines` (`wgpu_backend/color.rs`) now compiles each WGSL shader module (`COLOR_WGSL`, `photo.wgsl`, `separable.wgsl`, `morphology.wgsl`, `histogram.wgsl`) lazily behind its own `OnceLock` (preserving per-filter photo-filter entry-point pipelines from #326).
@@ -97,6 +107,15 @@
 - **New logo**: the README shows a new Rust Motion logo with a variant for dark mode. `assets/` has the logo (`logo.svg`, `logo-dark.svg`, `logo.png`) and a square icon (`icon.svg`, `icon.png`). Letters are outlines, so the logo no longer depends on installed fonts. The README showcase uses it and no longer lists TypeScript, which has been removed.
 
 ### Fixed
+
+- **Large text on `wgpu`**: a line of text whose bitmap is wider or taller than 2048 pixels, such as a heading across a 4K frame, used the CPU on every frame. The text atlas now grows to hold it, up to the device limit of at most 8192 pixels.
+- **`wgpu` shaders**: a translucent `Shader` between other nodes had its alpha applied twice, off by up to 58 levels from a rectangle of the same colour. A shader that does not compile panicked; it is now an error. `WgpuShaderRunner::render` returned colours premultiplied by alpha instead of the straight alpha of an `RgbaImage`.
+
+- **Opacity outside 0 to 1**: an animation that overshoots, such as a spring, gave a different frame on the `wgpu` and Metal backends than on the CPU reference, by up to 127 levels, and blurred layers, emoji and other content with such an opacity rendered on the CPU. The GPU backends now clamp where the CPU does. On the CPU, an opacity above 1 on a `VectorShape`, an `AnimatedStroke` or a `Scene3D` also thickened soft edges, brightened colours or made translucent faces more opaque; it now draws like 1, as on every other node.
+
+- **`wgpu` vector shapes**: a `VectorShape` with a fill, a stroke and an opacity below 1 faded the two separately and differed from the CPU reference by up to 61 levels. An inverted shape inside a group or a layer now renders on the GPU path, from a patch rasterized as on the CPU, and an inverted shape without subpaths no longer fails the frame.
+
+- **`wgpu` layer effects on overlapping content**: a layer with an opacity below 1, a blend mode, a clip or a mask applied it to each primitive it drew, so overlapping children differed from the CPU reference, by up to 160 levels. Such a layer is now composited as a whole. The same applies to a layer faded by a group around it.
 
 - **Path Blur sample count**: along a uniform path, some pixels took one more sample than others because of rounding, so rows that should match differed.
 - **`wgpu` colour filters on overlapping content**: a layer with `Brightness` or `Contrast` above 1, `Saturation` above 1, `HueRotate`, `ColorGrading` or several colour filters was filtered primitive by primitive, which differs from the CPU reference where primitives overlap. Such layers are now filtered after compositing.

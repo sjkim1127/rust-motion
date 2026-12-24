@@ -167,17 +167,20 @@ pub(crate) fn compile_nodes(
                 stroke_width,
                 opacity: node_opacity,
             } => {
-                if !node_opacity.is_finite() || *node_opacity < 0.0 || !stroke_width.is_finite() {
+                if !node_opacity.is_finite() || !stroke_width.is_finite() {
                     return None;
                 }
-                let combined_opacity = opacity * node_opacity;
+                let combined_opacity = (opacity * node_opacity).min(1.0);
                 if combined_opacity <= 0.0 {
                     continue;
                 }
-                if path.inverted {
-                    return None;
-                }
-                if crate::render_ir::doc_path_is_gpu_compatible(path) {
+                // The CPU fades fill and stroke together; two meshes would
+                // each fade on their own.
+                let faded_together = combined_opacity < 1.0
+                    && fill.is_some()
+                    && stroke_color.is_some()
+                    && *stroke_width > 0.0;
+                if crate::render_ir::doc_path_is_gpu_compatible(path) && !faded_together {
                     // Non-inverted Combine/Join paths (NonZero or EvenOdd) tessellate
                     // directly into GPU triangle meshes with zero CPU rasterization.
                     let sk_path = crate::render_ir::doc_path_to_tiny_skia(path)?;
@@ -210,9 +213,9 @@ pub(crate) fn compile_nodes(
                         output.push(mesh_command(&stroked, stroke, combined_opacity, transform)?);
                     }
                 } else {
-                    // Non-inverted boolean VectorShape (Subtract / Intersect / Exclude):
-                    // rasterize tightly via `rust_motion_vector::CompiledShape` (exact
-                    // match to TinySkiaBackend) and upload as a cached RGBA patch.
+                    // Boolean, inverted and faded shapes: rasterize tightly with
+                    // `rust_motion_vector::CompiledShape`, as the CPU reference
+                    // does, and upload as a cached RGBA patch.
                     let clip_rect = rust_motion_geom::Rect::from_xywh(0, 0, canvas.0, canvas.1);
                     let shape = rust_motion_doc::ShapeLayer {
                         path: path.clone(),
@@ -341,7 +344,6 @@ pub(crate) fn compile_nodes(
                     .all(|value| value.is_finite())
                     || *w <= 0.0
                     || *h <= 0.0
-                    || *node_opacity < 0.0
                 {
                     return None;
                 }
@@ -377,7 +379,6 @@ pub(crate) fn compile_nodes(
                     || *h <= 0.0
                     || !time.is_finite()
                     || *time < 0.0
-                    || *node_opacity < 0.0
                 {
                     return None;
                 }
@@ -414,8 +415,6 @@ pub(crate) fn compile_nodes(
                     || *w <= 0.0
                     || *h <= 0.0
                     || *playback_rate <= 0.0
-                    || *node_opacity < 0.0
-                    || *node_opacity > 1.0
                 {
                     return None;
                 }
@@ -462,8 +461,6 @@ pub(crate) fn compile_nodes(
                     || *h <= 0.0
                     || !time.is_finite()
                     || *time < 0.0
-                    || *node_opacity < 0.0
-                    || *node_opacity > 1.0
                     || *playback_rate <= 0.0
                 {
                     return None;
@@ -565,13 +562,13 @@ pub(crate) fn compile_nodes(
                 && gpu_layer_effects(filters, *layer_opacity).is_some()
                 && gpu_path_mask_from_svg(d, transform, Color::WHITE).is_some() =>
             {
-                let (layer_opacity, brightness, grayscale, contrast, saturation, invert, hue) =
-                    gpu_layer_effects(filters, *layer_opacity)?;
+                let (filter_opacity, brightness, grayscale, contrast, saturation, invert, hue) =
+                    gpu_layer_effects(filters, 1.0)?;
                 let start = output.len();
                 compile_nodes(
                     children,
                     transform,
-                    opacity * layer_opacity,
+                    crate::render_ir::layer_opacity(opacity, *layer_opacity) * filter_opacity,
                     output,
                     font,
                     canvas,
@@ -632,14 +629,14 @@ pub(crate) fn compile_nodes(
                     gpu_path_mask_from_node(first, transform, *mask_mode).is_some()
                 }) =>
             {
-                let (layer_opacity, brightness, grayscale, contrast, saturation, invert, hue) =
-                    gpu_layer_effects(filters, *layer_opacity)?;
+                let (filter_opacity, brightness, grayscale, contrast, saturation, invert, hue) =
+                    gpu_layer_effects(filters, 1.0)?;
                 let first_mask = mask_nodes.first()?;
                 let start = output.len();
                 compile_nodes(
                     children,
                     transform,
-                    opacity * layer_opacity,
+                    crate::render_ir::layer_opacity(opacity, *layer_opacity) * filter_opacity,
                     output,
                     font,
                     canvas,
@@ -710,8 +707,8 @@ pub(crate) fn compile_nodes(
                     || gpu_mask_shapes(mask.as_deref().unwrap_or(&[]), transform, *mask_mode)
                         .is_some()) =>
             {
-                let (layer_opacity, brightness, grayscale, contrast, saturation, invert, hue) =
-                    gpu_layer_effects(filters, *layer_opacity)?;
+                let (filter_opacity, brightness, grayscale, contrast, saturation, invert, hue) =
+                    gpu_layer_effects(filters, 1.0)?;
                 let mask_info = mask
                     .as_deref()
                     .and_then(|nodes| gpu_mask_shapes(nodes, transform, *mask_mode));
@@ -729,7 +726,7 @@ pub(crate) fn compile_nodes(
                 compile_nodes(
                     children,
                     transform,
-                    opacity * layer_opacity,
+                    crate::render_ir::layer_opacity(opacity, *layer_opacity) * filter_opacity,
                     output,
                     font,
                     canvas,
@@ -779,14 +776,14 @@ pub(crate) fn compile_nodes(
             } if gpu_layer_effects(filters, *layer_opacity).is_some()
                 && gpu_clip_mask_info(clip, transform).is_some() =>
             {
-                let (layer_opacity, brightness, grayscale, contrast, saturation, invert, hue) =
-                    gpu_layer_effects(filters, *layer_opacity)?;
+                let (filter_opacity, brightness, grayscale, contrast, saturation, invert, hue) =
+                    gpu_layer_effects(filters, 1.0)?;
                 let mask_info = gpu_clip_mask_info(clip, transform);
                 let start = output.len();
                 compile_nodes(
                     children,
                     transform,
-                    opacity * layer_opacity,
+                    crate::render_ir::layer_opacity(opacity, *layer_opacity) * filter_opacity,
                     output,
                     font,
                     canvas,
@@ -832,8 +829,6 @@ pub(crate) fn compile_nodes(
                     .iter()
                     .all(|value| value.is_finite())
                     || *size <= 0.0
-                    || *node_opacity < 0.0
-                    || *node_opacity > 1.0
                 {
                     return None;
                 }
@@ -870,8 +865,6 @@ pub(crate) fn compile_nodes(
                     || *height <= 0.0
                     || !time.is_finite()
                     || *time < 0.0
-                    || *node_opacity < 0.0
-                    || *node_opacity > 1.0
                 {
                     return None;
                 }
@@ -899,7 +892,7 @@ pub(crate) fn compile_nodes(
                 color,
                 opacity: node_opacity,
             } => {
-                if !progress.is_finite() || !node_opacity.is_finite() || *node_opacity < 0.0 {
+                if !progress.is_finite() || !node_opacity.is_finite() {
                     return None;
                 }
                 let combined_opacity = opacity * *node_opacity;
@@ -984,7 +977,6 @@ pub(crate) fn compile_nodes(
                     .all(|v| v.is_finite())
                     || *w <= 0.0
                     || *h <= 0.0
-                    || *node_opacity < 0.0
                 {
                     return None;
                 }
@@ -1175,7 +1167,41 @@ pub(crate) fn compile_nodes(
             }
 
             SceneNode::Audio { .. } => {}
-            SceneNode::Layer { .. } | SceneNode::Shader { .. } => return None,
+            SceneNode::Shader {
+                x,
+                y,
+                w,
+                h,
+                source,
+                time,
+                params,
+                opacity: node_opacity,
+            } => {
+                if ![*x, *y, *w, *h, *time, *node_opacity]
+                    .iter()
+                    .all(|value| value.is_finite())
+                {
+                    return None;
+                }
+                let combined_opacity = opacity * node_opacity;
+                if combined_opacity <= 0.0 || *w <= 0.0 || *h <= 0.0 {
+                    continue;
+                }
+                let mut instance = GpuInstance::solid(Color::WHITE, combined_opacity, transform);
+                instance.kind_data[0] = 5;
+                instance.bounds = [*x, *y, *w, *h];
+                instance.shape_bounds = instance.bounds;
+                instance.params = [0.0, 0.0, 1.0, 1.0];
+                output.push(DrawCommand::Shader {
+                    instance,
+                    source: source.clone(),
+                    time: *time,
+                    params: *params,
+                    size: (w.round().max(1.0) as u32, h.round().max(1.0) as u32),
+                });
+            }
+
+            SceneNode::Layer { .. } => return None,
             _ => return None,
         }
     }

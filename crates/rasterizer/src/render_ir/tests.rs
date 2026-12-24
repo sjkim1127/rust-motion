@@ -1894,6 +1894,62 @@ fn chained_filters_box_blur_clip_mask_and_vector_shapes_lower() {
     };
     assert_eq!(
         required_capabilities_for_nodes(&[inv_shape]),
-        CapabilityFlags::RASTER_EXTENDED
+        CapabilityFlags::RASTER_2D_IMAGE
     );
+}
+
+#[test]
+fn large_displacement_map_executes_on_cpu_reference() {
+    let (width, height) = (1280u32, 960u32);
+    // Two bytes past the last whole pixel, which neither side reads.
+    let map: Vec<u8> = (0..width * height * 4 + 2)
+        .map(|i| (i / 977 % 251) as u8)
+        .collect();
+    let scene = Scene {
+        nodes: vec![SceneNode::Layer {
+            opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            clip: None,
+            mask: None,
+            mask_mode: crate::scene::MaskMode::Alpha,
+            filters: vec![SceneFilter::DisplacementMap {
+                channel_x: crate::vfx::DisplacementChannel::Red,
+                channel_y: crate::vfx::DisplacementChannel::Blue,
+                max_horizontal: 9.0,
+                max_vertical: 7.0,
+                wrap_mode: crate::vfx::DisplacementWrap::Clamp,
+                map_source: Some(map),
+                map_width: width,
+                map_height: height,
+            }],
+            shadow: None,
+            children: vec![SceneNode::Rect {
+                x: 16.0,
+                y: 16.0,
+                w: 32.0,
+                h: 32.0,
+                fill: Color::rgb(100, 150, 200),
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: 0.0,
+            }],
+        }],
+    };
+    let cfg = FrameConfig::new(64, 64, 0, 30.0);
+    let opts = LowerOptions {
+        max_texture_dimension_2d: 8192,
+        capabilities: CapabilityFlags::RASTER_2D_ANALYTIC
+            .union(CapabilityFlags::OFFSCREEN_COMPOSITE)
+            .union(CapabilityFlags::COMPUTE_PASS)
+            .union(CapabilityFlags::EXTENDED_KERNELS)
+            .union(CapabilityFlags::CPU_ISLAND),
+        msaa_samples: 4,
+    };
+    let plan = lower_scene_to_plan(&scene, &cfg, &opts).unwrap();
+    let backend = TinySkiaBackend::headless();
+    let executor = CpuReferenceExecutor::new(&backend);
+    let (exec_img, report) = executor.execute_plan(&plan, &cfg).unwrap();
+    let ref_img = backend.render_frame(&scene, &cfg).unwrap();
+    assert_eq!(report.cpu_island_passes, 0);
+    assert_eq!(exec_img.as_raw(), ref_img.as_raw());
 }

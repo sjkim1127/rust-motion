@@ -11,6 +11,7 @@ after it is accepted; a later decision that changes it gets a new record that su
 | [0004](0004-rmlc-built-in-lossless-codec.md) | RMLC built-in lossless codec and FFmpeg upstream target | Accepted |
 | [0005](0005-vex-native-vector-motion-ir.md) | VEX: a native typed vector graphics and motion IR (experimental P0) | Accepted |
 | [0006](0006-typefaces-drawn-by-code.md) | The built-in typefaces are drawn by code | Accepted |
+| [0008](0008-shader-output-is-outside-the-cpu-oracle.md) | Custom shader output is outside the CPU oracle | Accepted |
 
 New records are numbered in order and use the sections of the existing ones: Context, Decision,
 Consequences.

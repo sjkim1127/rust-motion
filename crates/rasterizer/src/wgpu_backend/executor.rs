@@ -9,10 +9,10 @@ use crate::render_ir::photo_ops::{
     SHAPE_BLUR_KIND, SHARPEN_KIND, VARIABLE_BLUR_KIND,
 };
 use crate::render_ir::{
-    decode_lut3d_params, lower_scene_to_plan, shader_inline_opacity_supported, CapabilityFlags,
-    ClearOp, ExecutionError, ExecutionPlan, ExecutionReport, ExecutorCapabilities, LowerOptions,
-    PassId, PassOp, PixelFormat, RenderExecutor, ResourceId, DISPLACEMENT_HEADER_LEN,
-    KERNEL_APPLY_MASK, KERNEL_CHANNEL_TABLE, KERNEL_CHROMATIC_ABERRATION, KERNEL_COLOR_MATRIX,
+    decode_lut3d_params, lower_scene_to_plan, CapabilityFlags, ClearOp, ExecutionError,
+    ExecutionPlan, ExecutionReport, ExecutorCapabilities, LowerOptions, PassId, PassOp,
+    PixelFormat, RenderExecutor, ResourceId, DISPLACEMENT_HEADER_LEN, KERNEL_APPLY_MASK,
+    KERNEL_CHANNEL_TABLE, KERNEL_CHROMATIC_ABERRATION, KERNEL_COLOR_MATRIX,
     KERNEL_DISPLACEMENT_MAP, KERNEL_DISTORT, KERNEL_FILM_GRAIN, KERNEL_HALATION_BLEND,
     KERNEL_HALATION_BLUR, KERNEL_HALATION_EXTRACT, KERNEL_LENS_CORRECTION, KERNEL_LUT_3D,
     KERNEL_MOTION_BLUR, KERNEL_OPTICAL_GLOW_ACC, KERNEL_OPTICAL_GLOW_BLEND,
@@ -59,21 +59,18 @@ impl WgpuBackend {
         Ok(cache.get_or_lower(scene, config, crate::render_ir::ColorSpace::Srgb, &opts)?)
     }
 
-    fn execute_single_raster_with_optional_shaders(
+    fn execute_single_raster(
         &self,
         scene: &Scene,
         explicit_path_mask: Option<GpuPathMask>,
-        shader_suffix: Option<&[SceneNode]>,
         config: &FrameConfig,
-        full_scene_for_fallback: Option<&Scene>,
     ) -> Result<(RgbaImage, usize, Option<String>), ExecutionError> {
         if config.width > self.ctx.max_texture_dimension_2d
             || config.height > self.ctx.max_texture_dimension_2d
         {
             let reason = "frame dimensions exceed the GPU texture limit";
             self.record_cpu_fallback(config.frame, reason)?;
-            let fallback_scene = full_scene_for_fallback.unwrap_or(scene);
-            let img = self.fallback.render_frame(fallback_scene, config)?;
+            let img = self.fallback.render_frame(scene, config)?;
             return Ok((img, 1, Some(reason.to_string())));
         }
 
@@ -116,7 +113,6 @@ impl WgpuBackend {
         });
 
         let Some((commands, path_mask, asset_decode_ns)) = compiled else {
-            let fallback_scene = full_scene_for_fallback.unwrap_or(scene);
             let reason = gpu_fallback_reason(scene);
             self.record_cpu_fallback(config.frame, reason)?;
             let fb_start = if is_profiling {
@@ -124,7 +120,7 @@ impl WgpuBackend {
             } else {
                 None
             };
-            let img = self.fallback.render_frame(fallback_scene, config)?;
+            let img = self.fallback.render_frame(scene, config)?;
             let fb_render_ns = fb_start.map(|t| t.elapsed().as_nanos() as u64).unwrap_or(0);
             if is_profiling {
                 let total_ns = frame_started.elapsed().as_nanos() as u64;
@@ -183,7 +179,6 @@ impl WgpuBackend {
             height,
             sampling_fps: config.fps,
             slot: res.slot(&self.ctx.device, slot_idx),
-            shader_suffix,
             readback: true,
             base: None,
             resolve_override: None,
@@ -267,38 +262,6 @@ impl WgpuBackend {
         );
         self.gpu_frame_count.fetch_add(1, Ordering::Relaxed);
         Ok((image, 0, None))
-    }
-
-    fn execute_shader_passes(
-        &self,
-        nodes: &[SceneNode],
-        config: &FrameConfig,
-    ) -> Result<RgbaImage, ExecutionError> {
-        let scene = Scene {
-            nodes: nodes.to_vec(),
-        };
-        let all_direct = nodes.iter().all(|node| {
-            matches!(
-                node,
-                SceneNode::Shader { x, y, w, h, source, opacity, .. }
-                if *opacity >= 0.0
-                    && *opacity <= 1.0
-                    && shader_inline_opacity_supported(source)
-                    && *x >= 0.0
-                    && *y >= 0.0
-                    && *w > 0.0
-                    && *h > 0.0
-                    && *x + *w <= config.width as f32
-                    && *y + *h <= config.height as f32
-            )
-        });
-        let image = if all_direct {
-            self.render_shader_layers_direct(&scene, config)?
-        } else {
-            self.render_shader_layers(&scene, config)?
-        };
-        self.gpu_frame_count.fetch_add(1, Ordering::Relaxed);
-        Ok(image)
     }
 
     fn execute_general_dag(
@@ -474,7 +437,6 @@ impl WgpuBackend {
                             height: dst_h,
                             sampling_fps: config.fps,
                             slot: &slot,
-                            shader_suffix: None,
                             readback: false,
                             base,
                             resolve_override: direct_resolve
@@ -958,16 +920,10 @@ impl WgpuBackend {
                             let max_h = params.get(5).copied().unwrap_or(0.0);
                             let max_v = params.get(6).copied().unwrap_or(0.0);
                             let has_map = params.get(7).copied().unwrap_or(0.0) >= 0.5;
-                            let mut map_words = Vec::new();
-                            if has_map && params.len() > DISPLACEMENT_HEADER_LEN {
-                                let pairs = &params[DISPLACEMENT_HEADER_LEN..];
-                                map_words.reserve(pairs.len() / 2);
-                                for chunk in pairs.chunks_exact(2) {
-                                    let lo = chunk[0].clamp(0.0, 65535.0) as u32;
-                                    let hi = chunk[1].clamp(0.0, 65535.0) as u32;
-                                    map_words.push(lo | (hi << 16));
-                                }
-                            }
+                            let map_words: &[u32] = match params.get(DISPLACEMENT_HEADER_LEN..) {
+                                Some(words) if has_map => bytemuck::cast_slice(words),
+                                _ => &[],
+                            };
                             self.encode_displacement_map_compute(
                                 &mut encoder,
                                 &src_surf.view,
@@ -981,7 +937,7 @@ impl WgpuBackend {
                                 wrap,
                                 max_h,
                                 max_v,
-                                &map_words,
+                                map_words,
                             );
                         }
                         KERNEL_OPTICAL_GLOW_EXTRACT => {
@@ -1146,89 +1102,6 @@ impl WgpuBackend {
 
                     self.compute_pass_count.fetch_add(1, Ordering::Relaxed);
                     compute_passes += 1;
-                    gpu_passes += 1;
-                }
-
-                PassOp::Shader {
-                    x,
-                    y,
-                    w,
-                    h,
-                    source,
-                    time,
-                    params,
-                    opacity,
-                    clear,
-                } => {
-                    let node = SceneNode::Shader {
-                        x: *x,
-                        y: *y,
-                        w: *w,
-                        h: *h,
-                        source: source.clone(),
-                        time: *time,
-                        params: *params,
-                        opacity: *opacity,
-                    };
-                    let shader_scene = Scene { nodes: vec![node] };
-                    let rendered = if *opacity >= 0.0
-                        && *opacity <= 1.0
-                        && *x >= 0.0
-                        && *y >= 0.0
-                        && *w > 0.0
-                        && *h > 0.0
-                        && *x + *w <= config.width as f32
-                        && *y + *h <= config.height as f32
-                        && shader_inline_opacity_supported(source)
-                    {
-                        self.render_shader_layers_direct(&shader_scene, config)?
-                    } else {
-                        self.render_shader_layers(&shader_scene, config)?
-                    };
-                    let Some(Surface::GpuTexture(dst_surf)) = surfaces.get(&dst_id) else {
-                        return Err(ExecutionError::SubmissionFailed {
-                            pass: pid,
-                            reason: "Shader destination missing".into(),
-                        });
-                    };
-                    let (tmp_tex, tmp_view) = self.upload_rgba_texture(
-                        rendered.width(),
-                        rendered.height(),
-                        rendered.as_raw(),
-                        "shader_segment_tex",
-                    );
-                    match clear {
-                        ClearOp::Clear(_) | ClearOp::DontCare => {
-                            let mut encoder = self.ctx.device.create_command_encoder(
-                                &wgpu::CommandEncoderDescriptor {
-                                    label: Some("shader_segment_copy"),
-                                },
-                            );
-                            encoder.copy_texture_to_texture(
-                                tmp_tex.as_image_copy(),
-                                dst_surf.texture.as_image_copy(),
-                                wgpu::Extent3d {
-                                    width: dst_surf.width,
-                                    height: dst_surf.height,
-                                    depth_or_array_layers: 1,
-                                },
-                            );
-                            self.ctx.queue.submit(Some(encoder.finish()));
-                        }
-                        ClearOp::Load => {
-                            self.composite_external_texture_view(
-                                &tmp_view,
-                                &dst_surf.view,
-                                Some(&dst_surf.texture),
-                                dst_surf.width,
-                                dst_surf.height,
-                                None,
-                                1.0,
-                                false,
-                                crate::scene::BlendMode::Normal,
-                            )?;
-                        }
-                    }
                     gpu_passes += 1;
                 }
 
@@ -1679,16 +1552,11 @@ pub(crate) fn plan_uses_general_dag(plan: &ExecutionPlan) -> bool {
         .iter()
         .filter_map(|pid| plan.graph.pass(*pid))
         .collect();
-    let is_shader = |op: &PassOp| matches!(op, PassOp::Shader { .. });
     // Fast path 1: a single full-frame CPU island.
     if let [pass] = passes.as_slice() {
         if matches!(pass.op, PassOp::CpuIsland { bounds: None, .. }) {
             return false;
         }
-    }
-    // Fast path 2: only shader passes.
-    if !passes.is_empty() && passes.iter().all(|p| is_shader(&p.op)) {
-        return false;
     }
     // Fast path 3: a base raster, a layer raster and a normal composite of it.
     if let [p0, p1, p2] = passes.as_slice() {
@@ -1712,16 +1580,15 @@ pub(crate) fn plan_uses_general_dag(plan: &ExecutionPlan) -> bool {
             }
         }
     }
-    // Fast path 4: one raster pass, optionally followed by shader passes.
-    if let Some((first, rest)) = passes.split_first() {
+    // Fast path 4: one raster pass.
+    if let [pass] = passes.as_slice() {
         if matches!(
-            first.op,
+            pass.op,
             PassOp::Raster2D {
                 path_mask: None,
                 ..
             }
-        ) && rest.iter().all(|p| is_shader(&p.op))
-        {
+        ) {
             return false;
         }
     }
@@ -1850,56 +1717,6 @@ impl RenderExecutor for WgpuBackend {
             }
         }
 
-        // Fast path 2: pure Shader passes targeting output.
-        if !ordered_passes.is_empty()
-            && ordered_passes
-                .iter()
-                .all(|p| matches!(p.op, PassOp::Shader { .. }))
-        {
-            let shader_nodes: Vec<SceneNode> = ordered_passes
-                .iter()
-                .map(|p| match &p.op {
-                    PassOp::Shader {
-                        x,
-                        y,
-                        w,
-                        h,
-                        source,
-                        time,
-                        params,
-                        opacity,
-                        ..
-                    } => SceneNode::Shader {
-                        x: *x,
-                        y: *y,
-                        w: *w,
-                        h: *h,
-                        source: source.clone(),
-                        time: *time,
-                        params: *params,
-                        opacity: *opacity,
-                    },
-                    _ => unreachable!(),
-                })
-                .collect();
-            let img = self.execute_shader_passes(&shader_nodes, config)?;
-            return Ok((
-                img,
-                ExecutionReport {
-                    backend_name: caps.backend_name,
-                    passes_executed: ordered_passes.len(),
-                    gpu_passes: ordered_passes.len(),
-                    compute_passes: 0,
-                    cpu_island_passes: 0,
-                    cpu_island_pixels: 0,
-                    cpu_island_upload_bytes: 0,
-                    transient_pool_slots: plan.transient_pool_slots,
-                    peak_transient_bytes: plan.peak_transient_bytes,
-                    fallback_reasons: Vec::new(),
-                },
-            ));
-        }
-
         // Fast path 3: 3-pass trailing overlap texture layer composite.
         if let [p0, p1, p2] = ordered_passes.as_slice() {
             if let (
@@ -1980,80 +1797,34 @@ impl RenderExecutor for WgpuBackend {
             }
         }
 
-        // Fast path 4: single Raster2D pass (+ optional trailing inline-opacity Shader suffix).
-        if let Some((first, rest)) = ordered_passes.split_first() {
+        // Fast path 4: single Raster2D pass.
+        if let [pass] = ordered_passes.as_slice() {
             if let PassOp::Raster2D {
                 scene,
                 path_mask: None,
                 ..
-            } = &first.op
+            } = &pass.op
             {
-                if rest.iter().all(|p| matches!(p.op, PassOp::Shader { .. })) {
-                    let shader_nodes: Vec<SceneNode> = rest
-                        .iter()
-                        .map(|p| match &p.op {
-                            PassOp::Shader {
-                                x,
-                                y,
-                                w,
-                                h,
-                                source,
-                                time,
-                                params,
-                                opacity,
-                                ..
-                            } => SceneNode::Shader {
-                                x: *x,
-                                y: *y,
-                                w: *w,
-                                h: *h,
-                                source: source.clone(),
-                                time: *time,
-                                params: *params,
-                                opacity: *opacity,
-                            },
-                            _ => unreachable!(),
-                        })
-                        .collect();
-                    let full_scene = if shader_nodes.is_empty() {
-                        None
-                    } else {
-                        let mut nodes = scene.nodes.clone();
-                        nodes.extend(shader_nodes.iter().cloned());
-                        Some(Scene { nodes })
-                    };
-                    let suffix = (!shader_nodes.is_empty()).then_some(shader_nodes.as_slice());
-                    let (img, islands, reason) = self.execute_single_raster_with_optional_shaders(
-                        scene,
-                        None,
-                        suffix,
-                        config,
-                        full_scene.as_ref(),
-                    )?;
-                    return Ok((
-                        img,
-                        ExecutionReport {
-                            backend_name: caps.backend_name,
-                            passes_executed: ordered_passes.len(),
-                            gpu_passes: if islands == 0 {
-                                ordered_passes.len()
-                            } else {
-                                0
-                            },
-                            compute_passes: 0,
-                            cpu_island_passes: islands,
-                            cpu_island_pixels: if islands > 0 {
-                                u64::from(config.width) * u64::from(config.height)
-                            } else {
-                                0
-                            },
-                            cpu_island_upload_bytes: 0,
-                            transient_pool_slots: plan.transient_pool_slots,
-                            peak_transient_bytes: plan.peak_transient_bytes,
-                            fallback_reasons: reason.into_iter().collect(),
+                let (img, islands, reason) = self.execute_single_raster(scene, None, config)?;
+                return Ok((
+                    img,
+                    ExecutionReport {
+                        backend_name: caps.backend_name,
+                        passes_executed: 1,
+                        gpu_passes: usize::from(islands == 0),
+                        compute_passes: 0,
+                        cpu_island_passes: islands,
+                        cpu_island_pixels: if islands > 0 {
+                            u64::from(config.width) * u64::from(config.height)
+                        } else {
+                            0
                         },
-                    ));
-                }
+                        cpu_island_upload_bytes: 0,
+                        transient_pool_slots: plan.transient_pool_slots,
+                        peak_transient_bytes: plan.peak_transient_bytes,
+                        fallback_reasons: reason.into_iter().collect(),
+                    },
+                ));
             }
         }
 
@@ -2075,13 +1846,8 @@ impl RenderExecutor for WgpuBackend {
                                 pass: PassId(p0.id.0),
                                 reason: "failed to tessellate PathMask SVG path".into(),
                             })?;
-                    let (img, islands, reason) = self.execute_single_raster_with_optional_shaders(
-                        scene,
-                        Some(mask),
-                        None,
-                        config,
-                        None,
-                    )?;
+                    let (img, islands, reason) =
+                        self.execute_single_raster(scene, Some(mask), config)?;
                     return Ok((
                         img,
                         ExecutionReport {

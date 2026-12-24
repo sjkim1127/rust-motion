@@ -962,62 +962,6 @@ impl MetalComputeExecutor {
                     );
                 }
 
-                PassOp::Shader {
-                    x,
-                    y,
-                    w,
-                    h,
-                    source,
-                    time,
-                    params,
-                    opacity,
-                    clear,
-                } => {
-                    flush_gpu(&mut pending_cmd);
-                    let dst =
-                        surfaces
-                            .get(&dst_id)
-                            .ok_or_else(|| ExecutionError::SubmissionFailed {
-                                pass: pid,
-                                reason: "Shader destination missing".into(),
-                            })?;
-                    let (dw, dh) = (dst.width, dst.height);
-                    let mut pm =
-                        Pixmap::new(dw, dh).ok_or_else(|| ExecutionError::ResourceAllocation {
-                            resource: dst_id,
-                            reason: "failed to allocate shader pixmap".into(),
-                        })?;
-                    match clear {
-                        ClearOp::Clear(c) => pm.fill(c.to_tiny_skia_color()),
-                        ClearOp::Load => {
-                            let existing = self.readback_rgba(&dst.texture, dw, dh);
-                            pm.data_mut().copy_from_slice(&existing);
-                        }
-                        ClearOp::DontCare => {}
-                    }
-                    let node = SceneNode::Shader {
-                        x: *x,
-                        y: *y,
-                        w: *w,
-                        h: *h,
-                        source: source.clone(),
-                        time: *time,
-                        params: *params,
-                        opacity: *opacity,
-                    };
-                    self.cpu_ref.render_nodes_into_pixmap(
-                        &mut pm,
-                        std::slice::from_ref(&node),
-                        config.fps,
-                    )?;
-                    self.upload(
-                        surfaces
-                            .get_mut(&dst_id)
-                            .expect("destination checked above"),
-                        pm.data(),
-                    );
-                }
-
                 // Lowering only emits this for executors with `PROCEDURAL_NOISE`.
                 PassOp::FractalNoise { .. } => {
                     return Err(ExecutionError::UnsupportedCapability {
@@ -2749,6 +2693,54 @@ mod tests {
         assert_eq!(metal_exec.zero_copy_frames(), 3);
         assert_eq!(metal_exec.native_raster2d_passes(), 3);
         assert_eq!(metal_exec.cpu_raster2d_passes(), 0);
+    }
+
+    #[test]
+    fn metal_raster2d_clamps_opacity_where_the_cpu_does() {
+        let metal = MetalComputeExecutor::new().unwrap();
+        let cpu = TinySkiaBackend::headless();
+        let cfg = FrameConfig::new(64, 64, 0, 30.0);
+        let rect = || SceneNode::Rect {
+            x: 8.0,
+            y: 8.0,
+            w: 32.0,
+            h: 32.0,
+            fill: Color::rgba(30, 220, 90, 180),
+            stroke: None,
+            stroke_width: 0.0,
+            corner_radius: 0.0,
+        };
+        let group = |opacity, child| SceneNode::Group {
+            transform: Transform2D::default(),
+            opacity,
+            children: vec![child],
+        };
+        let layer = |opacity, child| SceneNode::Layer {
+            opacity,
+            blend_mode: BlendMode::Normal,
+            clip: None,
+            mask: None,
+            mask_mode: MaskMode::Alpha,
+            filters: Vec::new(),
+            shadow: None,
+            children: vec![child],
+        };
+        for (name, node) in [
+            ("group above one", group(2.0, group(0.5, rect()))),
+            ("layer above one", group(0.5, layer(2.0, rect()))),
+        ] {
+            let scene = Scene { nodes: vec![node] };
+            let actual = metal.render_frame(&scene, &cfg).unwrap();
+            let expected = cpu.render_frame(&scene, &cfg).unwrap();
+            let interior = (actual.get_pixel(24, 24), expected.get_pixel(24, 24));
+            assert!(
+                (0..4).all(|i| interior.0[i].abs_diff(interior.1[i]) <= 2),
+                "{name}: metal={:?} cpu={:?}",
+                interior.0,
+                interior.1
+            );
+        }
+        assert_eq!(metal.cpu_raster2d_passes(), 0);
     }
 
     #[test]

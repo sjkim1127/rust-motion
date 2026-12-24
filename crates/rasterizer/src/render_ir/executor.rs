@@ -411,46 +411,6 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                     }
                 }
 
-                PassOp::Shader {
-                    x,
-                    y,
-                    w,
-                    h,
-                    source,
-                    time,
-                    params,
-                    opacity,
-                    clear,
-                } => {
-                    let dst = match surfaces.get_mut(&dst_id) {
-                        Some(CpuSurface::Color(p)) => p,
-                        _ => {
-                            return Err(ExecutionError::SubmissionFailed {
-                                pass: pid,
-                                reason: "Shader destination is not a color surface".into(),
-                            })
-                        }
-                    };
-                    if let ClearOp::Clear(c) = clear {
-                        dst.fill(c.to_tiny_skia_color());
-                    }
-                    let node = SceneNode::Shader {
-                        x: *x,
-                        y: *y,
-                        w: *w,
-                        h: *h,
-                        source: source.clone(),
-                        time: *time,
-                        params: *params,
-                        opacity: *opacity,
-                    };
-                    self.backend.render_nodes_into_pixmap(
-                        dst,
-                        std::slice::from_ref(&node),
-                        config.fps,
-                    )?;
-                }
-
                 PassOp::FractalNoise {
                     config: noise,
                     origin,
@@ -1004,19 +964,13 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                                 crate::vfx::DisplacementWrap::Clamp
                             };
                             let has_map = params.get(7).copied().unwrap_or(0.0) >= 0.5;
-                            let map_source = if has_map && params.len() > DISPLACEMENT_HEADER_LEN {
-                                let mut bytes = Vec::with_capacity(
-                                    (params.len() - DISPLACEMENT_HEADER_LEN) * 2,
-                                );
-                                for &v in &params[DISPLACEMENT_HEADER_LEN..] {
-                                    let u = v.clamp(0.0, 65535.0) as u16;
-                                    bytes.push((u & 0xff) as u8);
-                                    bytes.push((u >> 8) as u8);
-                                }
-                                Some(bytes)
-                            } else {
-                                None
-                            };
+                            let map_source = (has_map && params.len() > DISPLACEMENT_HEADER_LEN)
+                                .then(|| {
+                                    params[DISPLACEMENT_HEADER_LEN..]
+                                        .iter()
+                                        .flat_map(|word| word.to_bits().to_le_bytes())
+                                        .collect()
+                                });
                             crate::vfx::apply_displacement_map(
                                 &mut tmp,
                                 &crate::vfx::DisplacementMap {

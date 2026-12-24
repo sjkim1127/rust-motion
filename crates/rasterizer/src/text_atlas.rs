@@ -121,9 +121,13 @@ impl TextAtlas {
         if glyph_width == 0
             || glyph_height == 0
             || coverage.len() != (glyph_width * glyph_height) as usize
-            || glyph_width > self.width
-            || glyph_height > self.height
         {
+            return None;
+        }
+        if glyph_width > self.width || glyph_height > self.height {
+            // A larger atlas holds it, so ask for one.
+            self.exhausted |=
+                glyph_width <= self.max_dimension && glyph_height <= self.max_dimension;
             return None;
         }
         if self.cursor_x + glyph_width > self.width {

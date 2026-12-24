@@ -970,7 +970,7 @@ pub(crate) fn render_node(
             color,
             opacity: node_opacity,
         } => {
-            let eff_opacity = opacity * node_opacity;
+            let eff_opacity = (opacity * node_opacity).min(1.0);
             if eff_opacity <= 0.0 || *progress <= 0.0 || stroke.points.is_empty() {
                 return Ok(());
             }
@@ -1035,7 +1035,7 @@ pub(crate) fn render_node(
             stroke_width,
             opacity: node_opacity,
         } => {
-            let eff_opacity = opacity * node_opacity;
+            let eff_opacity = (opacity * node_opacity).min(1.0);
             if eff_opacity <= 0.0 {
                 return Ok(());
             }
@@ -1090,8 +1090,7 @@ pub(crate) fn render_node(
 
                     let mut premul = Vec::with_capacity(buf.len() * 4);
                     for px in buf {
-                        // Opacity above one must not push colour past alpha.
-                        let a = ((px[3] as f32 / 255.0) * eff_opacity).min(1.0);
+                        let a = (px[3] as f32 / 255.0) * eff_opacity;
                         let red = ((px[0] as f32 / 255.0) * a * 255.0).round() as u8;
                         let grn = ((px[1] as f32 / 255.0) * a * 255.0).round() as u8;
                         let blu = ((px[2] as f32 / 255.0) * a * 255.0).round() as u8;
@@ -1119,7 +1118,7 @@ pub(crate) fn render_node(
             scene,
             opacity: node_opacity,
         } => {
-            let eff_opacity = opacity * node_opacity;
+            let eff_opacity = (opacity * node_opacity).min(1.0);
             if eff_opacity > 0.0 {
                 crate::scene3d::render_scene3d_software(
                     scene,

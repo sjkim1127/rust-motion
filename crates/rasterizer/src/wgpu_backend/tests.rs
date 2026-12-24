@@ -3589,7 +3589,7 @@ fn unsupported_nodes_trigger_cpu_fallback() {
         font_weight: 400,
         font_sources: Vec::new(),
     });
-    assert!(!gpu_supports_scene(&scene));
+    assert!(gpu_supports_scene(&scene));
 
     let image_scene = Scene {
         nodes: vec![SceneNode::Image {
@@ -4552,19 +4552,19 @@ fn gpu_mixed_scene_uses_bounded_cpu_island_with_area_telemetry() {
             SceneNode::Rect {
                 x: 0.0,
                 y: 0.0,
-                w: 256.0,
-                h: 256.0,
+                w: 4200.0,
+                h: 64.0,
                 fill: Color::rgb(15, 22, 38),
                 stroke: None,
                 stroke_width: 0.0,
                 corner_radius: 0.0,
             },
-            cpu_only_layer(32.0, 48.0, 64.0, Color::rgb(65, 195, 240)),
+            cpu_only_layer(32.0, 16.0, 32.0, Color::rgb(65, 195, 240)),
             SceneNode::Rect {
-                x: 140.0,
-                y: 140.0,
+                x: 3000.0,
+                y: 8.0,
                 w: 72.0,
-                h: 72.0,
+                h: 48.0,
                 fill: Color::rgb(60, 200, 140),
                 stroke: None,
                 stroke_width: 0.0,
@@ -4572,16 +4572,17 @@ fn gpu_mixed_scene_uses_bounded_cpu_island_with_area_telemetry() {
             },
         ],
     };
-    let cfg = FrameConfig::new(256, 256, 0, 30.0);
+    let cfg = FrameConfig::new(4200, 64, 0, 30.0);
     let cpu_img = cpu.render_frame(&scene, &cfg).unwrap();
     let gpu_img = wgpu.render_frame(&scene, &cfg).unwrap();
 
     assert_eq!(wgpu.render_stats().gpu_frames, 1);
     assert_eq!(wgpu.render_stats().cpu_fallback_frames, 0);
     assert_eq!(wgpu.cpu_island_frames(), 1);
-    // The 64 px layer plus the 18 px halo of its surface blur on each side.
-    assert_eq!(wgpu.cpu_island_pixels(), 100 * 100);
-    assert_eq!(wgpu.cpu_island_upload_bytes(), 100 * 100 * 4);
+    // The layer ends at x = 64 and its blur reaches 2001 px further, over the
+    // whole height of the canvas.
+    assert_eq!(wgpu.cpu_island_pixels(), 2065 * 64);
+    assert_eq!(wgpu.cpu_island_upload_bytes(), 2065 * 64 * 4);
 
     let max_diff = cpu_img
         .as_raw()
@@ -4813,11 +4814,8 @@ fn cpu_only_layer(x: f32, y: f32, side: f32, fill: Color) -> SceneNode {
         clip: None,
         mask: None,
         mask_mode: crate::scene::MaskMode::Alpha,
-        // Wider than the GPU surface blur supports.
-        filters: vec![crate::scene::SceneFilter::SurfaceBlur {
-            radius: 17.0,
-            threshold: 30.0,
-        }],
+        // Wider than the GPU box blur supports.
+        filters: vec![crate::scene::SceneFilter::BoxBlur { radius: 2001.0 }],
         shadow: None,
         children: vec![SceneNode::Rect {
             x,
