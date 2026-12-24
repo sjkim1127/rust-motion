@@ -820,6 +820,27 @@ fn photo_filter_variants() -> Vec<FilterParams> {
             seed: u32::MAX - 2,
         });
     }
+    // Sparse and dense windows, and thresholds that differences hit exactly.
+    for (radius, threshold, quality) in [
+        (0.5, 100.0, BlurQuality::Medium),
+        (4.0, 17.0, BlurQuality::High),
+        (30.0, 51.0, BlurQuality::Low),
+        (100.0, 85.0, BlurQuality::Medium),
+        (9.0, 0.0, BlurQuality::High),
+    ] {
+        for mode in [
+            SmartBlurMode::Normal,
+            SmartBlurMode::EdgeOnly,
+            SmartBlurMode::OverlayEdge,
+        ] {
+            variants.push(FilterParams::SmartBlur {
+                radius,
+                threshold,
+                quality,
+                mode,
+            });
+        }
+    }
     for method in [WindMethod::Wind, WindMethod::Blast, WindMethod::Stagger] {
         for from_right in [false, true] {
             variants.push(FilterParams::Wind {
@@ -953,7 +974,6 @@ fn photo_filters_that_still_use_the_cpu() {
             "Reduce Noise",
             "Relight",
             "Shape Blur",
-            "Smart Blur",
             "Spin Blur",
             "Tilt-Shift",
         ],

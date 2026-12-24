@@ -708,6 +708,55 @@ fn motion(p: vec2<i32>) -> vec4<f32> {
     return unpremultiplied(sum);
 }
 
+// Whether a colour channel of `q` is further from `centre` than the threshold,
+// compared in the CPU's values.
+fn differs(q: vec3<f32>, centre: vec3<f32>) -> bool {
+    let a = vec3<u32>(floor(q * 255.0 + 0.5));
+    let b = vec3<u32>(floor(centre * 255.0 + 0.5));
+    for (var c = 0u; c < 3u; c++) {
+        if abs(values[4u + a[c]] - values[4u + b[c]]) > values[3] {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Smart Blur: the mean of the neighbours close in colour to the pixel, or its
+// edges in white.
+fn smart_blur(p: vec2<i32>) -> vec4<f32> {
+    let pixel = texel(p);
+    let mode = u32(values[1]);
+    if mode != 0u {
+        let edge = differs(clamped(p + vec2<i32>(1, 0)).rgb, pixel.rgb)
+            || differs(clamped(p + vec2<i32>(0, 1)).rgb, pixel.rgb)
+            || differs(clamped(p + vec2<i32>(-1, 0)).rgb, pixel.rgb)
+            || differs(clamped(p + vec2<i32>(0, -1)).rgb, pixel.rgb);
+        if edge {
+            return vec4<f32>(vec3<f32>(1.0), pixel.a);
+        }
+        if mode == 1u {
+            return vec4<f32>(vec3<f32>(0.0), pixel.a);
+        }
+        return pixel;
+    }
+    var sum = vec4<f32>(0.0);
+    var count = 0.0;
+    let offsets = u32(values[2]);
+    for (var i = 0u; i < offsets; i++) {
+        let at = 260u + i * 2u;
+        let q = clamped(p + vec2<i32>(i32(values[at]), i32(values[at + 1u])));
+        if differs(q.rgb, pixel.rgb) {
+            continue;
+        }
+        sum += vec4<f32>(q.rgb * q.a, q.a);
+        count += 1.0;
+    }
+    if count > 0.0 {
+        return unpremultiplied(sum / count);
+    }
+    return pixel;
+}
+
 // Square tiles of the canvas, each shifted by a random offset; later tiles are
 // drawn on top.
 fn tiles(p: vec2<i32>) -> vec4<f32> {
@@ -824,6 +873,7 @@ fn filtered(p: vec2<i32>) -> vec4<f32> {
         case 27u: { return motion(p); }
         case 30u: { return tiles(p); }
         case 31u: { return wind(p); }
+        case 32u: { return smart_blur(p); }
         default: { return texel(p); }
     }
 }

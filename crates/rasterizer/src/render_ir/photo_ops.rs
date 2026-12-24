@@ -4,9 +4,9 @@
 //! the formulas of `rust_motion_algo`, which measures everything against the canvas.
 
 use rust_motion_algo::{
-    blur_weights, motion_blur_taps, DiffuseMode, Distribution, FilterParams, HsbModel,
-    MezzotintType, PolarMode, Preserve, RippleSize, SpherizeMode, TileFill, UndefinedAreas,
-    WaveType, WindMethod, ZigZagStyle,
+    blur_weights, motion_blur_taps, BlurQuality, DiffuseMode, Distribution, FilterParams, HsbModel,
+    MezzotintType, PolarMode, Preserve, RippleSize, SmartBlurMode, SpherizeMode, TileFill,
+    UndefinedAreas, WaveType, WindMethod, ZigZagStyle,
 };
 
 fn edge_code(undefined: UndefinedAreas) -> f32 {
@@ -389,6 +389,12 @@ pub(crate) fn encode_photo_filter(params: &FilterParams) -> Option<Vec<f32>> {
             values.extend(seed_halves(seed));
             values
         }
+        FilterParams::SmartBlur {
+            radius,
+            threshold,
+            quality,
+            mode,
+        } if finite(&[radius, threshold]) => smart_blur(radius, threshold, quality, mode),
         FilterParams::GaussianBlur { .. } | FilterParams::BoxBlur { .. } => separable_blur(params)?,
         FilterParams::Mosaic { cell_size } if cell_size.is_finite() => vec![
             MOSAIC_KIND,
@@ -431,6 +437,43 @@ pub(crate) fn encode_photo_filter(params: &FilterParams) -> Option<Vec<f32>> {
         _ => return None,
     };
     Some(values)
+}
+
+/// `[32, mode, count, threshold, i / 255 for every byte i, (dx, dy)...]`.
+///
+/// The table lets the shader compare colours in the CPU's `f32` values, so a
+/// difference that equals the threshold is decided the same way.
+fn smart_blur(radius: f32, threshold: f32, quality: BlurQuality, mode: SmartBlurMode) -> Vec<f32> {
+    let r = radius.clamp(0.1, 100.0);
+    let reach = r.ceil() as i32;
+    let target = match quality {
+        BlurQuality::Low => 4,
+        BlurQuality::Medium => 7,
+        BlurQuality::High => 12,
+    };
+    let stride = ((reach + target - 1) / target).max(1) as usize;
+    let offsets: Vec<(i32, i32)> = (-reach..=reach)
+        .step_by(stride)
+        .flat_map(|dy| (-reach..=reach).step_by(stride).map(move |dx| (dx, dy)))
+        .filter(|(dx, dy)| ((dx * dx + dy * dy) as f32) <= r * r + 0.5)
+        .collect();
+    let mut values = vec![
+        32.0,
+        match mode {
+            SmartBlurMode::Normal => 0.0,
+            SmartBlurMode::EdgeOnly => 1.0,
+            SmartBlurMode::OverlayEdge => 2.0,
+        },
+        offsets.len() as f32,
+        threshold.clamp(0.1, 100.0) / 255.0,
+    ];
+    values.extend((0..=255u8).map(|i| f32::from(i) / 255.0));
+    values.extend(
+        offsets
+            .into_iter()
+            .flat_map(|(dx, dy)| [dx as f32, dy as f32]),
+    );
+    values
 }
 
 /// The per-lattice-point random number of `rust_motion_algo`'s noise filters.
