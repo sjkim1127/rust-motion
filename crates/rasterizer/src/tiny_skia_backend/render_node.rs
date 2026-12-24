@@ -502,7 +502,7 @@ pub(crate) fn render_node(
             children,
             ..
         } => {
-            let new_transform = transform.post_concat(group_transform.to_tiny_skia());
+            let new_transform = transform.pre_concat(group_transform.to_tiny_skia());
             let new_opacity = opacity * group_opacity;
             render_nodes(pixmap, children, new_transform, new_opacity, resources)?;
         }

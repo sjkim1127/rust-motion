@@ -1161,7 +1161,10 @@ const fn default_motion_threshold() -> f32 {
     10.0
 }
 
-/// Affine 2D transform (scale + rotation + translation).
+/// A 2D transform that scales, then rotates, then translates.
+///
+/// Scale and rotation are around the origin of the children's coordinates, and `tx` and `ty` say
+/// where that origin ends up in the parent, so they are not scaled or turned.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Transform2D {
     pub tx: f32,
@@ -1245,7 +1248,8 @@ impl Transform2D {
         self
     }
 
-    /// Combines transforms in sequential order: translate, scale, then rotate.
+    /// Builds a transform from its optional parts. They always apply in the same order: scale,
+    /// then rotate, then translate.
     pub fn make_transform(
         translate: Option<(f32, f32)>,
         scale: Option<(f32, f32)>,
@@ -1264,10 +1268,14 @@ impl Transform2D {
         t
     }
 
+    /// The matrix of this transform: scale, then rotate, then translate.
+    ///
+    /// To place a child transform inside a parent, use `parent.pre_concat(child)`, which applies
+    /// the child first.
     pub fn to_tiny_skia(&self) -> tiny_skia::Transform {
-        tiny_skia::Transform::from_translate(self.tx, self.ty)
-            .post_scale(self.scale_x, self.scale_y)
+        tiny_skia::Transform::from_scale(self.scale_x, self.scale_y)
             .post_rotate(self.rotate_deg)
+            .post_translate(self.tx, self.ty)
     }
 }
 

@@ -390,7 +390,7 @@ fn compile_recursive(
                 if !(*group_opacity).is_finite() {
                     return None;
                 }
-                let next_t = transform.post_concat(t.to_tiny_skia());
+                let next_t = transform.pre_concat(t.to_tiny_skia());
                 compile_recursive(
                     children,
                     next_t,

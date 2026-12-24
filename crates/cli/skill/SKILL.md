@@ -102,22 +102,15 @@ group(child_scene, x, y, scale, degrees, opacity)
 
 Numbers: `interpolate(value, in_start, in_end, out_start, out_end)`, `spring(frame, fps)` (0 to 1 with a small bounce), `clamp(value, low, high)`, `interpolate_colors(from, to, amount)`, `random(seed)`.
 
-`group` moves its child first, and then scales and turns it around the corner of the frame. To scale or turn something around its own centre, draw it around `0.0, 0.0` and place it with this helper. Do not put a scaled or turned group inside another one.
+`group` scales its child, then turns it, both around the child's `0.0, 0.0`, and then moves that point to `x, y`. To scale or turn something around its own centre, draw it around `0.0, 0.0`. Groups can be nested.
 
 ```rhai
-fn place(child, cx, cy, scale, degrees, opacity) {
-    let turn = degrees * PI() / 180.0;
-    let x = (cx * cos(turn) + cy * sin(turn)) / scale;
-    let y = (cy * cos(turn) - cx * sin(turn)) / scale;
-    this.group(child, x, y, scale, degrees, opacity);
-}
-
 fn render(ctx, props) {
     let out = scene();
     let card = scene();
     card.round_rect(-150.0, -90.0, 300.0, 180.0, "#f59e0b", 24.0);
     let size = 0.2 + 0.8 * spring(ctx.frame.to_float(), ctx.fps);
-    out.place(card, 960.0, 540.0, size, 12.0, 1.0);
+    out.group(card, 960.0, 540.0, size, 12.0, 1.0);
     out
 }
 ```

@@ -43,11 +43,16 @@ impl Default for GroupState {
     }
 }
 
-/// Helper to combine two 2D affine transforms.
+/// Combines two transforms into one that applies `b` first and `a` after it.
+///
+/// `Transform2D` has no skew, so the result is approximate when `a` scales the axes differently
+/// and `b` rotates.
 fn combine_transforms(a: &Transform2D, b: &Transform2D) -> Transform2D {
+    let (sin, cos) = a.rotate_deg.to_radians().sin_cos();
+    let (x, y) = (b.tx * a.scale_x, b.ty * a.scale_y);
     Transform2D {
-        tx: a.tx + b.tx * a.scale_x,
-        ty: a.ty + b.ty * a.scale_y,
+        tx: a.tx + x * cos - y * sin,
+        ty: a.ty + x * sin + y * cos,
         scale_x: a.scale_x * b.scale_x,
         scale_y: a.scale_y * b.scale_y,
         rotate_deg: a.rotate_deg + b.rotate_deg,
@@ -893,6 +898,31 @@ mod tests {
                 }
             }
             _ => panic!("Expected Group"),
+        }
+    }
+
+    /// Where `transform` puts a point, as SVG defines it.
+    fn mapped(transform: &str, x: f32, y: f32) -> (f32, f32) {
+        let t = parse_transform(transform);
+        let (sin, cos) = t.rotate_deg.to_radians().sin_cos();
+        let (x, y) = (x * t.scale_x, y * t.scale_y);
+        (x * cos - y * sin + t.tx, x * sin + y * cos + t.ty)
+    }
+
+    #[test]
+    fn transform_lists_apply_from_right_to_left() {
+        for (transform, point, expected) in [
+            ("translate(10 20) scale(2)", (5.0, 5.0), (20.0, 30.0)),
+            ("scale(2) translate(10 20)", (5.0, 5.0), (30.0, 50.0)),
+            ("rotate(90) translate(10 0)", (0.0, 0.0), (0.0, 10.0)),
+            ("rotate(90 50 50)", (50.0, 50.0), (50.0, 50.0)),
+            ("rotate(90 50 50)", (60.0, 50.0), (50.0, 60.0)),
+        ] {
+            let (x, y) = mapped(transform, point.0, point.1);
+            assert!(
+                (x - expected.0).abs() < 1e-3 && (y - expected.1).abs() < 1e-3,
+                "{transform}: {point:?} went to ({x}, {y}), expected {expected:?}"
+            );
         }
     }
 

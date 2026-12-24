@@ -3709,6 +3709,38 @@ fn path_strokes_groups_and_multistop_gradients_compile_for_gpu() {
 }
 
 #[test]
+fn nested_groups_compile_with_the_inner_transform_first() {
+    use crate::scene::Transform2D;
+    let group = |transform, child| SceneNode::Group {
+        transform,
+        opacity: 1.0,
+        children: vec![child],
+    };
+    let rect = SceneNode::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 20.0,
+        h: 20.0,
+        fill: Color::WHITE,
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 0.0,
+    };
+    let scene = Scene {
+        nodes: vec![group(
+            Transform2D::translate(20.0, 20.0).with_scale_uniform(2.0),
+            group(Transform2D::translate(10.0, 0.0), rect),
+        )],
+    };
+    let commands = compile_scene(&scene, &TinySkiaBackend::headless()).unwrap();
+    // 2 * (local + (10, 0)) + (20, 20)
+    let expected = tiny_skia::Transform::from_row(2.0, 0.0, 0.0, 2.0, 40.0, 20.0);
+    let instance = commands[0].instance();
+    assert_eq!(instance.transform_x, transform_rows(expected).0);
+    assert_eq!(instance.transform_y, transform_rows(expected).1);
+}
+
+#[test]
 fn gradients_beyond_the_uniform_limit_use_cpu_fallback() {
     let scene = Scene {
         nodes: vec![SceneNode::LinearGradient {
@@ -7791,8 +7823,8 @@ fn gpu_boolean_path_far_outside_the_canvas_is_clipped() {
 
 #[test]
 fn gpu_mirrored_group_with_noise_matches_cpu() {
-    // Group transforms translate first, then scale.
-    for (scale_x, scale_y, tx, ty) in [(-1.0, 1.0, -64.0, 0.0), (1.0, -1.0, 0.0, -64.0)] {
+    // Group transforms scale first, then translate.
+    for (scale_x, scale_y, tx, ty) in [(-1.0, 1.0, 64.0, 0.0), (1.0, -1.0, 0.0, 64.0)] {
         let scene = Scene {
             nodes: vec![SceneNode::Group {
                 transform: crate::scene::Transform2D {
@@ -7811,6 +7843,24 @@ fn gpu_mirrored_group_with_noise_matches_cpu() {
         };
         assert_native_matches_cpu(&scene, 64, 64, 2);
     }
+}
+
+#[test]
+fn gpu_nested_groups_with_noise_match_cpu() {
+    use crate::scene::Transform2D;
+    // The inner move is scaled by the outer group, so the two orders place the noise apart.
+    let scene = Scene {
+        nodes: vec![SceneNode::Group {
+            transform: Transform2D::translate(8.0, 8.0).with_scale_uniform(2.0),
+            opacity: 1.0,
+            children: vec![SceneNode::Group {
+                transform: Transform2D::translate(10.0, 0.0),
+                opacity: 1.0,
+                children: vec![noise_node(0.0, 0.0, 16.0, 16.0)],
+            }],
+        }],
+    };
+    assert_native_matches_cpu(&scene, 64, 64, 2);
 }
 
 #[test]

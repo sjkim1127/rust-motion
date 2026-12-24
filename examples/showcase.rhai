@@ -115,9 +115,9 @@ fn render(ctx, props) {
         if a > 0.0 {
             let piece = scene();
             piece.path(part[3], rgba(part[2], a), "", 0.0, 1.0);
-            // world = s * (local + offset): the first bar starts at x = 160, like the timeline.
+            // The first bar starts at x = 160, like the timeline.
             let dx = -12.0 - part[1] * (1.0 - e);
-            out.group(piece, 160.0 * k / logo_scale + dx, 290.0 * k / logo_scale, logo_scale, 0.0, 1.0);
+            out.group(piece, 160.0 * k + dx * logo_scale, 290.0 * k, logo_scale, 0.0, 1.0);
         }
     }
 
@@ -219,14 +219,8 @@ fn render(ctx, props) {
         box.rect_stroke(-half, -half, half * 2.0, half * 2.0, rgba(ORANGE, ca), rgba(ORANGE_SOFT, ca), 3.0, 22.0);
         let sc = fmax(v, 0.001) * k;
         let ang = (1.0 - v) * 120.0;
-        // world = s * R * (local + offset)  =>  offset = R^-1 * centre / s
-        let rad = -ang * PI() / 180.0;
-        let cxw = ox * k;
-        let cyw = oyc * k;
-        let ux = (cxw * cos(rad) - cyw * sin(rad)) / sc;
-        let uy = (cxw * sin(rad) + cyw * cos(rad)) / sc;
         if v > 0.001 {
-            out.group(box, ux, uy, sc, ang, 1.0);
+            out.group(box, ox * k, oyc * k, sc, ang, 1.0);
         }
         let iv = (v * 100.0).round().to_int();
         let frac = "" + (iv % 100).abs();
