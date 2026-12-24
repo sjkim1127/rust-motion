@@ -414,6 +414,27 @@ impl HardwareVideoEncoder {
             ))
         }
     }
+
+    /// Encode a borrowed RGBA8 slice directly into a pooled `CVPixelBuffer`
+    /// without wrapping it in an owned `Vec<u8>`.
+    pub fn encode_rgba(
+        &mut self,
+        rgba: &[u8],
+        pts: i64,
+        duration: i64,
+    ) -> Result<Vec<EncodedPacket>, MediaError> {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.encode_rgba(rgba, pts, duration)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (rgba, pts, duration);
+            Err(MediaError::Unsupported(
+                "hardware video encoding via VideoToolbox is only available on macOS".into(),
+            ))
+        }
+    }
 }
 
 impl VideoEncoder for HardwareVideoEncoder {

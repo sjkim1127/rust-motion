@@ -147,18 +147,20 @@ pub(super) fn scale_rgba_frame(
     height: u32,
     output_width: u32,
     output_height: u32,
-) -> Result<Vec<u8>, RasterError> {
+) -> Result<std::borrow::Cow<'_, [u8]>, RasterError> {
     if width == output_width && height == output_height {
-        return Ok(rgba.to_vec());
+        return Ok(std::borrow::Cow::Borrowed(rgba));
     }
     let image = image::RgbaImage::from_raw(width, height, rgba.to_vec()).ok_or_else(|| {
         RasterError::ImageEncode("rendered RGBA buffer has an invalid length".into())
     })?;
-    Ok(image::imageops::resize(
-        &image,
-        output_width,
-        output_height,
-        image::imageops::FilterType::Lanczos3,
-    )
-    .into_raw())
+    Ok(std::borrow::Cow::Owned(
+        image::imageops::resize(
+            &image,
+            output_width,
+            output_height,
+            image::imageops::FilterType::Lanczos3,
+        )
+        .into_raw(),
+    ))
 }

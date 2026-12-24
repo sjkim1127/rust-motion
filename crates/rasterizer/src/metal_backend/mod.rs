@@ -551,6 +551,13 @@ impl MetalComputeExecutor {
         }
     }
 
+    /// Return whether `scene` can be rasterized directly by the native Metal
+    /// `Raster2D` pipeline without falling back to the single-threaded CPU
+    /// reference renderer.
+    pub fn supports_native_scene(scene: &Scene) -> bool {
+        raster2d::try_compile_nodes(&scene.nodes).is_some()
+    }
+
     pub fn with_image_cache_bytes(mut self, max_bytes: usize) -> Self {
         self.cpu_ref = self.cpu_ref.with_image_cache_bytes(max_bytes);
         self
