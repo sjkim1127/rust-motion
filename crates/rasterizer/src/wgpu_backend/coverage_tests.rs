@@ -841,6 +841,23 @@ fn photo_filter_variants() -> Vec<FilterParams> {
             });
         }
     }
+    // Every sample limit, no sweep, and a centre outside the canvas.
+    for (amount, quality, center_x, center_y) in [
+        (0.0, RadialQuality::Good, 0.5, 0.5),
+        (100.0, RadialQuality::Draft, 0.0, 1.0),
+        (7.0, RadialQuality::Good, 1.4, -0.2),
+        (100.0, RadialQuality::Best, 0.25, 0.75),
+    ] {
+        for method in [RadialMethod::Spin, RadialMethod::Zoom] {
+            variants.push(FilterParams::RadialBlur {
+                amount,
+                method,
+                quality,
+                center_x,
+                center_y,
+            });
+        }
+    }
     for method in [WindMethod::Wind, WindMethod::Blast, WindMethod::Stagger] {
         for from_right in [false, true] {
             variants.push(FilterParams::Wind {
@@ -970,7 +987,6 @@ fn photo_filters_that_still_use_the_cpu() {
             "Lighting Effects",
             "Oil Paint",
             "Path Blur",
-            "Radial Blur",
             "Reduce Noise",
             "Relight",
             "Shape Blur",

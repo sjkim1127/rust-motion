@@ -5,8 +5,8 @@
 
 use rust_motion_algo::{
     blur_weights, motion_blur_taps, BlurQuality, DiffuseMode, Distribution, FilterParams, HsbModel,
-    MezzotintType, PolarMode, Preserve, RippleSize, SmartBlurMode, SpherizeMode, TileFill,
-    UndefinedAreas, WaveType, WindMethod, ZigZagStyle,
+    MezzotintType, PolarMode, Preserve, RadialMethod, RadialQuality, RippleSize, SmartBlurMode,
+    SpherizeMode, TileFill, UndefinedAreas, WaveType, WindMethod, ZigZagStyle,
 };
 
 fn edge_code(undefined: UndefinedAreas) -> f32 {
@@ -388,6 +388,27 @@ pub(crate) fn encode_photo_filter(params: &FilterParams) -> Option<Vec<f32>> {
             ];
             values.extend(seed_halves(seed));
             values
+        }
+        // `[33, method, sweep, sample limit, centre x, centre y]`.
+        FilterParams::RadialBlur {
+            amount,
+            method,
+            quality,
+            center_x,
+            center_y,
+        } if finite(&[amount, center_x, center_y]) => {
+            let amount = amount.clamp(0.0, 100.0);
+            let (method, sweep) = match method {
+                // The arc in radians, or the fraction of the way to the centre.
+                RadialMethod::Spin => (0.0, amount.to_radians()),
+                RadialMethod::Zoom => (1.0, amount / 200.0),
+            };
+            let limit = match quality {
+                RadialQuality::Draft => 64.0,
+                RadialQuality::Good => 256.0,
+                RadialQuality::Best => 4096.0,
+            };
+            vec![33.0, method, sweep, limit, center_x, center_y]
         }
         FilterParams::SmartBlur {
             radius,

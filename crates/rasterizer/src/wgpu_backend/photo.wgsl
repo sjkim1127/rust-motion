@@ -757,6 +757,31 @@ fn smart_blur(p: vec2<i32>) -> vec4<f32> {
     return pixel;
 }
 
+// Radial Blur: the mean of samples about a centre, on an arc or along the ray
+// towards it, one per pixel of the path up to a limit.
+fn radial_blur(centre: vec2<f32>) -> vec4<f32> {
+    let spin = values[1] < 0.5;
+    let sweep = values[2];
+    let hub = vec2<f32>(canvas()) * vec2<f32>(values[4], values[5]);
+    let d = centre - hub;
+    let n = u32(clamp(ceil(sweep * length(d)), 1.0, values[3]));
+    var sum = vec4<f32>(0.0);
+    for (var i = 0u; i <= n; i++) {
+        var at: vec2<f32>;
+        if spin {
+            let t = (f32(i) / f32(n) - 0.5) * sweep;
+            let s = sin(t);
+            let c = cos(t);
+            at = hub + vec2<f32>(d.x * c - d.y * s, d.x * s + d.y * c);
+        } else {
+            at = hub + d * (1.0 - sweep * f32(i) / f32(n));
+        }
+        let q = bilinear(at, EDGE_TRANSPARENT);
+        sum += vec4<f32>(q.rgb * q.a, q.a);
+    }
+    return unpremultiplied(sum * (1.0 / f32(n + 1u)));
+}
+
 // Square tiles of the canvas, each shifted by a random offset; later tiles are
 // drawn on top.
 fn tiles(p: vec2<i32>) -> vec4<f32> {
@@ -874,6 +899,7 @@ fn filtered(p: vec2<i32>) -> vec4<f32> {
         case 30u: { return tiles(p); }
         case 31u: { return wind(p); }
         case 32u: { return smart_blur(p); }
+        case 33u: { return radial_blur(centre); }
         default: { return texel(p); }
     }
 }
