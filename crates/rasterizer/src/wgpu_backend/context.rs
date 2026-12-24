@@ -129,6 +129,10 @@ pub(crate) struct GpuContext {
     /// layer texture into the resolved frame target.
     image_composite_pipeline: OnceLock<wgpu::RenderPipeline>,
     premultiplied_composite_pipeline: OnceLock<wgpu::RenderPipeline>,
+    /// Copies an earlier pass's result into the multisampled frame pass, so
+    /// that blend draws see it.
+    premultiplied_load_pipeline: OnceLock<wgpu::RenderPipeline>,
+    premultiplied_blend_composite_pipeline: OnceLock<wgpu::RenderPipeline>,
     path_mask_pipeline: OnceLock<wgpu::RenderPipeline>,
     text_pipeline: OnceLock<wgpu::RenderPipeline>,
     pub(crate) compute: GpuComputePipelines,
@@ -141,10 +145,6 @@ pub(crate) struct GpuContext {
     _default_path_mask_view: wgpu::TextureView,
     _default_path_mask_sampler: wgpu::Sampler,
     pub(crate) default_path_mask_bg: wgpu::BindGroup,
-    multiply_pipeline: OnceLock<wgpu::RenderPipeline>,
-    multiply_mesh_pipeline: OnceLock<wgpu::RenderPipeline>,
-    multiply_image_pipeline: OnceLock<wgpu::RenderPipeline>,
-    multiply_text_pipeline: OnceLock<wgpu::RenderPipeline>,
     screen_pipeline: OnceLock<wgpu::RenderPipeline>,
     screen_mesh_pipeline: OnceLock<wgpu::RenderPipeline>,
     screen_image_pipeline: OnceLock<wgpu::RenderPipeline>,
@@ -536,6 +536,8 @@ impl GpuContext {
             image_pipeline: OnceLock::new(),
             image_composite_pipeline: OnceLock::new(),
             premultiplied_composite_pipeline: OnceLock::new(),
+            premultiplied_load_pipeline: OnceLock::new(),
+            premultiplied_blend_composite_pipeline: OnceLock::new(),
             path_mask_pipeline: OnceLock::new(),
             text_pipeline: OnceLock::new(),
             compute,
@@ -547,10 +549,6 @@ impl GpuContext {
             _default_path_mask_view: default_path_mask_view,
             _default_path_mask_sampler: default_path_mask_sampler,
             default_path_mask_bg,
-            multiply_pipeline: OnceLock::new(),
-            multiply_mesh_pipeline: OnceLock::new(),
-            multiply_image_pipeline: OnceLock::new(),
-            multiply_text_pipeline: OnceLock::new(),
             screen_pipeline: OnceLock::new(),
             screen_mesh_pipeline: OnceLock::new(),
             screen_image_pipeline: OnceLock::new(),
@@ -758,6 +756,73 @@ impl GpuContext {
         })
     }
 
+    pub(crate) fn premultiplied_load_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.premultiplied_load_pipeline.get_or_init(|| {
+            let module = self.shader_image();
+            self.device
+                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("rust_motion_premultiplied_load_pipeline"),
+                    layout: Some(&self.pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module,
+                        entry_point: "vs_main",
+                        buffers: &[],
+                        compilation_options: Default::default(),
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module,
+                        entry_point: "fs_premultiplied_image",
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: RENDER_FORMAT,
+                            blend: Some(wgpu::BlendState::REPLACE),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                        compilation_options: Default::default(),
+                    }),
+                    primitive: wgpu::PrimitiveState::default(),
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState {
+                        count: SAMPLE_COUNT,
+                        ..Default::default()
+                    },
+                    multiview: None,
+                    cache: self.pipeline_cache.as_ref(),
+                })
+        })
+    }
+
+    pub(crate) fn premultiplied_blend_composite_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.premultiplied_blend_composite_pipeline.get_or_init(|| {
+            let module = self.shader_image();
+            self.device
+                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("rust_motion_premultiplied_blend_composite_pipeline"),
+                    layout: Some(&self.pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module,
+                        entry_point: "vs_main",
+                        buffers: &[],
+                        compilation_options: Default::default(),
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module,
+                        entry_point: "fs_premultiplied_blend",
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: RENDER_FORMAT,
+                            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                        compilation_options: Default::default(),
+                    }),
+                    primitive: wgpu::PrimitiveState::default(),
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview: None,
+                    cache: self.pipeline_cache.as_ref(),
+                })
+        })
+    }
+
     pub(crate) fn path_mask_pipeline(&self) -> &wgpu::RenderPipeline {
         self.path_mask_pipeline.get_or_init(|| {
             let module = self.shader_mesh();
@@ -797,21 +862,15 @@ impl GpuContext {
         })
     }
 
-    /// Return the pipeline for a draw's blend code (`1`=multiply, `2`=screen,
-    /// `3..=11`=separable backdrop blend, otherwise normal alpha blending).
+    /// Return the pipeline for a draw's blend code (`2`=screen,
+    /// `1` and `3..=25`=backdrop blend, otherwise normal alpha blending).
+    /// `Multiply` uses the backdrop shader so transparent/translucent
+    /// destinations keep the W3C `Sc * (1 - Da)` term.
     pub(crate) fn blend_pipeline(
         &self,
         blend_code: u32,
         slot: DrawPipelineSlot,
     ) -> &wgpu::RenderPipeline {
-        let multiply = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Dst,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent::OVER,
-        };
         // Premultiplied screen: src + dst - src * dst = src * (1 - dst) + dst.
         let screen = wgpu::BlendState {
             color: wgpu::BlendComponent {
@@ -826,38 +885,6 @@ impl GpuContext {
         let backdrop_blend = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
 
         match (blend_code, slot) {
-            (1, DrawPipelineSlot::Analytic) => self.multiply_pipeline.get_or_init(|| {
-                self.create_blend_pipeline(
-                    "rust_motion_multiply_pipeline",
-                    "fs_main",
-                    slot,
-                    multiply,
-                )
-            }),
-            (1, DrawPipelineSlot::Mesh) => self.multiply_mesh_pipeline.get_or_init(|| {
-                self.create_blend_pipeline(
-                    "rust_motion_multiply_mesh_pipeline",
-                    "fs_solid",
-                    slot,
-                    multiply,
-                )
-            }),
-            (1, DrawPipelineSlot::Image) => self.multiply_image_pipeline.get_or_init(|| {
-                self.create_blend_pipeline(
-                    "rust_motion_multiply_image_pipeline",
-                    "fs_image",
-                    slot,
-                    multiply,
-                )
-            }),
-            (1, DrawPipelineSlot::Text) => self.multiply_text_pipeline.get_or_init(|| {
-                self.create_blend_pipeline(
-                    "rust_motion_multiply_text_pipeline",
-                    "fs_text",
-                    slot,
-                    multiply,
-                )
-            }),
             (2, DrawPipelineSlot::Analytic) => self.screen_pipeline.get_or_init(|| {
                 self.create_blend_pipeline("rust_motion_screen_pipeline", "fs_main", slot, screen)
             }),
@@ -885,7 +912,7 @@ impl GpuContext {
                     screen,
                 )
             }),
-            (3..=25, DrawPipelineSlot::Analytic) => {
+            (1 | 3..=25, DrawPipelineSlot::Analytic) => {
                 self.backdrop_blend_pipeline.get_or_init(|| {
                     self.create_blend_pipeline(
                         "rust_motion_backdrop_blend_pipeline",
@@ -895,7 +922,7 @@ impl GpuContext {
                     )
                 })
             }
-            (3..=25, DrawPipelineSlot::Mesh) => {
+            (1 | 3..=25, DrawPipelineSlot::Mesh) => {
                 self.backdrop_blend_mesh_pipeline.get_or_init(|| {
                     self.create_blend_pipeline(
                         "rust_motion_backdrop_blend_mesh_pipeline",
@@ -905,7 +932,7 @@ impl GpuContext {
                     )
                 })
             }
-            (3..=25, DrawPipelineSlot::Image) => {
+            (1 | 3..=25, DrawPipelineSlot::Image) => {
                 self.backdrop_blend_image_pipeline.get_or_init(|| {
                     self.create_blend_pipeline(
                         "rust_motion_backdrop_blend_image_pipeline",
@@ -915,7 +942,7 @@ impl GpuContext {
                     )
                 })
             }
-            (3..=25, DrawPipelineSlot::Text) => {
+            (1 | 3..=25, DrawPipelineSlot::Text) => {
                 self.backdrop_blend_text_pipeline.get_or_init(|| {
                     self.create_blend_pipeline(
                         "rust_motion_backdrop_blend_text_pipeline",

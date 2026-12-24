@@ -182,6 +182,12 @@ extern "C" {
         pixel_buffer_attributes: CFDictionaryRef,
         pixel_buffer_out: *mut CVPixelBufferRef,
     ) -> CVReturn;
+    fn CVPixelBufferPoolCreate(
+        allocator: CFAllocatorRef,
+        pool_attributes: CFDictionaryRef,
+        pixel_buffer_attributes: CFDictionaryRef,
+        pool_out: *mut CVPixelBufferPoolRef,
+    ) -> CVReturn;
     fn CVPixelBufferPoolCreatePixelBuffer(
         allocator: CFAllocatorRef,
         pixel_buffer_pool: CVPixelBufferPoolRef,
@@ -484,12 +490,128 @@ struct EncodeOutputState {
     first_error: Option<String>,
 }
 
+struct OwnedPixelBufferPool {
+    pool: CVPixelBufferPoolRef,
+    width: u32,
+    height: u32,
+    full_range: bool,
+}
+
+// SAFETY: `CVPixelBufferPoolRef` is thread-safe for `CVPixelBufferPoolCreatePixelBuffer`
+// and retained exclusively by this wrapper until `Drop`.
+unsafe impl Send for OwnedPixelBufferPool {}
+
+impl Drop for OwnedPixelBufferPool {
+    fn drop(&mut self) {
+        if !self.pool.is_null() {
+            // SAFETY: `self.pool` is uniquely owned and released once here.
+            unsafe {
+                CFRelease(self.pool.cast());
+            }
+            self.pool = null_mut();
+        }
+    }
+}
+
+impl OwnedPixelBufferPool {
+    fn create_nv12(width: u32, height: u32, full_range: bool) -> Result<Self, MediaError> {
+        if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+            return Err(MediaError::InvalidConfig(format!(
+                "NV12 pixel buffer pool requires non-zero even dimensions, got {width}x{height}"
+            )));
+        }
+        let os_type = if full_range {
+            K_CV_PIXEL_FORMAT_TYPE_420_YP_CB_CR_8_BI_PLANAR_FULL_RANGE
+        } else {
+            K_CV_PIXEL_FORMAT_TYPE_420_YP_CB_CR_8_BI_PLANAR_VIDEO_RANGE
+        };
+        let mut pool: CVPixelBufferPoolRef = null_mut();
+        // SAFETY: Valid CoreFoundation dictionaries specifying IOSurface + Metal NV12 buffers.
+        unsafe {
+            let empty_dict = cf_dict(&[])?;
+            let fmt_num = cf_num_i32(os_type as i32)?;
+            let width_num = cf_num_i32(width as i32)?;
+            let height_num = cf_num_i32(height as i32)?;
+            let attrs = cf_dict(&[
+                (kCVPixelBufferPixelFormatTypeKey, fmt_num.as_ptr()),
+                (kCVPixelBufferWidthKey, width_num.as_ptr()),
+                (kCVPixelBufferHeightKey, height_num.as_ptr()),
+                (kCVPixelBufferIOSurfacePropertiesKey, empty_dict.as_ptr()),
+                (kCVPixelBufferMetalCompatibilityKey, kCFBooleanTrue),
+            ])?;
+            let rc = CVPixelBufferPoolCreate(null(), null(), attrs.as_ptr(), &mut pool);
+            if rc != 0 || pool.is_null() {
+                return Err(MediaError::Codec(format!(
+                    "CVPixelBufferPoolCreate(NV12, {width}x{height}) failed with CVReturn {rc}"
+                )));
+            }
+        }
+        Ok(Self {
+            pool,
+            width,
+            height,
+            full_range,
+        })
+    }
+
+    fn acquire(&self) -> Result<OwnedPixelBuffer, MediaError> {
+        let mut pb: CVPixelBufferRef = null_mut();
+        // SAFETY: `self.pool` is a valid retained CVPixelBufferPoolRef.
+        let rc = unsafe { CVPixelBufferPoolCreatePixelBuffer(null(), self.pool, &mut pb) };
+        if rc != 0 || pb.is_null() {
+            return Err(MediaError::Codec(format!(
+                "CVPixelBufferPoolCreatePixelBuffer(NV12) failed with CVReturn {rc}"
+            )));
+        }
+        tag_bt709_attachments(pb);
+        let format = if self.full_range {
+            crate::HardwarePixelFormat::Nv12FullRange
+        } else {
+            crate::HardwarePixelFormat::Nv12VideoRange
+        };
+        Ok(OwnedPixelBuffer {
+            pb,
+            width: self.width,
+            height: self.height,
+            format,
+        })
+    }
+}
+
+fn tag_bt709_attachments(pb: CVPixelBufferRef) {
+    // Tag bi-planar buffers explicitly as BT.709 so VideoToolbox does not assume
+    // BT.601 at SD resolutions (<= 480p/576p).
+    const K_CV_ATTACHMENT_MODE_SHOULD_PROPAGATE: u32 = 1;
+    // SAFETY: `pb` is a valid non-null CVPixelBufferRef and keys/values are framework constants.
+    unsafe {
+        CVBufferSetAttachment(
+            pb,
+            kCVImageBufferColorPrimariesKey,
+            kCVImageBufferColorPrimaries_ITU_R_709_2,
+            K_CV_ATTACHMENT_MODE_SHOULD_PROPAGATE,
+        );
+        CVBufferSetAttachment(
+            pb,
+            kCVImageBufferTransferFunctionKey,
+            kCVImageBufferTransferFunction_ITU_R_709_2,
+            K_CV_ATTACHMENT_MODE_SHOULD_PROPAGATE,
+        );
+        CVBufferSetAttachment(
+            pb,
+            kCVImageBufferYCbCrMatrixKey,
+            kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+            K_CV_ATTACHMENT_MODE_SHOULD_PROPAGATE,
+        );
+    }
+}
+
 /// Apple VideoToolbox hardware video encoder (`H.264` and `HEVC`).
 pub struct VtEncoder {
     codec: VideoCodecId,
     atom_name: &'static str,
     session: Option<VTCompressionSessionRef>,
     state: *mut Mutex<EncodeOutputState>,
+    nv12_pool: Mutex<Option<OwnedPixelBufferPool>>,
     timescale: i32,
     width: u32,
     height: u32,
@@ -511,6 +633,7 @@ impl VtEncoder {
             atom_name,
             session: None,
             state,
+            nv12_pool: Mutex::new(None),
             timescale: 0,
             width: 0,
             height: 0,
@@ -535,6 +658,9 @@ impl VtEncoder {
         }
 
         self.teardown_session();
+        if let Ok(mut guard) = self.nv12_pool.lock() {
+            *guard = None;
+        }
         self.codec = config.codec;
         self.atom_name = atom_name;
         self.width = config.width;
@@ -721,6 +847,32 @@ impl VtEncoder {
             height: self.height,
             format: crate::HardwarePixelFormat::Bgra8,
         })
+    }
+
+    pub fn acquire_nv12_pixel_buffer(
+        &self,
+        full_range: bool,
+    ) -> Result<OwnedPixelBuffer, MediaError> {
+        if self.session.is_none() {
+            return Err(MediaError::InvalidConfig(
+                "VtEncoder::configure must be called first".into(),
+            ));
+        }
+        let mut guard = self
+            .nv12_pool
+            .lock()
+            .map_err(|_| MediaError::Codec("NV12 pixel buffer pool lock poisoned".into()))?;
+        let needs_create = guard.as_ref().is_none_or(|p| {
+            p.width != self.width || p.height != self.height || p.full_range != full_range
+        });
+        if needs_create {
+            *guard = Some(OwnedPixelBufferPool::create_nv12(
+                self.width,
+                self.height,
+                full_range,
+            )?);
+        }
+        guard.as_ref().expect("pool initialized").acquire()
     }
 
     pub fn encode_pixel_buffer(
@@ -1459,27 +1611,7 @@ impl OwnedPixelBuffer {
                 )));
             }
             if !matches!(format, crate::HardwarePixelFormat::Bgra8) {
-                // Tag bi-planar buffers explicitly as BT.709 so VideoToolbox does not assume
-                // BT.601 at SD resolutions (<= 480p/576p).
-                const K_CV_ATTACHMENT_MODE_SHOULD_PROPAGATE: u32 = 1;
-                CVBufferSetAttachment(
-                    pb,
-                    kCVImageBufferColorPrimariesKey,
-                    kCVImageBufferColorPrimaries_ITU_R_709_2,
-                    K_CV_ATTACHMENT_MODE_SHOULD_PROPAGATE,
-                );
-                CVBufferSetAttachment(
-                    pb,
-                    kCVImageBufferTransferFunctionKey,
-                    kCVImageBufferTransferFunction_ITU_R_709_2,
-                    K_CV_ATTACHMENT_MODE_SHOULD_PROPAGATE,
-                );
-                CVBufferSetAttachment(
-                    pb,
-                    kCVImageBufferYCbCrMatrixKey,
-                    kCVImageBufferYCbCrMatrix_ITU_R_709_2,
-                    K_CV_ATTACHMENT_MODE_SHOULD_PROPAGATE,
-                );
+                tag_bt709_attachments(pb);
             }
         }
         Ok(Self {

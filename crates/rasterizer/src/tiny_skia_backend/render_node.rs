@@ -1089,7 +1089,8 @@ pub(crate) fn render_node(
 
                     let mut premul = Vec::with_capacity(buf.len() * 4);
                     for px in buf {
-                        let a = (px[3] as f32 / 255.0) * eff_opacity;
+                        // Opacity above one must not push colour past alpha.
+                        let a = ((px[3] as f32 / 255.0) * eff_opacity).min(1.0);
                         let red = ((px[0] as f32 / 255.0) * a * 255.0).round() as u8;
                         let grn = ((px[1] as f32 / 255.0) * a * 255.0).round() as u8;
                         let blu = ((px[2] as f32 / 255.0) * a * 255.0).round() as u8;

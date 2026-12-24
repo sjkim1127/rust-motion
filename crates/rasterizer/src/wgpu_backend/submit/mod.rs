@@ -21,6 +21,9 @@ pub(crate) struct FrameSubmission<'a> {
     pub(crate) slot: &'a GpuFrameSlot,
     pub(crate) shader_suffix: Option<&'a [SceneNode]>,
     pub(crate) readback: bool,
+    /// Premultiplied content of the frame's size that the draws start from,
+    /// instead of transparency.
+    pub(crate) base: Option<&'a wgpu::TextureView>,
 }
 
 pub(crate) struct SubmittedFrame {

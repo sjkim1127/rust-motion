@@ -1212,6 +1212,7 @@ fn halo_aware_island_partitions_shadow_and_chromatic_aberration_layers() {
         capabilities: CapabilityFlags::RASTER_2D_ANALYTIC
             .union(CapabilityFlags::OFFSCREEN_COMPOSITE)
             .union(CapabilityFlags::COMPUTE_PASS)
+            .union(CapabilityFlags::EXTENDED_KERNELS)
             .union(CapabilityFlags::CPU_ISLAND),
         msaa_samples: 4,
     };
@@ -1296,7 +1297,34 @@ fn halo_aware_island_partitions_shadow_and_chromatic_aberration_layers() {
     };
 
     for (name, scene) in [("shadow", &shadow_scene), ("ca", &ca_scene)] {
-        let plan = lower_scene_to_plan(scene, &cfg, &opts).unwrap();
+        // With COMPUTE_PASS enabled, both shadow and chromatic aberration lower
+        // directly to native GPU compute passes with zero CPU islands.
+        let gpu_plan = lower_scene_to_plan(scene, &cfg, &opts).unwrap();
+        assert!(
+            !gpu_plan
+                .graph
+                .passes
+                .iter()
+                .any(|p| matches!(p.op, PassOp::CpuIsland { .. })),
+            "{name}: expected native compute lowering when COMPUTE_PASS is enabled"
+        );
+        assert!(
+            gpu_plan
+                .graph
+                .passes
+                .iter()
+                .any(|p| matches!(p.op, PassOp::Compute { .. })),
+            "{name}: expected at least one compute pass"
+        );
+
+        // Without COMPUTE_PASS, both still isolate into bounded halo-aware CPU islands.
+        let island_opts = LowerOptions {
+            capabilities: CapabilityFlags::RASTER_2D_ANALYTIC
+                .union(CapabilityFlags::OFFSCREEN_COMPOSITE)
+                .union(CapabilityFlags::CPU_ISLAND),
+            ..opts
+        };
+        let plan = lower_scene_to_plan(scene, &cfg, &island_opts).unwrap();
         let (exec_img, report) = CpuReferenceExecutor::new(&backend)
             .execute_plan(&plan, &cfg)
             .unwrap();
@@ -1328,6 +1356,7 @@ fn canvas_dependent_filter_layer_remains_non_isolatable() {
         capabilities: CapabilityFlags::RASTER_2D_ANALYTIC
             .union(CapabilityFlags::OFFSCREEN_COMPOSITE)
             .union(CapabilityFlags::COMPUTE_PASS)
+            .union(CapabilityFlags::EXTENDED_KERNELS)
             .union(CapabilityFlags::CPU_ISLAND),
         msaa_samples: 4,
     };
@@ -1365,7 +1394,27 @@ fn canvas_dependent_filter_layer_remains_non_isolatable() {
             },
         ],
     };
-    let plan = lower_scene_to_plan(&scene, &cfg, &opts).unwrap();
+    // With COMPUTE_PASS enabled, Twirl lowers natively to a GPU compute graph.
+    let gpu_plan = lower_scene_to_plan(&scene, &cfg, &opts).unwrap();
+    assert!(!gpu_plan
+        .graph
+        .passes
+        .iter()
+        .any(|p| matches!(p.op, PassOp::CpuIsland { .. })));
+    assert!(gpu_plan
+        .graph
+        .passes
+        .iter()
+        .any(|p| matches!(&p.op, PassOp::Compute { kernel, .. } if kernel == KERNEL_DISTORT)));
+
+    // Without COMPUTE_PASS, a canvas-dependent filter remains a full-frame CPU fallback.
+    let fallback_opts = LowerOptions {
+        capabilities: CapabilityFlags::RASTER_2D_ANALYTIC
+            .union(CapabilityFlags::OFFSCREEN_COMPOSITE)
+            .union(CapabilityFlags::CPU_ISLAND),
+        ..opts
+    };
+    let plan = lower_scene_to_plan(&scene, &cfg, &fallback_opts).unwrap();
     assert_eq!(plan.pass_order.len(), 1);
     assert!(matches!(
         &plan.graph.pass(plan.pass_order[0]).unwrap().op,
@@ -1487,4 +1536,364 @@ fn adaptive_scheduler_respects_overrides_and_hysteresis() {
         tight.record_sample(sig, SelectedBackend::Cpu, 9_500_000);
     }
     assert_eq!(tight.recommend(sig), SelectedBackend::Gpu);
+}
+
+#[test]
+fn offscreen_blend_and_opacity_effect_layers_lower_without_cpu_island() {
+    use crate::scene::ImageFit;
+
+    let opts = LowerOptions {
+        max_texture_dimension_2d: 4096,
+        capabilities: CapabilityFlags::RASTER_2D_ANALYTIC
+            .union(CapabilityFlags::RASTER_2D_MESH)
+            .union(CapabilityFlags::RASTER_2D_IMAGE)
+            .union(CapabilityFlags::RASTER_2D_TEXT)
+            .union(CapabilityFlags::BLEND_BASIC)
+            .union(CapabilityFlags::OFFSCREEN_COMPOSITE)
+            .union(CapabilityFlags::PATH_MASK)
+            .union(CapabilityFlags::COMPUTE_PASS)
+            .union(CapabilityFlags::COPY_OP)
+            .union(CapabilityFlags::CPU_ISLAND),
+        msaa_samples: 1,
+    };
+    let config = FrameConfig::new(128, 96, 0, 30.0);
+
+    let img_child = SceneNode::Image {
+        src: "test.png".into(),
+        x: 0.0,
+        y: 0.0,
+        w: 64.0,
+        h: 64.0,
+        opacity: 1.0,
+        fit: ImageFit::Fill,
+    };
+    let rect_child = SceneNode::Rect {
+        x: 10.0,
+        y: 10.0,
+        w: 60.0,
+        h: 40.0,
+        fill: Color::rgb(220, 120, 40),
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 0.0,
+    };
+
+    // 1. Blended image layer -> Raster2D -> Composite(Screen)
+    let blended_img = Scene {
+        nodes: vec![SceneNode::Layer {
+            opacity: 0.8,
+            blend_mode: BlendMode::Screen,
+            clip: None,
+            mask: None,
+            mask_mode: crate::scene::MaskMode::Alpha,
+            filters: vec![SceneFilter::Opacity { amount: 0.5 }],
+            shadow: None,
+            children: vec![img_child.clone()],
+        }],
+    };
+    let plan = lower_scene_to_plan(&blended_img, &config, &opts).unwrap();
+    assert!(!plan
+        .graph
+        .passes
+        .iter()
+        .any(|p| matches!(p.op, PassOp::CpuIsland { .. })));
+    assert!(plan.graph.passes.iter().any(|p| matches!(
+        p.op,
+        PassOp::Composite {
+            blend_mode: BlendMode::Screen,
+            opacity,
+            ..
+        } if (opacity - 0.4).abs() < 1e-5
+    )));
+
+    // 2. Blended Blur + Opacity layer -> Raster2D -> BlurH -> BlurV -> Composite(Multiply)
+    let blur_blend = Scene {
+        nodes: vec![SceneNode::Layer {
+            opacity: 0.8,
+            blend_mode: BlendMode::Multiply,
+            clip: None,
+            mask: None,
+            mask_mode: crate::scene::MaskMode::Alpha,
+            filters: vec![
+                SceneFilter::Opacity { amount: 0.5 },
+                SceneFilter::Blur { sigma: 2.0 },
+            ],
+            shadow: None,
+            children: vec![rect_child.clone()],
+        }],
+    };
+    let plan = lower_scene_to_plan(&blur_blend, &config, &opts).unwrap();
+    assert!(!plan
+        .graph
+        .passes
+        .iter()
+        .any(|p| matches!(p.op, PassOp::CpuIsland { .. })));
+    assert!(plan
+        .graph
+        .passes
+        .iter()
+        .any(|p| matches!(p.op, PassOp::Compute { .. })));
+    assert!(plan.graph.passes.iter().any(|p| matches!(
+        p.op,
+        PassOp::Composite {
+            blend_mode: BlendMode::Multiply,
+            opacity,
+            ..
+        } if (opacity - 0.4).abs() < 1e-5
+    )));
+
+    // 3. Nested Blur layer inside a Blur layer still falls back safely.
+    let nested_blur = Scene {
+        nodes: vec![SceneNode::Layer {
+            opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            clip: None,
+            mask: None,
+            mask_mode: crate::scene::MaskMode::Alpha,
+            filters: vec![SceneFilter::Blur { sigma: 2.0 }],
+            shadow: None,
+            children: vec![SceneNode::Layer {
+                opacity: 1.0,
+                blend_mode: BlendMode::Normal,
+                clip: None,
+                mask: None,
+                mask_mode: crate::scene::MaskMode::Alpha,
+                filters: vec![SceneFilter::Blur { sigma: 1.0 }],
+                shadow: None,
+                children: vec![rect_child],
+            }],
+        }],
+    };
+    let plan = lower_scene_to_plan(&nested_blur, &config, &opts).unwrap();
+    assert!(plan
+        .graph
+        .passes
+        .iter()
+        .any(|p| matches!(p.op, PassOp::CpuIsland { .. })));
+
+    // 4. Zero-opacity offscreen blend layer emits no Raster2D for the layer and no CpuIsland.
+    let zero_op = Scene {
+        nodes: vec![SceneNode::Layer {
+            opacity: 0.5,
+            blend_mode: BlendMode::Overlay,
+            clip: None,
+            mask: None,
+            mask_mode: crate::scene::MaskMode::Alpha,
+            filters: vec![SceneFilter::Opacity { amount: 0.0 }],
+            shadow: None,
+            children: vec![img_child],
+        }],
+    };
+    let plan = lower_scene_to_plan(&zero_op, &config, &opts).unwrap();
+    assert!(!plan
+        .graph
+        .passes
+        .iter()
+        .any(|p| matches!(p.op, PassOp::CpuIsland { .. } | PassOp::Composite { .. })));
+}
+
+#[test]
+fn chained_filters_box_blur_clip_mask_and_vector_shapes_lower() {
+    use crate::scene::{ClipRegion, MaskMode};
+    use rust_motion_doc::{FillRule, Knot, Path, PathOp, Subpath};
+
+    let opts = LowerOptions {
+        max_texture_dimension_2d: 4096,
+        capabilities: CapabilityFlags::RASTER_2D_ANALYTIC
+            .union(CapabilityFlags::RASTER_2D_MESH)
+            .union(CapabilityFlags::RASTER_2D_IMAGE)
+            .union(CapabilityFlags::RASTER_2D_TEXT)
+            .union(CapabilityFlags::BLEND_BASIC)
+            .union(CapabilityFlags::OFFSCREEN_COMPOSITE)
+            .union(CapabilityFlags::PATH_MASK)
+            .union(CapabilityFlags::COMPUTE_PASS)
+            .union(CapabilityFlags::EXTENDED_KERNELS)
+            .union(CapabilityFlags::COPY_OP)
+            .union(CapabilityFlags::CPU_ISLAND),
+        msaa_samples: 1,
+    };
+    let config = FrameConfig::new(128, 96, 0, 30.0);
+
+    let rect_child = SceneNode::Rect {
+        x: 10.0,
+        y: 10.0,
+        w: 60.0,
+        h: 40.0,
+        fill: Color::rgb(220, 120, 40),
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 0.0,
+    };
+
+    // 1. BoxBlur r <= 4 uses zero-pad; r > 4 sets edge_repeat = 1.0.
+    let small_box = Scene {
+        nodes: vec![SceneNode::Layer {
+            opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            clip: None,
+            mask: None,
+            mask_mode: MaskMode::Alpha,
+            filters: vec![SceneFilter::BoxBlur { radius: 2.0 }],
+            shadow: None,
+            children: vec![rect_child.clone()],
+        }],
+    };
+    let plan = lower_scene_to_plan(&small_box, &config, &opts).unwrap();
+    assert!(plan.graph.passes.iter().any(|p| matches!(
+        &p.op,
+        PassOp::Compute { kernel, params, .. }
+            if kernel == KERNEL_SEPARABLE_BOX_BLUR_H && params == &[2.0]
+    )));
+
+    let large_box = Scene {
+        nodes: vec![SceneNode::Layer {
+            opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            clip: None,
+            mask: None,
+            mask_mode: MaskMode::Alpha,
+            filters: vec![SceneFilter::BoxBlur { radius: 8.0 }],
+            shadow: None,
+            children: vec![rect_child.clone()],
+        }],
+    };
+    let plan = lower_scene_to_plan(&large_box, &config, &opts).unwrap();
+    assert!(plan.graph.passes.iter().any(|p| matches!(
+        &p.op,
+        PassOp::Compute { kernel, params, .. }
+            if kernel == KERNEL_SEPARABLE_BOX_BLUR_H && params == &[8.0, 1.0]
+    )));
+
+    // 2. Chained filters + clip + mask + blend mode run in authored order without CpuIsland.
+    let chained = Scene {
+        nodes: vec![SceneNode::Layer {
+            opacity: 0.8,
+            blend_mode: BlendMode::Screen,
+            clip: Some(ClipRegion::Rect {
+                x: 4.0,
+                y: 4.0,
+                w: 80.0,
+                h: 60.0,
+                corner_radius: 6.0,
+            }),
+            mask: Some(vec![SceneNode::Circle {
+                cx: 48.0,
+                cy: 40.0,
+                r: 24.0,
+                fill: Color::WHITE,
+                stroke: None,
+                stroke_width: 0.0,
+            }]),
+            mask_mode: MaskMode::AlphaInverted,
+            filters: vec![
+                SceneFilter::Opacity { amount: 0.5 },
+                SceneFilter::Blur { sigma: 2.0 },
+                SceneFilter::Lut3D {
+                    cube_content: "kodak_portra_400".into(),
+                    amount: 1.0,
+                    tetrahedral: true,
+                },
+            ],
+            shadow: None,
+            children: vec![rect_child],
+        }],
+    };
+    let plan = lower_scene_to_plan(&chained, &config, &opts).unwrap();
+    assert!(!plan
+        .graph
+        .passes
+        .iter()
+        .any(|p| matches!(p.op, PassOp::CpuIsland { .. })));
+    let labels: Vec<&str> = plan.graph.passes.iter().map(|p| p.label.as_str()).collect();
+    let idx = |name: &str| labels.iter().position(|l| *l == name).unwrap();
+    assert!(idx("offscreen_layer_raster") < idx("compute_blur_h"));
+    assert!(idx("compute_blur_h") < idx("compute_blur_v"));
+    assert!(idx("compute_blur_v") < idx("compute_lut_3d"));
+    assert!(idx("compute_lut_3d") < idx("compute_apply_clip"));
+    assert!(idx("compute_apply_clip") < idx("compute_apply_mask"));
+    assert!(idx("compute_apply_mask") < idx("composite_offscreen_layer"));
+
+    // 3. VectorShape capability classification: EvenOdd -> mesh, boolean -> image patch, inverted -> extended.
+    let rect_sp = |x0: f64, y0: f64, x1: f64, y1: f64, op: PathOp| Subpath {
+        closed: true,
+        op,
+        knots: vec![
+            Knot::corner(x0, y0),
+            Knot::corner(x1, y0),
+            Knot::corner(x1, y1),
+            Knot::corner(x0, y1),
+        ],
+    };
+    let eo_shape = SceneNode::VectorShape {
+        path: Path {
+            subpaths: vec![
+                rect_sp(0.0, 0.0, 40.0, 40.0, PathOp::Combine),
+                rect_sp(10.0, 10.0, 30.0, 30.0, PathOp::Join),
+            ],
+            fill_rule: FillRule::EvenOdd,
+            inverted: false,
+        },
+        fill: Some(Color::rgb(255, 0, 0)),
+        stroke_color: None,
+        stroke_width: 0.0,
+        opacity: 1.0,
+    };
+    assert_eq!(
+        required_capabilities_for_nodes(&[eo_shape]),
+        CapabilityFlags::RASTER_2D_MESH
+    );
+
+    let eo_multi_comp = SceneNode::VectorShape {
+        path: Path {
+            subpaths: vec![
+                rect_sp(0.0, 0.0, 40.0, 40.0, PathOp::Combine),
+                rect_sp(10.0, 10.0, 30.0, 30.0, PathOp::Combine),
+            ],
+            fill_rule: FillRule::EvenOdd,
+            inverted: false,
+        },
+        fill: Some(Color::rgb(255, 128, 0)),
+        stroke_color: None,
+        stroke_width: 0.0,
+        opacity: 1.0,
+    };
+    assert_eq!(
+        required_capabilities_for_nodes(&[eo_multi_comp]),
+        CapabilityFlags::RASTER_2D_IMAGE
+    );
+
+    let bool_shape = SceneNode::VectorShape {
+        path: Path {
+            subpaths: vec![
+                rect_sp(0.0, 0.0, 40.0, 40.0, PathOp::Combine),
+                rect_sp(10.0, 10.0, 30.0, 30.0, PathOp::Subtract),
+            ],
+            fill_rule: FillRule::NonZero,
+            inverted: false,
+        },
+        fill: Some(Color::rgb(0, 255, 0)),
+        stroke_color: None,
+        stroke_width: 0.0,
+        opacity: 1.0,
+    };
+    assert_eq!(
+        required_capabilities_for_nodes(&[bool_shape]),
+        CapabilityFlags::RASTER_2D_IMAGE
+    );
+
+    let inv_shape = SceneNode::VectorShape {
+        path: Path {
+            subpaths: vec![rect_sp(0.0, 0.0, 40.0, 40.0, PathOp::Combine)],
+            fill_rule: FillRule::NonZero,
+            inverted: true,
+        },
+        fill: Some(Color::rgb(0, 0, 255)),
+        stroke_color: None,
+        stroke_width: 0.0,
+        opacity: 1.0,
+    };
+    assert_eq!(
+        required_capabilities_for_nodes(&[inv_shape]),
+        CapabilityFlags::RASTER_EXTENDED
+    );
 }
