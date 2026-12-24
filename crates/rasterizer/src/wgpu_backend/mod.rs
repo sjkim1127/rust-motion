@@ -725,7 +725,8 @@ impl RasterizerBackend for WgpuBackend {
                 } else {
                     None
                 };
-                let compiled = compile_scene_with_path_mask(&scene, &self.fallback);
+                let compiled =
+                    compile_scene_with_path_mask(&scene, &self.fallback, (cfg.width, cfg.height));
                 let compile_done = encode_start.map(|_| Instant::now());
                 let Some((commands, path_mask, asset_decode_ns)) = compiled else {
                     let plan = self.compile_render_plan(&scene, &cfg).ok();
@@ -945,6 +946,7 @@ impl RasterizerBackend for WgpuBackend {
                     slot: res.slot(&self.ctx.device, slot_idx),
                     shader_suffix: None,
                     readback: true,
+                    base: None,
                 })?;
                 let submission_index = submitted.submission_index;
                 let rx = submitted.readback_rx;

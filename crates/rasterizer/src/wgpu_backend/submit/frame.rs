@@ -140,6 +140,18 @@ impl WgpuBackend {
         if let Some(path_mask) = path_mask {
             all_instances.push(path_mask.instance);
         }
+        let base_instance_index = all_instances.len() as u32;
+        if submission.base.is_some() {
+            let mut instance = GpuInstance::solid(Color::WHITE, 1.0, Transform::identity());
+            instance.kind_data[0] = 5;
+            instance.bounds = [0.0, 0.0, width as f32, height as f32];
+            instance.shape_bounds = instance.bounds;
+            instance.params = [0.0, 0.0, 1.0, 1.0];
+            all_instances.push(instance);
+        }
+        let base_bg = submission
+            .base
+            .map(|view| self.image_bind_group(view, &self.ctx.default_sampler, "frame_base_bg"));
 
         if !all_instances.is_empty() {
             let instance_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -326,6 +338,15 @@ impl WgpuBackend {
                 pass.set_bind_group(1, &instance_bg, &[]);
                 pass.set_bind_group(2, dummy_image_bg, &[]);
                 pass.set_bind_group(3, path_mask_bg, &[]);
+
+                // The first run never reads the backdrop, so later copies of
+                // the target include the base.
+                if let (0, Some(base_bg)) = (segment_index, &base_bg) {
+                    pass.set_pipeline(self.ctx.premultiplied_load_pipeline());
+                    pass.set_bind_group(2, base_bg, &[]);
+                    pass.draw(0..6, base_instance_index..base_instance_index + 1);
+                    pass.set_bind_group(2, dummy_image_bg, &[]);
+                }
 
                 let end = range.end;
                 let mut i = range.start;

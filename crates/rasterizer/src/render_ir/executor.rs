@@ -1267,7 +1267,8 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                                 params.first().copied().unwrap_or(0.0),
                                 params.get(1).copied().unwrap_or(25.0),
                                 params.get(2).copied().unwrap_or(50.0),
-                                params.get(3).copied().unwrap_or(0.0).max(0.0) as u32,
+                                params.get(3).copied().unwrap_or(0.0) as u32
+                                    | ((params.get(4).copied().unwrap_or(0.0) as u32) << 16),
                                 0.0,
                                 1.0,
                                 0.0,

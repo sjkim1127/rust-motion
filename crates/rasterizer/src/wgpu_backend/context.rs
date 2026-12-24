@@ -129,6 +129,9 @@ pub(crate) struct GpuContext {
     /// layer texture into the resolved frame target.
     image_composite_pipeline: OnceLock<wgpu::RenderPipeline>,
     premultiplied_composite_pipeline: OnceLock<wgpu::RenderPipeline>,
+    /// Copies an earlier pass's result into the multisampled frame pass, so
+    /// that blend draws see it.
+    premultiplied_load_pipeline: OnceLock<wgpu::RenderPipeline>,
     premultiplied_blend_composite_pipeline: OnceLock<wgpu::RenderPipeline>,
     path_mask_pipeline: OnceLock<wgpu::RenderPipeline>,
     text_pipeline: OnceLock<wgpu::RenderPipeline>,
@@ -533,6 +536,7 @@ impl GpuContext {
             image_pipeline: OnceLock::new(),
             image_composite_pipeline: OnceLock::new(),
             premultiplied_composite_pipeline: OnceLock::new(),
+            premultiplied_load_pipeline: OnceLock::new(),
             premultiplied_blend_composite_pipeline: OnceLock::new(),
             path_mask_pipeline: OnceLock::new(),
             text_pipeline: OnceLock::new(),
@@ -746,6 +750,41 @@ impl GpuContext {
                     primitive: wgpu::PrimitiveState::default(),
                     depth_stencil: None,
                     multisample: wgpu::MultisampleState::default(),
+                    multiview: None,
+                    cache: self.pipeline_cache.as_ref(),
+                })
+        })
+    }
+
+    pub(crate) fn premultiplied_load_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.premultiplied_load_pipeline.get_or_init(|| {
+            let module = self.shader_image();
+            self.device
+                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("rust_motion_premultiplied_load_pipeline"),
+                    layout: Some(&self.pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module,
+                        entry_point: "vs_main",
+                        buffers: &[],
+                        compilation_options: Default::default(),
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module,
+                        entry_point: "fs_premultiplied_image",
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: RENDER_FORMAT,
+                            blend: Some(wgpu::BlendState::REPLACE),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                        compilation_options: Default::default(),
+                    }),
+                    primitive: wgpu::PrimitiveState::default(),
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState {
+                        count: SAMPLE_COUNT,
+                        ..Default::default()
+                    },
                     multiview: None,
                     cache: self.pipeline_cache.as_ref(),
                 })

@@ -318,6 +318,8 @@ pub(crate) fn required_capabilities_for_nodes(nodes: &[SceneNode]) -> Capability
 }
 
 enum GpuLayerFilter {
+    /// An `Opacity` filter followed by other filters.
+    Opacity(f32),
     BoxBlur {
         radius: u32,
         edge_repeat: bool,
@@ -398,14 +400,13 @@ fn parse_gpu_layer_filters(
     filters: &[SceneFilter],
     opts: &LowerOptions,
 ) -> Option<(f32, Vec<GpuLayerFilter>)> {
-    let mut filter_opacity = 1.0_f32;
     let mut compute_filters = Vec::new();
     for filter in filters {
         match filter {
             SceneFilter::Opacity { amount }
                 if amount.is_finite() && (0.0..=1.0).contains(amount) =>
             {
-                filter_opacity *= amount;
+                compute_filters.push(GpuLayerFilter::Opacity(*amount));
             }
             SceneFilter::Blur { sigma } if sigma.is_finite() && (0.0..=100.0).contains(sigma) => {
                 if !opts.capabilities.contains(CapabilityFlags::COMPUTE_PASS) {
@@ -525,10 +526,10 @@ fn parse_gpu_layer_filters(
                 }
                 let len = if *size < 5.0 {
                     8.0
-                } else if *size < 15.0 {
-                    16.0
-                } else {
+                } else if *size > 20.0 {
                     32.0
+                } else {
+                    16.0
                 };
                 let amp = amount / 100.0 * len / 8.0;
                 compute_filters.push(GpuLayerFilter::Distort {
@@ -854,6 +855,35 @@ fn parse_gpu_layer_filters(
             _ => return None,
         }
     }
+    // Opacity is cheapest at the final composite, and linear filters give the
+    // same result either way. It stays in place only ahead of a filter that
+    // reads pixel values, such as a glow threshold.
+    let keep = compute_filters
+        .iter()
+        .rposition(|f| {
+            matches!(
+                f,
+                GpuLayerFilter::Lut3D(_)
+                    | GpuLayerFilter::SurfaceBlur { .. }
+                    | GpuLayerFilter::Sharpen { .. }
+                    | GpuLayerFilter::OpticalGlow { .. }
+                    | GpuLayerFilter::FilmEmulation { .. }
+            )
+        })
+        .unwrap_or(0);
+    let mut filter_opacity = 1.0_f32;
+    let mut index = 0;
+    compute_filters.retain(|f| {
+        let hoist = index >= keep;
+        index += 1;
+        match f {
+            GpuLayerFilter::Opacity(amount) if hoist => {
+                filter_opacity *= amount;
+                false
+            }
+            _ => true,
+        }
+    });
     Some((filter_opacity, compute_filters))
 }
 
@@ -1058,7 +1088,7 @@ struct GpuOffscreenLayerParts<'a> {
     clip_node: Option<SceneNode>,
     mask: Option<(&'a [SceneNode], f32)>,
     children: &'a [SceneNode],
-    outer_transform: Transform,
+    outer_group: Option<GroupLink>,
 }
 
 struct GpuTrackMatteParts<'a> {
@@ -1139,14 +1169,15 @@ fn gpu_offscreen_layer_parts<'a>(
             && gpu_offscreen_children_supported(children, opts)
         {
             return Some(GpuOffscreenLayerParts {
-                opacity: *opacity,
+                // Group opacity applies to each child, not to the composite.
+                opacity: 1.0,
                 blend_mode: BlendMode::Normal,
                 filters: Vec::new(),
                 shadow: None,
                 clip_node: None,
                 mask: None,
                 children: children.as_slice(),
-                outer_transform: transform.to_tiny_skia(),
+                outer_group: Some((*transform, *opacity)),
             });
         }
     }
@@ -1205,7 +1236,8 @@ fn gpu_offscreen_layer_parts<'a>(
         crate::scene::MaskMode::AlphaInverted | crate::scene::MaskMode::LuminanceInverted
     );
     let mask_not_inline = mask.as_deref().is_some_and(|m| m.len() > 4);
-    let has_noise = nodes_contain_fractal_noise(children);
+    let has_noise = nodes_contain_fractal_noise(children)
+        || mask.as_deref().is_some_and(nodes_contain_fractal_noise);
     let has_nested_layer = children
         .iter()
         .any(|c| matches!(c, SceneNode::Layer { .. }));
@@ -1279,7 +1311,7 @@ fn gpu_offscreen_layer_parts<'a>(
         clip_node,
         mask: mask_part,
         children: children.as_slice(),
-        outer_transform: Transform::identity(),
+        outer_group: None,
     })
 }
 
@@ -1329,7 +1361,8 @@ fn gpu_inverted_vector_shape_parts(
         fill: *fill,
         stroke_color: *stroke_color,
         stroke_width: *stroke_width,
-        opacity: *opacity,
+        // The reference saturates at full alpha, and a composite rejects more.
+        opacity: opacity.min(1.0),
     })
 }
 
@@ -1429,6 +1462,104 @@ fn gpu_nested_noise_parts(
     }
 }
 
+/// Whether drawing `nodes` reads what is already under them.
+fn has_blend_layer(nodes: &[SceneNode]) -> bool {
+    nodes.iter().any(|node| match node {
+        SceneNode::Layer {
+            blend_mode,
+            children,
+            ..
+        } => *blend_mode != BlendMode::Normal || has_blend_layer(children),
+        SceneNode::Group { children, .. } | SceneNode::NullObject { children, .. } => {
+            has_blend_layer(children)
+        }
+        _ => false,
+    })
+}
+
+/// Draws `nodes` straight onto `target`. Blend layers read what is under them,
+/// so they cannot go into a surface of their own.
+fn blend_segment_pass(
+    id: PassId,
+    nodes: Vec<SceneNode>,
+    target: ResourceId,
+    after: PassId,
+) -> PassNode {
+    let required_capabilities = required_capabilities_for_nodes(&nodes);
+    PassNode {
+        id,
+        label: "blend_segment".into(),
+        op: PassOp::Raster2D {
+            scene: Scene { nodes },
+            clear: ClearOp::Load,
+            path_mask: None,
+        },
+        reads: vec![target],
+        writes: vec![target],
+        order_deps: vec![after],
+        required_capabilities,
+    }
+}
+
+/// An enclosing group as `(transform, opacity)`, outermost first.
+type GroupLink = (crate::scene::Transform2D, f32);
+
+/// Draws `nodes` into the cleared resource `target` and returns the last pass.
+///
+/// Noise needs compute passes, so content that contains it is split into
+/// several passes; everything else is a single raster pass.
+#[allow(clippy::too_many_arguments)]
+fn emit_scene_into(
+    graph: &mut RenderGraph,
+    nodes: &[SceneNode],
+    groups: &[GroupLink],
+    target: ResourceId,
+    label: &str,
+    canvas_w: u32,
+    canvas_h: u32,
+    msaa: u32,
+    next_res_id: &mut u32,
+    next_pass_id: &mut u32,
+) -> PassId {
+    let split = !groups.is_empty() || nodes_contain_fractal_noise(nodes);
+    let scene_nodes = if split { Vec::new() } else { nodes.to_vec() };
+    let required_capabilities = if split {
+        CapabilityFlags::RASTER_2D_ANALYTIC
+    } else {
+        required_capabilities_for_nodes(nodes)
+    };
+    let pass = PassId(*next_pass_id);
+    *next_pass_id += 1;
+    graph.add_pass(PassNode {
+        id: pass,
+        label: label.into(),
+        op: PassOp::Raster2D {
+            scene: Scene { nodes: scene_nodes },
+            clear: ClearOp::Clear(Color::TRANSPARENT),
+            path_mask: None,
+        },
+        reads: Vec::new(),
+        writes: vec![target],
+        order_deps: Vec::new(),
+        required_capabilities,
+    });
+    if !split {
+        return pass;
+    }
+    emit_nodes_with_noise_into(
+        graph,
+        nodes,
+        groups,
+        target,
+        pass,
+        canvas_w,
+        canvas_h,
+        msaa,
+        next_res_id,
+        next_pass_id,
+    )
+}
+
 /// Emit `nodes` into `target_res` (already initialized to transparent), handling
 /// any nested `FractalNoise` nodes (including rotated/scaled/multi-child
 /// `Group`/`NullObject`/`Layer` subtrees) in exact authored order.
@@ -1436,8 +1567,7 @@ fn gpu_nested_noise_parts(
 fn emit_nodes_with_noise_into(
     graph: &mut RenderGraph,
     nodes: &[SceneNode],
-    acc_tf: Transform,
-    acc_opacity: f32,
+    groups: &[GroupLink],
     target_res: ResourceId,
     mut last_dep: PassId,
     canvas_w: u32,
@@ -1454,30 +1584,26 @@ fn emit_nodes_with_noise_into(
         if pending.is_empty() {
             return;
         }
-        let batch = std::mem::take(pending);
-        let wrapped = if acc_tf == Transform::identity() && (acc_opacity - 1.0).abs() < 1e-6 {
-            batch
-        } else {
-            // Apply accumulated affine transform via a tiny wrapper group using
-            // approximate decomposed fields; exact matrix preserved for rects/paths
-            // when pure scale+rotate+translate.
-            let (sx, sy) = (
-                (acc_tf.sx * acc_tf.sx + acc_tf.ky * acc_tf.ky).sqrt(),
-                (acc_tf.kx * acc_tf.kx + acc_tf.sy * acc_tf.sy).sqrt(),
-            );
-            let rotate_deg = acc_tf.ky.atan2(acc_tf.sx).to_degrees();
-            vec![SceneNode::Group {
-                transform: crate::scene::Transform2D {
-                    tx: acc_tf.tx,
-                    ty: acc_tf.ty,
-                    scale_x: sx,
-                    scale_y: sy,
-                    rotate_deg,
-                },
-                opacity: acc_opacity.clamp(0.0, 1.0),
-                children: batch,
-            }]
-        };
+        // Wrap the batch in its enclosing groups again, so the raster pass
+        // composes transforms and opacity exactly as for any other content.
+        let wrapped =
+            groups
+                .iter()
+                .rev()
+                .fold(std::mem::take(pending), |children, (transform, opacity)| {
+                    vec![SceneNode::Group {
+                        transform: *transform,
+                        opacity: *opacity,
+                        children,
+                    }]
+                });
+        if has_blend_layer(&wrapped) {
+            let pass = PassId(*next_pass_id);
+            *next_pass_id += 1;
+            graph.add_pass(blend_segment_pass(pass, wrapped, target_res, *last_dep));
+            *last_dep = pass;
+            return;
+        }
         let seg_res = graph.add_resource(color_output_desc(
             ResourceId(*next_res_id),
             "noise_sibling_seg",
@@ -1522,6 +1648,16 @@ fn emit_nodes_with_noise_into(
         });
         *last_dep = p_comp;
     };
+
+    // The same composition order as the CPU renderer and the draw compiler.
+    let acc_tf = groups
+        .iter()
+        .fold(Transform::identity(), |acc, (transform, _)| {
+            acc.post_concat(transform.to_tiny_skia())
+        });
+    let acc_opacity = groups
+        .iter()
+        .fold(1.0_f32, |acc, (_, opacity)| acc * opacity);
 
     let mut pending: Vec<SceneNode> = Vec::new();
     for node in nodes {
@@ -1627,12 +1763,12 @@ fn emit_nodes_with_noise_into(
                     next_res_id,
                     next_pass_id,
                 );
-                let child_tf = acc_tf.pre_concat(transform.to_tiny_skia());
+                let mut child_groups = groups.to_vec();
+                child_groups.push((*transform, *opacity));
                 last_dep = emit_nodes_with_noise_into(
                     graph,
                     children,
-                    child_tf,
-                    (acc_opacity * opacity).clamp(0.0, 1.0),
+                    &child_groups,
                     target_res,
                     last_dep,
                     canvas_w,
@@ -1680,11 +1816,15 @@ fn emit_nodes_with_noise_into(
                     order_deps: Vec::new(),
                     required_capabilities: CapabilityFlags::RASTER_2D_ANALYTIC,
                 });
+                // The layer applies the inherited opacity when it is composited.
+                let layer_groups: Vec<GroupLink> = groups
+                    .iter()
+                    .map(|(transform, _)| (*transform, 1.0))
+                    .collect();
                 let sub_dep = emit_nodes_with_noise_into(
                     graph,
                     children,
-                    acc_tf,
-                    1.0,
+                    &layer_groups,
                     sub_res,
                     p_init,
                     canvas_w,
@@ -2406,7 +2546,11 @@ pub(crate) fn lower_scene_to_graph(
         if let Some((base_scene, layer_scene, layer_opacity)) =
             trailing_overlap_texture_layer(scene)
         {
-            if gpu_offscreen_children_supported(&base_scene.nodes, opts)
+            // Both sides become one raster pass each, which cannot run noise;
+            // the partition below emits its compute pass instead.
+            if !nodes_contain_fractal_noise(&base_scene.nodes)
+                && !nodes_contain_fractal_noise(&layer_scene.nodes)
+                && gpu_offscreen_children_supported(&base_scene.nodes, opts)
                 && gpu_offscreen_children_supported(&layer_scene.nodes, opts)
             {
                 let out = graph.add_resource(color_output_desc(
@@ -2669,7 +2813,14 @@ pub(crate) fn lower_scene_to_graph(
             }
             let seg_nodes = std::mem::take(pending);
             let seg_caps = required_capabilities_for_nodes(&seg_nodes);
-            if !*output_initialized {
+            if let Some(previous) =
+                last_out_writer.filter(|_| *output_initialized && has_blend_layer(&seg_nodes))
+            {
+                let pass = PassId(*next_pass_id);
+                *next_pass_id += 1;
+                graph.add_pass(blend_segment_pass(pass, seg_nodes, out, previous));
+                *last_out_writer = Some(pass);
+            } else if !*output_initialized {
                 let pid = PassId(*next_pass_id);
                 *next_pass_id += 1;
                 graph.add_pass(PassNode {
@@ -2764,62 +2915,66 @@ pub(crate) fn lower_scene_to_graph(
                         TextureUsage::SAMPLED,
                     ));
                     next_res_id += 1;
-                    let mut cur_dep = if nodes_contain_fractal_noise(parts.children) {
-                        let p_init = PassId(next_pass_id);
-                        next_pass_id += 1;
-                        graph.add_pass(PassNode {
-                            id: p_init,
-                            label: "offscreen_layer_noise_init".into(),
-                            op: PassOp::Raster2D {
-                                scene: Scene::new(),
-                                clear: ClearOp::Clear(Color::TRANSPARENT),
-                                path_mask: None,
-                            },
-                            reads: Vec::new(),
-                            writes: vec![cur_res],
-                            order_deps: Vec::new(),
-                            required_capabilities: CapabilityFlags::RASTER_2D_ANALYTIC,
-                        });
-                        emit_nodes_with_noise_into(
-                            &mut graph,
-                            parts.children,
-                            parts.outer_transform,
-                            1.0,
-                            cur_res,
-                            p_init,
-                            config.width,
-                            config.height,
-                            msaa,
-                            &mut next_res_id,
-                            &mut next_pass_id,
-                        )
-                    } else {
-                        let p_raster = PassId(next_pass_id);
-                        next_pass_id += 1;
-                        let child_caps = required_capabilities_for_nodes(parts.children);
-                        graph.add_pass(PassNode {
-                            id: p_raster,
-                            label: "offscreen_layer_raster".into(),
-                            op: PassOp::Raster2D {
-                                scene: Scene {
-                                    nodes: parts.children.to_vec(),
-                                },
-                                clear: ClearOp::Clear(Color::TRANSPARENT),
-                                path_mask: None,
-                            },
-                            reads: Vec::new(),
-                            writes: vec![cur_res],
-                            order_deps: Vec::new(),
-                            required_capabilities: child_caps,
-                        });
-                        p_raster
-                    };
+                    let mut cur_dep = emit_scene_into(
+                        &mut graph,
+                        parts.children,
+                        parts.outer_group.as_slice(),
+                        cur_res,
+                        "offscreen_layer_raster",
+                        config.width,
+                        config.height,
+                        msaa,
+                        &mut next_res_id,
+                        &mut next_pass_id,
+                    );
 
                     let wg = [config.width.div_ceil(8), config.height.div_ceil(8), 1];
 
                     // 1. Apply compute filters in exact authored order (matches CPU).
                     for filter in parts.filters {
                         match filter {
+                            GpuLayerFilter::Opacity(amount) => {
+                                let faded = graph.add_resource(color_output_desc(
+                                    ResourceId(next_res_id),
+                                    "faded_layer",
+                                    config.width,
+                                    config.height,
+                                    msaa,
+                                    ResourceLifetime::Transient,
+                                    TextureUsage::SAMPLED,
+                                ));
+                                next_res_id += 1;
+                                let p_clear = emit_scene_into(
+                                    &mut graph,
+                                    &[],
+                                    &[],
+                                    faded,
+                                    "faded_layer_clear",
+                                    config.width,
+                                    config.height,
+                                    msaa,
+                                    &mut next_res_id,
+                                    &mut next_pass_id,
+                                );
+                                let p_fade = PassId(next_pass_id);
+                                next_pass_id += 1;
+                                graph.add_pass(PassNode {
+                                    id: p_fade,
+                                    label: "composite_filter_opacity".into(),
+                                    op: PassOp::Composite {
+                                        source: cur_res,
+                                        opacity: amount,
+                                        blend_mode: BlendMode::Normal,
+                                        region: None,
+                                    },
+                                    reads: vec![cur_res, faded],
+                                    writes: vec![faded],
+                                    order_deps: vec![cur_dep, p_clear],
+                                    required_capabilities: CapabilityFlags::OFFSCREEN_COMPOSITE,
+                                });
+                                cur_res = faded;
+                                cur_dep = p_fade;
+                            }
                             GpuLayerFilter::BoxBlur {
                                 radius,
                                 edge_repeat,
@@ -3555,7 +3710,9 @@ pub(crate) fn lower_scene_to_graph(
                                                 grain_amount,
                                                 grain_size,
                                                 grain_roughness,
-                                                grain_seed as f32,
+                                                // `f32` holds 16 bits exactly.
+                                                (grain_seed & 0xffff) as f32,
+                                                (grain_seed >> 16) as f32,
                                             ],
                                         },
                                         reads: vec![cur_res],
@@ -3644,24 +3801,18 @@ pub(crate) fn lower_scene_to_graph(
                             TextureUsage::SAMPLED,
                         ));
                         next_res_id += 1;
-                        let p_mask = PassId(next_pass_id);
-                        next_pass_id += 1;
-                        let mask_caps = required_capabilities_for_nodes(mask_nodes);
-                        graph.add_pass(PassNode {
-                            id: p_mask,
-                            label: "offscreen_mask_raster".into(),
-                            op: PassOp::Raster2D {
-                                scene: Scene {
-                                    nodes: mask_nodes.to_vec(),
-                                },
-                                clear: ClearOp::Clear(Color::TRANSPARENT),
-                                path_mask: None,
-                            },
-                            reads: Vec::new(),
-                            writes: vec![mask_res],
-                            order_deps: Vec::new(),
-                            required_capabilities: mask_caps,
-                        });
+                        let p_mask = emit_scene_into(
+                            &mut graph,
+                            mask_nodes,
+                            &[],
+                            mask_res,
+                            "offscreen_mask_raster",
+                            config.width,
+                            config.height,
+                            msaa,
+                            &mut next_res_id,
+                            &mut next_pass_id,
+                        );
                         let masked_res = graph.add_resource(ResourceDesc {
                             id: ResourceId(next_res_id),
                             label: "offscreen_masked".into(),
@@ -3852,25 +4003,18 @@ pub(crate) fn lower_scene_to_graph(
                         TextureUsage::SAMPLED,
                     ));
                     next_res_id += 1;
-                    let p_target = PassId(next_pass_id);
-                    next_pass_id += 1;
-                    let target_caps =
-                        required_capabilities_for_nodes(std::slice::from_ref(parts.target));
-                    graph.add_pass(PassNode {
-                        id: p_target,
-                        label: "track_matte_target_raster".into(),
-                        op: PassOp::Raster2D {
-                            scene: Scene {
-                                nodes: vec![parts.target.clone()],
-                            },
-                            clear: ClearOp::Clear(Color::TRANSPARENT),
-                            path_mask: None,
-                        },
-                        reads: Vec::new(),
-                        writes: vec![target_res],
-                        order_deps: Vec::new(),
-                        required_capabilities: target_caps,
-                    });
+                    let p_target = emit_scene_into(
+                        &mut graph,
+                        std::slice::from_ref(parts.target),
+                        &[],
+                        target_res,
+                        "track_matte_target_raster",
+                        config.width,
+                        config.height,
+                        msaa,
+                        &mut next_res_id,
+                        &mut next_pass_id,
+                    );
                     let matte_res = graph.add_resource(color_output_desc(
                         ResourceId(next_res_id),
                         "track_matte_src",
@@ -3881,25 +4025,18 @@ pub(crate) fn lower_scene_to_graph(
                         TextureUsage::SAMPLED,
                     ));
                     next_res_id += 1;
-                    let p_matte = PassId(next_pass_id);
-                    next_pass_id += 1;
-                    let matte_caps =
-                        required_capabilities_for_nodes(std::slice::from_ref(parts.matte));
-                    graph.add_pass(PassNode {
-                        id: p_matte,
-                        label: "track_matte_src_raster".into(),
-                        op: PassOp::Raster2D {
-                            scene: Scene {
-                                nodes: vec![parts.matte.clone()],
-                            },
-                            clear: ClearOp::Clear(Color::TRANSPARENT),
-                            path_mask: None,
-                        },
-                        reads: Vec::new(),
-                        writes: vec![matte_res],
-                        order_deps: Vec::new(),
-                        required_capabilities: matte_caps,
-                    });
+                    let p_matte = emit_scene_into(
+                        &mut graph,
+                        std::slice::from_ref(parts.matte),
+                        &[],
+                        matte_res,
+                        "track_matte_src_raster",
+                        config.width,
+                        config.height,
+                        msaa,
+                        &mut next_res_id,
+                        &mut next_pass_id,
+                    );
                     let masked_res = graph.add_resource(ResourceDesc {
                         id: ResourceId(next_res_id),
                         label: "track_matte_masked".into(),
@@ -4303,6 +4440,36 @@ pub(crate) fn doc_path_is_gpu_compatible(path: &rust_motion_doc::Path) -> bool {
             || path.subpaths[1..]
                 .iter()
                 .all(|sp| sp.op == rust_motion_doc::PathOp::Join))
+        && !doc_path_components_may_overlap(path)
+}
+
+/// Whether two shape components (a `Combine` subpath with its `Join` subpaths)
+/// have touching bounds. The CPU renderer unions components, while one
+/// tessellated mesh applies the fill rule across them (opposite windings cut a
+/// hole) and strokes their inner edges.
+fn doc_path_components_may_overlap(path: &rust_motion_doc::Path) -> bool {
+    let mut components: Vec<(f64, f64, f64, f64)> = Vec::new();
+    for subpath in &path.subpaths {
+        let Some(b) = rust_motion_doc::Path::new(vec![subpath.clone()]).control_bounds() else {
+            continue;
+        };
+        match components.last_mut() {
+            Some(last) if subpath.op == rust_motion_doc::PathOp::Join => {
+                *last = (
+                    last.0.min(b.0),
+                    last.1.min(b.1),
+                    last.2.max(b.2),
+                    last.3.max(b.3),
+                );
+            }
+            _ => components.push(b),
+        }
+    }
+    components.iter().enumerate().any(|(i, a)| {
+        components[i + 1..]
+            .iter()
+            .any(|b| a.0 <= b.2 && b.0 <= a.2 && a.1 <= b.3 && b.1 <= a.3)
+    })
 }
 
 /// Returns `true` when a [`rust_motion_doc::Path`] can be rendered on the GPU

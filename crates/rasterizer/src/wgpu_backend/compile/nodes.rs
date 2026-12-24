@@ -4,14 +4,16 @@ use super::*;
 
 #[cfg(test)]
 pub(crate) fn compile_scene(scene: &Scene, font: &TinySkiaBackend) -> Option<Vec<DrawCommand>> {
-    compile_scene_with_path_mask(scene, font).map(|(commands, _, _)| commands)
+    // Only the support predicate and tests use this, so any ordinary canvas will do.
+    compile_scene_with_path_mask(scene, font, (4096, 4096)).map(|(commands, _, _)| commands)
 }
 
 pub(crate) fn compile_scene_with_path_mask(
     scene: &Scene,
     font: &TinySkiaBackend,
+    canvas: (u32, u32),
 ) -> Option<(Vec<DrawCommand>, Option<GpuPathMask>, u64)> {
-    let compiled = compile_scene_once(scene, font);
+    let compiled = compile_scene_once(scene, font, canvas);
     // A text atlas that ran out of packing space never frees it by itself, so
     // every later frame with new text would fall back to the CPU. Frames
     // compile one at a time per backend, so resetting between attempts cannot
@@ -20,12 +22,12 @@ pub(crate) fn compile_scene_with_path_mask(
     if compiled.is_some() || !font.reset_exhausted_text_atlas() {
         return compiled;
     }
-    let mut compiled = compile_scene_once(scene, font);
+    let mut compiled = compile_scene_once(scene, font, canvas);
     // A single frame with more text than the atlas holds (dense text at 4K,
     // say) fails even on a clean atlas. Grow it, up to the device limit, rather
     // than rendering every such frame on the CPU.
     while compiled.is_none() && font.grow_exhausted_text_atlas() {
-        compiled = compile_scene_once(scene, font);
+        compiled = compile_scene_once(scene, font, canvas);
     }
     compiled
 }
@@ -33,6 +35,7 @@ pub(crate) fn compile_scene_with_path_mask(
 fn compile_scene_once(
     scene: &Scene,
     font: &TinySkiaBackend,
+    canvas: (u32, u32),
 ) -> Option<(Vec<DrawCommand>, Option<GpuPathMask>, u64)> {
     let mut commands = Vec::new();
     let mut path_mask = None;
@@ -43,6 +46,7 @@ fn compile_scene_once(
         1.0,
         &mut commands,
         font,
+        canvas,
         &mut path_mask,
         &mut asset_decode_ns,
     )?;
@@ -67,6 +71,7 @@ pub(crate) fn compile_nodes(
     opacity: f32,
     output: &mut Vec<DrawCommand>,
     font: &TinySkiaBackend,
+    canvas: (u32, u32),
     path_mask: &mut Option<GpuPathMask>,
     asset_decode_ns: &mut u64,
 ) -> Option<()> {
@@ -193,6 +198,7 @@ pub(crate) fn compile_nodes(
                         let stroked = sk_path.stroke(
                             &Stroke {
                                 width: *stroke_width,
+                                miter_limit: rust_motion_doc::ShapeStroke::default().miter_limit,
                                 ..Default::default()
                             },
                             transform
@@ -207,34 +213,7 @@ pub(crate) fn compile_nodes(
                     // Non-inverted boolean VectorShape (Subtract / Intersect / Exclude):
                     // rasterize tightly via `rust_motion_vector::CompiledShape` (exact
                     // match to TinySkiaBackend) and upload as a cached RGBA patch.
-                    let Some((min_x, min_y, max_x, max_y)) = path.control_bounds() else {
-                        continue;
-                    };
-                    if !min_x.is_finite()
-                        || !min_y.is_finite()
-                        || !max_x.is_finite()
-                        || !max_y.is_finite()
-                    {
-                        continue;
-                    }
-                    let pad = if stroke_color.is_some() && *stroke_width > 0.0 {
-                        f64::from(*stroke_width) + 2.0
-                    } else {
-                        2.0
-                    };
-                    let x0 = (min_x - pad).floor();
-                    let y0 = (min_y - pad).floor();
-                    let x1 = (max_x + pad).ceil();
-                    let y1 = (max_y + pad).ceil();
-                    if x1 <= x0 || y1 <= y0 {
-                        continue;
-                    }
-                    let clip_rect = rust_motion_geom::Rect::new(
-                        x0.clamp(f64::from(i32::MIN + 1), f64::from(i32::MAX - 1)) as i32,
-                        y0.clamp(f64::from(i32::MIN + 1), f64::from(i32::MAX - 1)) as i32,
-                        x1.clamp(f64::from(i32::MIN + 1), f64::from(i32::MAX - 1)) as i32,
-                        y1.clamp(f64::from(i32::MIN + 1), f64::from(i32::MAX - 1)) as i32,
-                    );
+                    let clip_rect = rust_motion_geom::Rect::from_xywh(0, 0, canvas.0, canvas.1);
                     let shape = rust_motion_doc::ShapeLayer {
                         path: path.clone(),
                         fill: fill.map(|c| {
@@ -301,6 +280,8 @@ pub(crate) fn compile_nodes(
                     mix(&serde_json::to_vec(fill).ok()?);
                     mix(&serde_json::to_vec(stroke_color).ok()?);
                     mix(&stroke_width.to_bits().to_le_bytes());
+                    mix(&canvas.0.to_le_bytes());
+                    mix(&canvas.1.to_le_bytes());
 
                     let mut instance =
                         GpuInstance::solid(Color::WHITE, combined_opacity, transform);
@@ -564,6 +545,7 @@ pub(crate) fn compile_nodes(
                     opacity * group_opacity,
                     output,
                     font,
+                    canvas,
                     path_mask,
                     asset_decode_ns,
                 )?;
@@ -592,6 +574,7 @@ pub(crate) fn compile_nodes(
                     opacity * layer_opacity,
                     output,
                     font,
+                    canvas,
                     path_mask,
                     asset_decode_ns,
                 )?;
@@ -659,6 +642,7 @@ pub(crate) fn compile_nodes(
                     opacity * layer_opacity,
                     output,
                     font,
+                    canvas,
                     path_mask,
                     asset_decode_ns,
                 )?;
@@ -748,6 +732,7 @@ pub(crate) fn compile_nodes(
                     opacity * layer_opacity,
                     output,
                     font,
+                    canvas,
                     path_mask,
                     asset_decode_ns,
                 )?;
@@ -804,6 +789,7 @@ pub(crate) fn compile_nodes(
                     opacity * layer_opacity,
                     output,
                     font,
+                    canvas,
                     path_mask,
                     asset_decode_ns,
                 )?;

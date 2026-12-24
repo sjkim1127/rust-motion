@@ -96,7 +96,8 @@ impl WgpuBackend {
             None
         };
 
-        let compiled = compile_scene_with_path_mask(scene, &self.fallback);
+        let compiled =
+            compile_scene_with_path_mask(scene, &self.fallback, (config.width, config.height));
         let compile_done = encode_start.map(|_| Instant::now());
         let compiled = compiled.and_then(|(commands, compiled_mask, asset_decode_ns)| {
             let final_mask = match (compiled_mask, explicit_path_mask) {
@@ -180,6 +181,7 @@ impl WgpuBackend {
             slot: res.slot(&self.ctx.device, slot_idx),
             shader_suffix,
             readback: true,
+            base: None,
         })?;
         let submission_index = submitted.submission_index;
         let rx = submitted.readback_rx;
@@ -428,21 +430,34 @@ impl WgpuBackend {
                         _ => scene.clone(),
                     };
 
-                    let compiled = compile_scene_with_path_mask(&effective_scene, &self.fallback)
-                        .and_then(|(cmds, mask, _)| {
-                            let final_mask = match (mask, explicit_mask) {
-                                (Some(_), Some(_)) => return None,
-                                (Some(m), None) | (None, Some(m)) => Some(m),
-                                (None, None) => None,
-                            };
-                            Some((cmds, final_mask))
-                        });
+                    let compiled = compile_scene_with_path_mask(
+                        &effective_scene,
+                        &self.fallback,
+                        (config.width, config.height),
+                    )
+                    .and_then(|(cmds, mask, _)| {
+                        let final_mask = match (mask, explicit_mask) {
+                            (Some(_), Some(_)) => return None,
+                            (Some(m), None) | (None, Some(m)) => Some(m),
+                            (None, None) => None,
+                        };
+                        Some((cmds, final_mask))
+                    });
 
                     if let Some((commands, final_mask)) = compiled {
                         let slot_arc = self.offscreen_layer_slot(dst_w, dst_h);
                         let slot = slot_arc.lock().map_err(|_| {
                             RasterError::Init("GPU layer resource mutex poisoned".into())
                         })?;
+                        let Some(Surface::GpuTexture(dst_surf)) = surfaces.get(&dst_id) else {
+                            unreachable!();
+                        };
+                        // Blend draws over earlier passes must see their
+                        // result, so they start from the destination and
+                        // replace it instead of being composited over it.
+                        let base = (matches!(clear, ClearOp::Load)
+                            && commands.iter().any(|c| c.instance().kind_data[2] != 0))
+                        .then_some(&dst_surf.view);
                         self.submit_frame_to_slot(FrameSubmission {
                             commands: &commands,
                             path_mask: final_mask.as_ref(),
@@ -452,13 +467,12 @@ impl WgpuBackend {
                             slot: &slot,
                             shader_suffix: None,
                             readback: false,
+                            base,
                         })?;
 
-                        let Some(Surface::GpuTexture(dst_surf)) = surfaces.get(&dst_id) else {
-                            unreachable!();
-                        };
-                        match clear {
-                            ClearOp::Clear(_) | ClearOp::DontCare => {
+                        match (clear, base) {
+                            (ClearOp::Clear(_) | ClearOp::DontCare, _)
+                            | (ClearOp::Load, Some(_)) => {
                                 let mut encoder = self.ctx.device.create_command_encoder(
                                     &wgpu::CommandEncoderDescriptor {
                                         label: Some("raster2d_copy_to_surface"),
@@ -475,7 +489,7 @@ impl WgpuBackend {
                                 );
                                 self.ctx.queue.submit(Some(encoder.finish()));
                             }
-                            ClearOp::Load => {
+                            (ClearOp::Load, None) => {
                                 self.composite_external_texture_view(
                                     &slot.texture_view,
                                     &dst_surf.view,
@@ -1013,7 +1027,8 @@ impl WgpuBackend {
                             let amount = params.first().copied().unwrap_or(0.0);
                             let size = params.get(1).copied().unwrap_or(25.0);
                             let roughness = params.get(2).copied().unwrap_or(50.0);
-                            let seed = params.get(3).copied().unwrap_or(0.0).max(0.0) as u32;
+                            let half = |i: usize| params.get(i).copied().unwrap_or(0.0) as u32;
+                            let seed = half(3) | (half(4) << 16);
                             self.encode_film_grain_compute(
                                 &mut encoder,
                                 &src_surf.view,

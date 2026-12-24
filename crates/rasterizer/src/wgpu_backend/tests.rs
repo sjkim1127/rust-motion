@@ -4662,7 +4662,7 @@ fn text_atlas_exhaustion_does_not_cause_permanent_cpu_fallback() {
     for frame in 0..120 {
         let scene = many_unique_text_scene(frame);
         assert!(
-            compile_scene_with_path_mask(&scene, &font).is_some(),
+            compile_scene_with_path_mask(&scene, &font, (64, 64)).is_some(),
             "frame {frame} fell back to the CPU after the text atlas filled up"
         );
     }
@@ -7505,4 +7505,388 @@ fn gpu_vfx_filters_and_complex_nested_noise_match_cpu() {
         "complex_nested_fractal_noise: mean_diff={mean_diff:.3} exceeds 2.5"
     );
     assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+}
+
+// --- Regressions found in review of the GPU lowering ---
+
+/// Renders `scene` on the GPU and compares it with the CPU reference.
+fn assert_native_matches_cpu(scene: &Scene, width: u32, height: u32, tolerance: u8) {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping regression test");
+        return;
+    };
+    let cfg = FrameConfig::new(width, height, 0, 30.0);
+    let expected = TinySkiaBackend::headless()
+        .render_frame(scene, &cfg)
+        .unwrap();
+    assert!(
+        expected.as_raw().iter().any(|&byte| byte != 0),
+        "the scene draws nothing, so the comparison would prove nothing"
+    );
+    let actual = gpu.render_frame(scene, &cfg).unwrap();
+    assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+    assert_eq!(gpu.cpu_island_frames(), 0);
+    let (max, differing) = byte_diff(actual.as_raw(), expected.as_raw());
+    assert!(
+        max <= tolerance,
+        "GPU differs from CPU by {max} ({:.2}% of bytes)",
+        differing * 100.0
+    );
+}
+
+fn solid_rect(x: f32, y: f32, w: f32, h: f32, fill: Color) -> SceneNode {
+    SceneNode::Rect {
+        x,
+        y,
+        w,
+        h,
+        fill,
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 0.0,
+    }
+}
+
+fn plain_layer(
+    opacity: f32,
+    blend_mode: crate::scene::BlendMode,
+    filters: Vec<crate::scene::SceneFilter>,
+    children: Vec<SceneNode>,
+) -> SceneNode {
+    SceneNode::Layer {
+        opacity,
+        blend_mode,
+        clip: None,
+        mask: None,
+        mask_mode: crate::scene::MaskMode::Alpha,
+        filters,
+        shadow: None,
+        children,
+    }
+}
+
+fn noise_node(x: f32, y: f32, w: f32, h: f32) -> SceneNode {
+    SceneNode::FractalNoise {
+        x,
+        y,
+        w,
+        h,
+        noise_type: Default::default(),
+        fractal_type: Default::default(),
+        contrast: 1.0,
+        brightness: 0.0,
+        complexity: 3,
+        scale_x: 12.0,
+        scale_y: 12.0,
+        evolution: 0.5,
+        seed: 9,
+        opacity: 1.0,
+    }
+}
+
+fn one_pixel_image(x: f32, y: f32, side: f32) -> SceneNode {
+    SceneNode::Image {
+        src: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".into(),
+        x,
+        y,
+        w: side,
+        h: side,
+        fit: ImageFit::Fill,
+        opacity: 1.0,
+    }
+}
+
+#[test]
+fn gpu_overlapping_opposite_wound_subpaths_match_cpu() {
+    use rust_motion_doc::{Path, Subpath};
+    let clockwise = Subpath::polygon(&[(8.0, 8.0), (40.0, 8.0), (40.0, 40.0), (8.0, 40.0)]);
+    let counter = Subpath::polygon(&[(24.0, 24.0), (24.0, 56.0), (56.0, 56.0), (56.0, 24.0)]);
+    let scene = Scene {
+        nodes: vec![SceneNode::VectorShape {
+            path: Path::new(vec![clockwise, counter]),
+            fill: Some(Color::rgb(230, 90, 60)),
+            stroke_color: None,
+            stroke_width: 0.0,
+            opacity: 1.0,
+        }],
+    };
+    assert_native_matches_cpu(&scene, 64, 64, 2);
+}
+
+#[test]
+fn gpu_noise_with_overlapping_translucent_layer_renders() {
+    let scene = Scene {
+        nodes: vec![
+            noise_node(0.0, 0.0, 64.0, 64.0),
+            plain_layer(
+                0.5,
+                crate::scene::BlendMode::Normal,
+                Vec::new(),
+                vec![
+                    one_pixel_image(8.0, 8.0, 32.0),
+                    one_pixel_image(24.0, 24.0, 32.0),
+                ],
+            ),
+        ],
+    };
+    assert_native_matches_cpu(&scene, 64, 64, 2);
+}
+
+#[test]
+fn gpu_noise_as_track_matte_renders() {
+    let scene = Scene {
+        nodes: vec![SceneNode::TrackMatte {
+            target: Box::new(solid_rect(8.0, 8.0, 48.0, 48.0, Color::rgb(230, 90, 60))),
+            matte: Box::new(noise_node(0.0, 0.0, 64.0, 64.0)),
+            mode: crate::scene::TrackMatteMode::Luma,
+        }],
+    };
+    assert_native_matches_cpu(&scene, 64, 64, 2);
+}
+
+#[test]
+fn gpu_noise_as_layer_mask_renders() {
+    let scene = Scene {
+        nodes: vec![SceneNode::Layer {
+            opacity: 1.0,
+            blend_mode: crate::scene::BlendMode::Normal,
+            clip: None,
+            mask: Some(vec![noise_node(0.0, 0.0, 64.0, 64.0)]),
+            mask_mode: crate::scene::MaskMode::Luminance,
+            filters: Vec::new(),
+            shadow: None,
+            children: vec![solid_rect(8.0, 8.0, 48.0, 48.0, Color::rgb(230, 90, 60))],
+        }],
+    };
+    assert_native_matches_cpu(&scene, 64, 64, 2);
+}
+
+#[test]
+fn gpu_blend_layer_after_blur_layer_blends_with_the_content_below() {
+    let scene = Scene {
+        nodes: vec![
+            solid_rect(0.0, 0.0, 64.0, 64.0, Color::rgb(200, 180, 160)),
+            plain_layer(
+                1.0,
+                crate::scene::BlendMode::Normal,
+                vec![crate::scene::SceneFilter::Blur { sigma: 2.0 }],
+                vec![solid_rect(4.0, 4.0, 20.0, 20.0, Color::rgb(20, 200, 90))],
+            ),
+            plain_layer(
+                1.0,
+                crate::scene::BlendMode::Multiply,
+                Vec::new(),
+                vec![solid_rect(20.0, 20.0, 32.0, 32.0, Color::rgb(220, 60, 60))],
+            ),
+        ],
+    };
+    assert_native_matches_cpu(&scene, 64, 64, 2);
+}
+
+#[test]
+fn gpu_blend_layer_after_noise_blends_with_the_content_below() {
+    let scene = Scene {
+        nodes: vec![
+            solid_rect(0.0, 0.0, 64.0, 64.0, Color::rgb(200, 180, 160)),
+            noise_node(4.0, 4.0, 24.0, 24.0),
+            plain_layer(
+                1.0,
+                crate::scene::BlendMode::Multiply,
+                Vec::new(),
+                vec![solid_rect(20.0, 20.0, 32.0, 32.0, Color::rgb(220, 60, 60))],
+            ),
+        ],
+    };
+    assert_native_matches_cpu(&scene, 64, 64, 2);
+}
+
+#[test]
+fn gpu_blended_cpu_island_blends_with_the_content_below() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping blended island test");
+        return;
+    };
+    let mut blended = cpu_only_layer(16.0, 16.0, 32.0, Color::rgb(220, 60, 60));
+    if let SceneNode::Layer { blend_mode, .. } = &mut blended {
+        *blend_mode = crate::scene::BlendMode::Multiply;
+    }
+    let scene = Scene {
+        nodes: vec![
+            solid_rect(0.0, 0.0, 64.0, 64.0, Color::rgb(200, 180, 160)),
+            blended,
+        ],
+    };
+    let cfg = FrameConfig::new(64, 64, 0, 30.0);
+    let expected = TinySkiaBackend::headless()
+        .render_frame(&scene, &cfg)
+        .unwrap();
+    let actual = gpu.render_frame(&scene, &cfg).unwrap();
+    let (max, _) = byte_diff(actual.as_raw(), expected.as_raw());
+    assert!(
+        max <= 2,
+        "blended island differs from the CPU reference by {max}"
+    );
+}
+
+#[test]
+fn gpu_inverted_vector_shape_accepts_opacity_above_one() {
+    use rust_motion_doc::{Path, Subpath};
+    let mut path = Path::new(vec![Subpath::polygon(&[
+        (16.0, 16.0),
+        (48.0, 16.0),
+        (48.0, 48.0),
+        (16.0, 48.0),
+    ])]);
+    path.inverted = true;
+    let scene = Scene {
+        nodes: vec![SceneNode::VectorShape {
+            path,
+            fill: Some(Color::rgb(60, 160, 240)),
+            stroke_color: None,
+            stroke_width: 0.0,
+            opacity: 1.5,
+        }],
+    };
+    assert_native_matches_cpu(&scene, 64, 64, 2);
+}
+
+#[test]
+fn gpu_sharp_vector_stroke_corners_match_cpu() {
+    use rust_motion_doc::{Path, Subpath};
+    // A 20 degree corner has a miter ratio of 5.8, above tiny-skia's default 4.
+    let scene = Scene {
+        nodes: vec![SceneNode::VectorShape {
+            path: Path::new(vec![Subpath::polygon(&[
+                (24.0, 32.0),
+                (80.0, 22.0),
+                (80.0, 42.0),
+            ])]),
+            fill: None,
+            stroke_color: Some(Color::rgb(255, 220, 80)),
+            stroke_width: 6.0,
+            opacity: 1.0,
+        }],
+    };
+    assert_native_matches_cpu(&scene, 96, 64, 64);
+}
+
+#[test]
+fn gpu_boolean_path_far_outside_the_canvas_is_clipped() {
+    use rust_motion_doc::{Path, PathOp, Subpath};
+    let huge = 100_000.0;
+    let outer = Subpath::polygon(&[(-huge, -huge), (huge, -huge), (huge, huge), (-huge, huge)]);
+    let mut hole = Subpath::polygon(&[(16.0, 16.0), (48.0, 16.0), (48.0, 48.0), (16.0, 48.0)]);
+    hole.op = PathOp::Subtract;
+    let scene = Scene {
+        nodes: vec![SceneNode::VectorShape {
+            path: Path::new(vec![outer, hole]),
+            fill: Some(Color::rgb(90, 160, 250)),
+            stroke_color: None,
+            stroke_width: 0.0,
+            opacity: 1.0,
+        }],
+    };
+    assert_native_matches_cpu(&scene, 64, 64, 2);
+}
+
+#[test]
+fn gpu_mirrored_group_with_noise_matches_cpu() {
+    // Group transforms translate first, then scale.
+    for (scale_x, scale_y, tx, ty) in [(-1.0, 1.0, -64.0, 0.0), (1.0, -1.0, 0.0, -64.0)] {
+        let scene = Scene {
+            nodes: vec![SceneNode::Group {
+                transform: crate::scene::Transform2D {
+                    tx,
+                    ty,
+                    scale_x,
+                    scale_y,
+                    rotate_deg: 0.0,
+                },
+                opacity: 1.0,
+                children: vec![
+                    noise_node(32.0, 32.0, 24.0, 24.0),
+                    solid_rect(4.0, 8.0, 24.0, 12.0, Color::rgb(240, 160, 40)),
+                ],
+            }],
+        };
+        assert_native_matches_cpu(&scene, 64, 64, 2);
+    }
+}
+
+#[test]
+fn gpu_translucent_group_with_noise_applies_opacity_per_child() {
+    let scene = Scene {
+        nodes: vec![SceneNode::Group {
+            transform: crate::scene::Transform2D::default(),
+            opacity: 0.5,
+            children: vec![
+                solid_rect(8.0, 8.0, 40.0, 40.0, Color::rgb(240, 60, 60)),
+                noise_node(24.0, 24.0, 32.0, 32.0),
+            ],
+        }],
+    };
+    assert_native_matches_cpu(&scene, 64, 64, 2);
+}
+
+#[test]
+fn gpu_ripple_sizes_match_cpu() {
+    for size in [4.0, 5.0, 14.0, 15.0, 16.0, 19.0, 20.0, 40.0] {
+        let scene = Scene {
+            nodes: vec![plain_layer(
+                1.0,
+                crate::scene::BlendMode::Normal,
+                vec![crate::scene::SceneFilter::Ripple {
+                    amount: 100.0,
+                    size,
+                }],
+                vec![solid_rect(16.0, 16.0, 32.0, 32.0, Color::rgb(230, 200, 90))],
+            )],
+        };
+        assert_native_matches_cpu(&scene, 64, 64, 3);
+    }
+}
+
+#[test]
+fn gpu_opacity_filter_keeps_its_place_in_the_filter_chain() {
+    let scene = Scene {
+        nodes: vec![plain_layer(
+            1.0,
+            crate::scene::BlendMode::Normal,
+            vec![
+                crate::scene::SceneFilter::Opacity { amount: 0.5 },
+                crate::scene::SceneFilter::OpticalGlow {
+                    threshold: 0.6,
+                    radius: 3.0,
+                    intensity: 0.9,
+                    anamorphic_ratio: 1.0,
+                    tint: None,
+                    blend_mode: crate::vfx::GlowBlendMode::Add,
+                },
+            ],
+            vec![solid_rect(16.0, 16.0, 32.0, 32.0, Color::WHITE)],
+        )],
+    };
+    assert_native_matches_cpu(&scene, 64, 64, 3);
+}
+
+#[test]
+fn gpu_film_grain_keeps_seeds_above_f32_precision() {
+    let scene = Scene {
+        nodes: vec![plain_layer(
+            1.0,
+            crate::scene::BlendMode::Normal,
+            vec![crate::scene::SceneFilter::FilmEmulation {
+                grain_amount: 80.0,
+                grain_size: 20.0,
+                grain_roughness: 50.0,
+                grain_seed: 16_777_217,
+                halation_intensity: 0.0,
+                halation_threshold: 0.8,
+                halation_radius: 2.0,
+                halation_color: [255, 90, 40, 255],
+            }],
+            vec![solid_rect(0.0, 0.0, 64.0, 64.0, Color::rgb(128, 128, 128))],
+        )],
+    };
+    assert_native_matches_cpu(&scene, 64, 64, 3);
 }

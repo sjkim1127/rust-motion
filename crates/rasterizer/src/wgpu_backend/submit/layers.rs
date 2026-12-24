@@ -289,15 +289,17 @@ impl WgpuBackend {
         config: &FrameConfig,
     ) -> Result<RgbaImage, RasterError> {
         let Some((base_commands, base_mask, _)) =
-            compile_scene_with_path_mask(base_scene, &self.fallback)
+            compile_scene_with_path_mask(base_scene, &self.fallback, (config.width, config.height))
         else {
             return Err(RasterError::Scene(
                 "overlap base scene requires CPU fallback".into(),
             ));
         };
-        let Some((layer_commands, layer_mask, _)) =
-            compile_scene_with_path_mask(layer_scene, &self.fallback)
-        else {
+        let Some((layer_commands, layer_mask, _)) = compile_scene_with_path_mask(
+            layer_scene,
+            &self.fallback,
+            (config.width, config.height),
+        ) else {
             return Err(RasterError::Scene(
                 "overlap layer requires CPU fallback".into(),
             ));
@@ -340,6 +342,7 @@ impl WgpuBackend {
             slot: output_slot,
             shader_suffix: None,
             readback: false,
+            base: None,
         })?;
         let base_submission = base_frame.submission_index;
         let layer_frame = self.submit_frame_to_slot(FrameSubmission {
@@ -351,6 +354,7 @@ impl WgpuBackend {
             slot: &layer_slot,
             shader_suffix: None,
             readback: false,
+            base: None,
         })?;
         let layer_submission = layer_frame.submission_index;
         self.ctx
