@@ -660,10 +660,19 @@ fn cs_point_color(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
+/// The entry points that share the colour bind group layout.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ColorKernel {
+    ChannelTable,
+    PointColor,
+    PhotoFilter,
+}
+
 pub(crate) struct ColorPipelines {
     bind_group_layout: wgpu::BindGroupLayout,
     channel_table: wgpu::ComputePipeline,
     point_color: wgpu::ComputePipeline,
+    photo: wgpu::ComputePipeline,
 }
 
 impl ColorPipelines {
@@ -714,28 +723,34 @@ impl ColorPipelines {
             bind_group_layouts: &[&bind_group_layout],
             push_constant_ranges: &[],
         });
-        let pipeline = |entry_point| {
+        let photo_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rust_motion_photo_shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("photo.wgsl").into()),
+        });
+        let pipeline = |module: &wgpu::ShaderModule, entry_point| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry_point),
                 layout: Some(&layout),
-                module: &shader,
+                module,
                 entry_point,
                 compilation_options: Default::default(),
                 cache,
             })
         };
-        let channel_table = pipeline("cs_channel_table");
-        let point_color = pipeline("cs_point_color");
+        let channel_table = pipeline(&shader, "cs_channel_table");
+        let point_color = pipeline(&shader, "cs_point_color");
+        let photo = pipeline(&photo_shader, "cs_photo");
         Self {
             bind_group_layout,
             channel_table,
             point_color,
+            photo,
         }
     }
 }
 
 impl WgpuBackend {
-    /// Run the channel-table kernel (`table` true) or the point-colour kernel.
+    /// Run one of the colour kernels on a whole layer.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode_color_compute(
         &self,
@@ -744,7 +759,7 @@ impl WgpuBackend {
         dst_view: &wgpu::TextureView,
         width: u32,
         height: u32,
-        table: bool,
+        kernel: ColorKernel,
         values: &[f32],
     ) {
         let pipelines = self
@@ -800,10 +815,10 @@ impl WgpuBackend {
             label: Some("compute_color"),
             timestamp_writes: None,
         });
-        pass.set_pipeline(if table {
-            &pipelines.channel_table
-        } else {
-            &pipelines.point_color
+        pass.set_pipeline(match kernel {
+            ColorKernel::ChannelTable => &pipelines.channel_table,
+            ColorKernel::PointColor => &pipelines.point_color,
+            ColorKernel::PhotoFilter => &pipelines.photo,
         });
         pass.set_bind_group(0, &bind_group, &[]);
         pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);

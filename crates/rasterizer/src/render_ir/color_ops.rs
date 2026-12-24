@@ -5,8 +5,10 @@
 //! result is identical. Filters that mix channels or depend on the pixel position
 //! are encoded as a list of operations that the point-colour kernel evaluates.
 
+use super::photo_ops::encode_photo_filter;
 use crate::scene::SceneFilter;
 use crate::tiny_skia_backend::filters::{apply_filter, filter_adjustment};
+use rust_motion_algo::FilterParams;
 use rust_motion_color::adjust::{Adjustment, ToneSpace};
 
 /// Floats per point-colour operation: the kind, then its parameters.
@@ -22,6 +24,8 @@ const MAX_LOOKUP_SIZE: u32 = 129;
 pub(crate) enum ColorClass {
     Table,
     Point,
+    /// A Photoshop-style filter with its own pass (see `photo_ops`).
+    Photo,
 }
 
 /// The kernel for `filter`, or `None` if it is not a colour filter or its
@@ -40,6 +44,11 @@ pub(crate) fn color_class(filter: &SceneFilter) -> Option<ColorClass> {
         | SceneFilter::Levels { .. }
         | SceneFilter::ColorBalance { .. } => Some(ColorClass::Table),
         SceneFilter::Adjustment(adjustment) => adjustment_class(adjustment),
+        SceneFilter::PhotoFilter(params) => match **params {
+            // Channel-independent, so the CPU filter can bake them.
+            FilterParams::Invert | FilterParams::Solarize => Some(ColorClass::Table),
+            _ => encode_photo_filter(params).map(|_| ColorClass::Photo),
+        },
         SceneFilter::Vibrance {
             vibrance,
             saturation,

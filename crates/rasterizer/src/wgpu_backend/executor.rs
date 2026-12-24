@@ -1,5 +1,6 @@
 //! Narrow [`RenderExecutor`] implementation for [`WgpuBackend`].
 
+use super::color::ColorKernel;
 use super::*;
 use crate::render_ir::color_ops::{CHANNEL_TABLE_LEN, POINT_OP_STRIDE};
 use crate::render_ir::{
@@ -10,8 +11,8 @@ use crate::render_ir::{
     KERNEL_DISPLACEMENT_MAP, KERNEL_DISTORT, KERNEL_FILM_GRAIN, KERNEL_GAUSSIAN_BLUR,
     KERNEL_HALATION_BLEND, KERNEL_HALATION_BLUR, KERNEL_HALATION_EXTRACT, KERNEL_LENS_CORRECTION,
     KERNEL_LUT_3D, KERNEL_MOTION_BLUR, KERNEL_OPTICAL_GLOW_ACC, KERNEL_OPTICAL_GLOW_BLEND,
-    KERNEL_OPTICAL_GLOW_EXTRACT, KERNEL_POINT_COLOR, KERNEL_RADIAL_BLUR, KERNEL_RESAMPLE,
-    KERNEL_SEPARABLE_BOX_BLUR_H, KERNEL_SEPARABLE_BOX_BLUR_V, KERNEL_SHADOW_TINT,
+    KERNEL_OPTICAL_GLOW_EXTRACT, KERNEL_PHOTO_FILTER, KERNEL_POINT_COLOR, KERNEL_RADIAL_BLUR,
+    KERNEL_RESAMPLE, KERNEL_SEPARABLE_BOX_BLUR_H, KERNEL_SEPARABLE_BOX_BLUR_V, KERNEL_SHADOW_TINT,
     KERNEL_SHARPEN_COMBINE, KERNEL_SURFACE_BLUR, RESAMPLE_MODE_BILINEAR,
 };
 use crate::scene::Color;
@@ -568,6 +569,7 @@ impl WgpuBackend {
                             | KERNEL_LUT_3D
                             | KERNEL_CHANNEL_TABLE
                             | KERNEL_POINT_COLOR
+                            | KERNEL_PHOTO_FILTER
                             | KERNEL_RESAMPLE
                             | KERNEL_APPLY_MASK
                             | KERNEL_SHADOW_TINT
@@ -836,14 +838,18 @@ impl WgpuBackend {
                                 &lut,
                             );
                         }
-                        KERNEL_CHANNEL_TABLE | KERNEL_POINT_COLOR => {
-                            let table = kernel.as_str() == KERNEL_CHANNEL_TABLE;
-                            let complete = if table {
-                                params.len() == CHANNEL_TABLE_LEN
-                            } else {
-                                params.first().is_some_and(|count| {
-                                    params.len() > *count as usize * POINT_OP_STRIDE
-                                })
+                        KERNEL_CHANNEL_TABLE | KERNEL_POINT_COLOR | KERNEL_PHOTO_FILTER => {
+                            let (color_kernel, complete) = match kernel.as_str() {
+                                KERNEL_CHANNEL_TABLE => {
+                                    (ColorKernel::ChannelTable, params.len() == CHANNEL_TABLE_LEN)
+                                }
+                                KERNEL_POINT_COLOR => (
+                                    ColorKernel::PointColor,
+                                    params.first().is_some_and(|count| {
+                                        params.len() > *count as usize * POINT_OP_STRIDE
+                                    }),
+                                ),
+                                _ => (ColorKernel::PhotoFilter, !params.is_empty()),
                             };
                             if !complete {
                                 return Err(ExecutionError::SubmissionFailed {
@@ -857,7 +863,7 @@ impl WgpuBackend {
                                 &dst_surf.view,
                                 src_surf.width,
                                 src_surf.height,
-                                table,
+                                color_kernel,
                                 params,
                             );
                         }

@@ -659,6 +659,77 @@ fn scene_filters() -> Vec<(&'static str, SceneFilter)> {
     ]
 }
 
+/// Settings that reach the modes the sample photo filters leave out.
+fn photo_filter_variants() -> Vec<FilterParams> {
+    let offset = |undefined| FilterParams::Offset {
+        horizontal: -9,
+        vertical: 70,
+        undefined,
+    };
+    let spherize = |amount, mode| FilterParams::Spherize { amount, mode };
+    let wave = |wave_type, undefined| FilterParams::Wave {
+        generators: 5,
+        wavelength_min: 9.0,
+        wavelength_max: 30.0,
+        amplitude_min: 2.0,
+        amplitude_max: 9.0,
+        wave_type,
+        undefined,
+        seed: 11,
+    };
+    vec![
+        offset(UndefinedAreas::Repeat),
+        offset(UndefinedAreas::Transparent),
+        spherize(80.0, SpherizeMode::Normal),
+        spherize(-45.0, SpherizeMode::VerticalOnly),
+        FilterParams::Pinch { amount: -70.0 },
+        FilterParams::Ripple {
+            amount: -300.0,
+            size: RippleSize::Large,
+        },
+        wave(WaveType::Sine, UndefinedAreas::Transparent),
+        wave(WaveType::Square, UndefinedAreas::Wrap),
+    ]
+}
+
+/// Every photo filter that has a GPU kernel, on flat tiles with mixed alphas.
+#[test]
+fn gpu_photo_filters_match_the_cpu_reference() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping photo filter parity test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let cpu = crate::tiny_skia_backend::TinySkiaBackend::headless();
+    // Not square, so swapped axes cannot pass.
+    let config = FrameConfig::new(SIZE, SIZE - 14, 0, 30.0);
+    let mut failures = Vec::new();
+    for params in photo_filters().into_iter().chain(photo_filter_variants()) {
+        let name = format!("{params:?}");
+        let name = &name[..name.len().min(90)];
+        let mut scene = filtered(SceneFilter::PhotoFilter(Box::new(params)));
+        if let Some(SceneNode::Layer { children, .. }) = scene.nodes.first_mut() {
+            *children = colour_tiles();
+        }
+        let Ok(actual) = gpu.render_frame(&scene, &config) else {
+            continue;
+        };
+        let expected = cpu.render_frame(&scene, &config).unwrap();
+        let differences: Vec<u8> = actual
+            .as_raw()
+            .iter()
+            .zip(expected.as_raw())
+            .map(|(a, b)| a.abs_diff(*b))
+            .collect();
+        let max = differences.iter().copied().max().unwrap_or(0);
+        if max > 1 {
+            let off = differences.iter().filter(|d| **d > 1).count();
+            failures.push(format!("{name}: differs by {max} in {off} bytes"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 #[test]
 fn scene_filters_that_still_use_the_cpu() {
     let cases = scene_filters()
@@ -718,21 +789,17 @@ fn photo_filters_that_still_use_the_cpu() {
             "Crystallize",
             "Custom",
             "De-Interlace",
-            "Desaturate",
             "Diffuse",
             "Displace",
             "Dust & Scratches",
-            "Emboss",
             "Extrude",
             "Facet",
             "Fibers",
             "Field Blur",
-            "Find Edges",
             "Fragment",
             "Gaussian Blur",
             "HSB/HSL",
             "High Pass",
-            "Invert",
             "Iris Blur",
             "Lens Blur",
             "Lens Flare",
@@ -744,30 +811,22 @@ fn photo_filters_that_still_use_the_cpu() {
             "Mosaic",
             "Motion Blur",
             "NTSC Colors",
-            "Offset",
             "Oil Paint",
             "Path Blur",
-            "Pinch",
             "Pointillize",
-            "Polar Coordinates",
             "Radial Blur",
             "Reduce Noise",
             "Relight",
-            "Ripple",
             "Shape Blur",
             "Shear",
             "Smart Blur",
             "Smart Sharpen",
-            "Solarize",
-            "Spherize",
             "Spin Blur",
             "Surface Blur",
             "Tiles",
             "Tilt-Shift",
             "Trace Contour",
-            "Twirl",
             "Unsharp Mask",
-            "Wave",
             "Wind",
             "ZigZag",
         ],

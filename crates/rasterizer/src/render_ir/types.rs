@@ -18,6 +18,7 @@ pub(crate) const KERNEL_COLOR_MATRIX: &str = "color_matrix";
 pub(crate) const KERNEL_LUT_3D: &str = "lut_3d";
 pub(crate) const KERNEL_CHANNEL_TABLE: &str = "channel_table";
 pub(crate) const KERNEL_POINT_COLOR: &str = "point_color";
+pub(crate) const KERNEL_PHOTO_FILTER: &str = "photo_filter";
 /// Built-in compute kernel identifier for 2D image resampling (bilinear or Catmull-Rom bicubic).
 pub(crate) const KERNEL_RESAMPLE: &str = "resample";
 /// Built-in compute kernel identifier for applying an alpha/luminance mask surface to a color layer.

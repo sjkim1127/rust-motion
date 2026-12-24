@@ -5,6 +5,7 @@
 //! any graphics-API types.
 
 use super::color_ops::{bake_channel_table, color_class, encode_point_ops, ColorClass};
+use super::photo_ops::encode_photo_filter;
 use super::types::*;
 use super::validate::{ExecutionPlan, GraphValidationError};
 use crate::backend::FrameConfig;
@@ -462,7 +463,9 @@ fn parse_gpu_layer_filters(
                         class: last,
                         filters,
                         ..
-                    }) if *last == class => filters.push(filter.clone()),
+                    }) if *last == class && class != ColorClass::Photo => {
+                        filters.push(filter.clone());
+                    }
                     _ => compute_filters.push(GpuLayerFilter::Color {
                         class,
                         filters: vec![filter.clone()],
@@ -1397,6 +1400,10 @@ fn gpu_offscreen_layer_parts<'a>(
             *params = match class {
                 ColorClass::Table => bake_channel_table(filters)?,
                 ColorClass::Point => encode_point_ops(filters),
+                ColorClass::Photo => match filters.first()? {
+                    SceneFilter::PhotoFilter(params) => encode_photo_filter(params)?,
+                    _ => return None,
+                },
             };
         }
     }
@@ -3052,6 +3059,9 @@ pub(crate) fn lower_scene_to_graph(
                                     }
                                     ColorClass::Point => {
                                         ("compute_point_color", KERNEL_POINT_COLOR)
+                                    }
+                                    ColorClass::Photo => {
+                                        ("compute_photo_filter", KERNEL_PHOTO_FILTER)
                                     }
                                 };
                                 graph.add_pass(PassNode {
