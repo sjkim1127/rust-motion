@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-24
-- Pull requests: not yet numbered
+- Pull requests: #334
 
 ## Context
 
