@@ -535,7 +535,7 @@ pub(crate) fn compile_nodes(
                 children,
                 ..
             } => {
-                let next_transform = transform.post_concat(group_transform.to_tiny_skia());
+                let next_transform = transform.pre_concat(group_transform.to_tiny_skia());
                 if !next_transform.is_finite() || !group_opacity.is_finite() {
                     return None;
                 }

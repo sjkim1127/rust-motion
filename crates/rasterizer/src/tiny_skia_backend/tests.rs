@@ -851,6 +851,24 @@ fn text_in_translated_group_follows_translation() {
 }
 
 #[test]
+fn null_object_applies_its_transform_after_the_ones_inside_it() {
+    let inner = group_node(
+        Transform2D::translate(10.0, 0.0),
+        vec![solid_rect(Color::rgb(255, 0, 0), 0.0, 0.0, 10.0, 10.0)],
+    );
+    let scene = Scene {
+        nodes: vec![SceneNode::NullObject {
+            id: None,
+            transform: Transform2D::translate(5.0, 5.0).with_scale_uniform(2.0),
+            opacity: 1.0,
+            children: vec![inner],
+        }],
+    };
+    // (10..20, 0..10) * 2 + (5, 5); the bounds are inclusive.
+    assert_eq!(ink_bounds(&render(&scene, 64, 64)), Some((25, 5, 44, 24)));
+}
+
+#[test]
 fn text_in_scaled_group_is_rasterized_at_scaled_size() {
     let grouped = Scene {
         nodes: vec![group_node(
@@ -864,12 +882,12 @@ fn text_in_scaled_group_is_rasterized_at_scaled_size() {
             vec![text_node(0.0, 10.0, "Scaled", 16.0)],
         )],
     };
-    // world = scale * (local + translation) => origin (20, 60), size 32.
+    // world = scale * local + translation => origin (10, 40), size 32.
     let direct = Scene {
-        nodes: vec![text_node(20.0, 60.0, "Scaled", 32.0)],
+        nodes: vec![text_node(10.0, 40.0, "Scaled", 32.0)],
     };
     let unscaled = Scene {
-        nodes: vec![text_node(20.0, 60.0, "Scaled", 16.0)],
+        nodes: vec![text_node(10.0, 40.0, "Scaled", 16.0)],
     };
     let grouped_img = render(&grouped, 240, 120);
     let direct_img = render(&direct, 240, 120);
@@ -892,12 +910,12 @@ fn text_in_rotated_group_is_rotated() {
     let upright = Scene {
         nodes: vec![text_node(40.0, 60.0, content, 24.0)],
     };
-    // world = rotate(90°) * (local + translation): (x, y - 160) -> (160 - y, x),
+    // world = rotate(90°) * local + translation: (x, y) -> (160 - y, x),
     // which keeps the rotated text inside the canvas.
     let rotated = Scene {
         nodes: vec![group_node(
             Transform2D {
-                ty: -160.0,
+                tx: 160.0,
                 rotate_deg: 90.0,
                 ..Default::default()
             },

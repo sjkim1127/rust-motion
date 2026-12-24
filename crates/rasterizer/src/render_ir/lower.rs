@@ -142,7 +142,7 @@ pub(crate) fn gpu_normal_texture_layer_supported(nodes: &[SceneNode], parent: Tr
                 } => {
                     if !collect(
                         children,
-                        transform.post_concat(group_transform.to_tiny_skia()),
+                        transform.pre_concat(group_transform.to_tiny_skia()),
                         bounds,
                     ) {
                         return false;
@@ -1758,7 +1758,7 @@ fn emit_nodes_with_noise_into(
     let acc_tf = groups
         .iter()
         .fold(Transform::identity(), |acc, (transform, _)| {
-            acc.post_concat(transform.to_tiny_skia())
+            acc.pre_concat(transform.to_tiny_skia())
         });
     let acc_opacity = groups
         .iter()
@@ -2289,7 +2289,7 @@ fn isolatable_nodes_aabb(
                 ..
             } => isolatable_nodes_aabb(
                 children,
-                transform.post_concat(group_transform.to_tiny_skia()),
+                transform.pre_concat(group_transform.to_tiny_skia()),
                 canvas_w,
                 canvas_h,
             )?,
@@ -4668,4 +4668,73 @@ pub(crate) fn lower_scene_to_plan(
 ) -> Result<ExecutionPlan, GraphValidationError> {
     let graph = lower_scene_to_graph(scene, config, opts);
     ExecutionPlan::compile(graph)
+}
+
+#[cfg(test)]
+mod transform_tests {
+    use super::*;
+    use crate::scene::{ImageFit, Transform2D};
+
+    fn image(w: f32, h: f32) -> SceneNode {
+        SceneNode::Image {
+            src: String::new(),
+            x: 0.0,
+            y: 0.0,
+            w,
+            h,
+            opacity: 1.0,
+            fit: ImageFit::Fill,
+        }
+    }
+
+    fn group(transform: Transform2D, child: SceneNode) -> SceneNode {
+        SceneNode::Group {
+            transform,
+            opacity: 1.0,
+            children: vec![child],
+        }
+    }
+
+    #[test]
+    fn overlap_check_places_nested_groups_like_the_renderer() {
+        // The nested image covers (20..40, 0..20): right of a 15 pixel wide image, on top of a
+        // 25 pixel wide one.
+        let nested = || {
+            group(
+                Transform2D::scale_uniform(2.0),
+                group(Transform2D::translate(10.0, 0.0), image(10.0, 10.0)),
+            )
+        };
+        let supported = |width| {
+            gpu_normal_texture_layer_supported(
+                &[image(width, 20.0), nested()],
+                Transform::identity(),
+            )
+        };
+        assert!(supported(15.0));
+        assert!(!supported(25.0));
+    }
+
+    #[test]
+    fn island_bounds_place_nested_groups_like_the_renderer() {
+        // The nested image covers (40..80, 20..60).
+        let layer = SceneNode::Layer {
+            opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            clip: None,
+            mask: None,
+            mask_mode: Default::default(),
+            filters: Vec::new(),
+            shadow: None,
+            children: vec![group(
+                Transform2D::translate(20.0, 20.0).with_scale_uniform(2.0),
+                group(Transform2D::translate(10.0, 0.0), image(20.0, 20.0)),
+            )],
+        };
+        let bounds = isolatable_cpu_node_bounds(&layer, 128, 128).unwrap();
+        assert_eq!(
+            (bounds.x, bounds.y, bounds.w, bounds.h),
+            (40.0, 20.0, 40.0, 40.0)
+        );
+    }
 }
