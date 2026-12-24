@@ -836,6 +836,71 @@ impl VtEncoder {
         self.drain_packets()
     }
 
+    /// Encode a borrowed RGBA8 frame directly into a pooled `CVPixelBuffer`
+    /// without cloning into an owned `VideoFrameBuffer::CpuRgba`.
+    pub fn encode_rgba(
+        &mut self,
+        rgba: &[u8],
+        pts: i64,
+        duration: i64,
+    ) -> Result<Vec<EncodedPacket>, MediaError> {
+        let session = self.session.ok_or_else(|| {
+            MediaError::InvalidConfig("VtEncoder::configure must be called first".into())
+        })?;
+        let w = self.width as usize;
+        let h = self.height as usize;
+        let expected = w.saturating_mul(h).saturating_mul(4);
+        if rgba.len() < expected {
+            return Err(MediaError::InvalidConfig(
+                "RGBA frame buffer smaller than configured dimensions".into(),
+            ));
+        }
+
+        let pixel_buf = self.acquire_bgra_pixel_buffer(session)?;
+        let _pb_guard = CfGuard::from_owned(pixel_buf.cast());
+        // SAFETY: `pixel_buf` is a freshly acquired CVPixelBuffer of size `w x h`.
+        unsafe {
+            let lock_rc = CVPixelBufferLockBaseAddress(pixel_buf, 0);
+            if lock_rc != 0 {
+                return Err(MediaError::Codec(format!(
+                    "CVPixelBufferLockBaseAddress failed with CVReturn {lock_rc}"
+                )));
+            }
+            let bpr = CVPixelBufferGetBytesPerRow(pixel_buf);
+            let base = CVPixelBufferGetBaseAddress(pixel_buf) as *mut u8;
+            if base.is_null() || bpr < w * 4 {
+                CVPixelBufferUnlockBaseAddress(pixel_buf, 0);
+                return Err(MediaError::Codec(
+                    "invalid CVPixelBuffer base address or stride".into(),
+                ));
+            }
+            let dst = std::slice::from_raw_parts_mut(base, bpr * h);
+            copy_rgba_to_bgra(rgba, dst, w, h, bpr);
+            CVPixelBufferUnlockBaseAddress(pixel_buf, 0);
+        }
+
+        let pts_t = CMTime::new(pts, self.timescale);
+        let dur_t = CMTime::new(duration.max(1), self.timescale);
+        // SAFETY: Passing valid session and unlocked `CVPixelBuffer` with finite CMTime.
+        let status = unsafe {
+            VTCompressionSessionEncodeFrame(
+                session,
+                pixel_buf,
+                pts_t,
+                dur_t,
+                null(),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        if status != 0 {
+            return Err(MediaError::Codec(format!(
+                "VTCompressionSessionEncodeFrame failed with OSStatus {status}"
+            )));
+        }
+        self.drain_packets()
+    }
+
     pub fn acquire_pixel_buffer(&self) -> Result<OwnedPixelBuffer, MediaError> {
         let session = self.session.ok_or_else(|| {
             MediaError::InvalidConfig("VtEncoder::configure must be called first".into())
@@ -1017,29 +1082,7 @@ impl VtEncoder {
                             "RGBA frame buffer smaller than configured dimensions".into(),
                         ));
                     }
-                    for y in 0..h {
-                        let src_row = &rgba[y * w * 4..(y + 1) * w * 4];
-                        let dst_row = &mut dst[y * bpr..y * bpr + w * 4];
-                        for (s, d) in src_row
-                            .as_chunks::<4>()
-                            .0
-                            .iter()
-                            .zip(dst_row.as_chunks_mut::<4>().0.iter_mut())
-                        {
-                            let a = s[3];
-                            if a == 255 {
-                                d[0] = s[2];
-                                d[1] = s[1];
-                                d[2] = s[0];
-                            } else {
-                                let af = u16::from(a);
-                                d[0] = ((u16::from(s[2]) * af + 127) / 255) as u8;
-                                d[1] = ((u16::from(s[1]) * af + 127) / 255) as u8;
-                                d[2] = ((u16::from(s[0]) * af + 127) / 255) as u8;
-                            }
-                            d[3] = 255;
-                        }
-                    }
+                    copy_rgba_to_bgra(rgba, dst, w, h, bpr);
                 }
                 VideoFrameBuffer::CpuYuv420 {
                     y: y_plane,
@@ -1822,5 +1865,113 @@ impl Drop for MetalTextureCache {
             }
             self.cache = null_mut();
         }
+    }
+}
+
+#[inline]
+fn copy_rgba_to_bgra_scalar(src_row: &[u8], dst_row: &mut [u8]) {
+    for (s, d) in src_row
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dst_row.as_chunks_mut::<4>().0.iter_mut())
+    {
+        let a = s[3];
+        if a == 255 {
+            d[0] = s[2];
+            d[1] = s[1];
+            d[2] = s[0];
+        } else {
+            let af = u16::from(a);
+            d[0] = ((u16::from(s[2]) * af + 127) / 255) as u8;
+            d[1] = ((u16::from(s[1]) * af + 127) / 255) as u8;
+            d[2] = ((u16::from(s[0]) * af + 127) / 255) as u8;
+        }
+        d[3] = 255;
+    }
+}
+
+/// Swizzle straight RGBA8 rows into premultiplied opaque BGRA8 rows.
+///
+/// Uses a 16-pixel-wide NEON `vld4q_u8`/`vst4q_u8` fast path on `aarch64` when
+/// all 16 pixels in a chunk are opaque (`vminvq_u8(a) == 255`), falling back
+/// to the exact integer premultiply for translucent chunks and tails.
+fn copy_rgba_to_bgra(rgba: &[u8], dst: &mut [u8], w: usize, h: usize, bpr: usize) {
+    for y in 0..h {
+        let src_row = &rgba[y * w * 4..(y + 1) * w * 4];
+        let dst_row = &mut dst[y * bpr..y * bpr + w * 4];
+        #[cfg(target_arch = "aarch64")]
+        {
+            use std::arch::aarch64::{uint8x16x4_t, vld4q_u8, vminvq_u8, vst4q_u8};
+            let chunks = src_row.len() / 64;
+            for i in 0..chunks {
+                let off = i * 64;
+                // SAFETY: `off + 64 <= src_row.len() == dst_row.len()` because
+                // `chunks == src_row.len() / 64` and `dst_row.len() == src_row.len()`.
+                unsafe {
+                    let px = vld4q_u8(src_row.as_ptr().add(off));
+                    if vminvq_u8(px.3) == 255 {
+                        vst4q_u8(
+                            dst_row.as_mut_ptr().add(off),
+                            uint8x16x4_t(px.2, px.1, px.0, px.3),
+                        );
+                    } else {
+                        copy_rgba_to_bgra_scalar(
+                            &src_row[off..off + 64],
+                            &mut dst_row[off..off + 64],
+                        );
+                    }
+                }
+            }
+            let tail = chunks * 64;
+            if tail < src_row.len() {
+                copy_rgba_to_bgra_scalar(&src_row[tail..], &mut dst_row[tail..]);
+            }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            copy_rgba_to_bgra_scalar(src_row, dst_row);
+        }
+    }
+}
+
+#[cfg(test)]
+mod swizzle_tests {
+    use super::*;
+
+    #[test]
+    fn copy_rgba_to_bgra_matches_scalar_for_opaque_translucent_and_odd_widths() {
+        let (w, h, bpr) = (37usize, 5usize, 37 * 4 + 16);
+        let mut src = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                src[i] = ((x * 7 + y * 13) % 256) as u8;
+                src[i + 1] = ((x * 11 + y * 5) % 256) as u8;
+                src[i + 2] = ((x * 17 + y * 3) % 256) as u8;
+                src[i + 3] = match y {
+                    0 | 1 => 255, // all-opaque NEON fast path
+                    2 => {
+                        if x == 19 {
+                            128
+                        } else {
+                            255
+                        }
+                    } // mixed chunk triggers scalar fallback
+                    3 => 0,
+                    _ => ((x * 29) % 256) as u8,
+                };
+            }
+        }
+        let mut actual = vec![0xAAu8; bpr * h];
+        let mut expected = vec![0xAAu8; bpr * h];
+        copy_rgba_to_bgra(&src, &mut actual, w, h, bpr);
+        for y in 0..h {
+            copy_rgba_to_bgra_scalar(
+                &src[y * w * 4..(y + 1) * w * 4],
+                &mut expected[y * bpr..y * bpr + w * 4],
+            );
+        }
+        assert_eq!(actual, expected);
     }
 }

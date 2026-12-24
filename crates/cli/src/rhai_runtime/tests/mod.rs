@@ -612,3 +612,57 @@ fn rhai_font_lists_reject_non_strings_and_empty_entries() {
     .unwrap_err();
     assert!(error.to_string().contains("must not be empty"));
 }
+
+#[test]
+fn rhai_audio_tracks_skips_prepass_when_script_has_no_audio_calls() {
+    let ctx = NativeCompositionContext {
+        width: 320,
+        height: 180,
+        fps: 30.0,
+        duration_in_frames: 60,
+    };
+    let props = serde_json::json!({});
+
+    let silent = RhaiComposition::from_source(
+        "silent",
+        r##"
+fn render(ctx, props) {
+    let s = scene();
+    s.rect(0.0, 0.0, ctx.width, ctx.height, "#000000");
+    s
+}
+"##,
+    )
+    .unwrap();
+    let prepared_silent = silent.prepare(&props, ctx).unwrap();
+    assert_eq!(prepared_silent.audio_tracks().unwrap(), Some(Vec::new()));
+
+    let with_audio = RhaiComposition::from_source(
+        "with_audio",
+        r##"
+fn add_bgm(s) { s.audio("bgm.wav", 0.5); }
+fn render(ctx, props) {
+    let s = scene();
+    add_bgm(s);
+    s
+}
+"##,
+    )
+    .unwrap();
+    let prepared_audio = with_audio.prepare(&props, ctx).unwrap();
+    assert_eq!(prepared_audio.audio_tracks().unwrap(), None);
+
+    let with_ducked = RhaiComposition::from_source(
+        "with_ducked",
+        r##"
+fn render(ctx, props) {
+    let s = scene();
+    s.audio_ducked("voice.wav", 0.8, [[0.0, 1.0]]);
+    s
+}
+"##,
+    )
+    .unwrap();
+    let prepared_ducked = with_ducked.prepare(&props, ctx).unwrap();
+    assert_eq!(prepared_ducked.audio_tracks().unwrap(), None);
+}

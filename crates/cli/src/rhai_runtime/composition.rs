@@ -7,6 +7,19 @@ pub struct RhaiComposition {
     id: String,
     engine: Engine,
     ast: AST,
+    /// True when the compiled AST may invoke an audio-emitting API (or dynamic
+    /// `eval`/`call`). When false, `PreparedComposition::audio_tracks` returns
+    /// an empty list immediately instead of pre-evaluating every frame.
+    may_emit_audio: bool,
+}
+
+fn source_may_emit_audio(source: &str) -> bool {
+    // Conservative identifier scan over the source: avoids pulling in Rhai's
+    // `internals` feature while guaranteeing no script that mentions `audio`,
+    // `audio_ducked`, `eval`, or `call` ever skips the audio pre-pass.
+    source
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .any(|ident| matches!(ident, "audio" | "audio_ducked" | "eval" | "call"))
 }
 
 impl RhaiComposition {
@@ -31,11 +44,13 @@ impl RhaiComposition {
         let ast = engine
             .compile(source)
             .map_err(|error| CompositionError::Prepare(format!("Rhai compile error: {error}")))?;
+        let may_emit_audio = source_may_emit_audio(source);
 
         Ok(Self {
             id: id.into(),
             engine,
             ast,
+            may_emit_audio,
         })
     }
 
@@ -68,6 +83,7 @@ impl Composition for RhaiComposition {
             ast: &self.ast,
             props,
             context,
+            may_emit_audio: self.may_emit_audio,
         }))
     }
 }
@@ -77,9 +93,18 @@ struct PreparedRhaiComposition<'a> {
     ast: &'a AST,
     props: Dynamic,
     context: NativeCompositionContext,
+    may_emit_audio: bool,
 }
 
 impl PreparedComposition for PreparedRhaiComposition<'_> {
+    fn audio_tracks(&self) -> Result<Option<Vec<AudioTrack>>, CompositionError> {
+        if self.may_emit_audio {
+            Ok(None)
+        } else {
+            Ok(Some(Vec::new()))
+        }
+    }
+
     fn render(&self, frame: u32) -> Result<Scene, CompositionError> {
         let mut scope = Scope::new();
         let context = context_map(frame, self.context);

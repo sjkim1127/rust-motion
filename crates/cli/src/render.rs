@@ -568,8 +568,15 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
                 #[cfg(all(target_os = "macos", feature = "metal"))]
                 if request.codec.still_format().is_none() && !control.strict_gpu() {
                     let video_codec = request.codec.video_codec().expect("video codec validated");
-                    let use_metal_zero_copy = request.hw_accel
-                        == rust_motion_rasterizer::HwAccel::VideoToolbox
+                    let first_scene_metal_native = first_scene_cache
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .as_ref()
+                        .is_some_and(
+                            rust_motion_rasterizer::MetalComputeExecutor::supports_native_scene,
+                        );
+                    let use_metal_zero_copy = first_scene_metal_native
+                        && request.hw_accel == rust_motion_rasterizer::HwAccel::VideoToolbox
                         && matches!(
                             video_codec,
                             rust_motion_rasterizer::VideoCodec::H264
