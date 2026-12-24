@@ -77,6 +77,12 @@ pub(crate) fn compile_nodes(
 ) -> Option<()> {
     for node in nodes {
         match node {
+            // A clip that covers nothing hides the whole layer, as on the CPU.
+            SceneNode::Layer {
+                clip: Some(crate::scene::ClipRegion::Rect { x, y, w, h, .. }),
+                ..
+            } if [*x, *y, *w, *h].iter().all(|v| v.is_finite()) && (*w <= 0.0 || *h <= 0.0) => {}
+
             SceneNode::Rect {
                 x,
                 y,

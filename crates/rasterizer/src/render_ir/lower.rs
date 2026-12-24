@@ -517,6 +517,13 @@ fn parse_gpu_layer_filters(
         match filter {
             // The CPU keeps no earlier frame here, so it leaves the layer as it is.
             SceneFilter::TemporalDenoise { .. } => {}
+            // A map without one whole pixel moves nothing on the CPU.
+            SceneFilter::DisplacementMap {
+                map_source: Some(map),
+                max_horizontal,
+                max_vertical,
+                ..
+            } if map.len() < 4 && max_horizontal.is_finite() && max_vertical.is_finite() => {}
             SceneFilter::Opacity { amount }
                 if amount.is_finite() && (0.0..=1.0).contains(amount) =>
             {
@@ -1105,7 +1112,6 @@ fn clip_to_mask_node(clip: &ClipRegion) -> Option<ClipMaskNode> {
             if ![*x, *y, *w, *h, *corner_radius]
                 .iter()
                 .all(|v| v.is_finite())
-                || *corner_radius < 0.0
             {
                 return None;
             }
@@ -1120,7 +1126,8 @@ fn clip_to_mask_node(clip: &ClipRegion) -> Option<ClipMaskNode> {
                 fill: Color::WHITE,
                 stroke: None,
                 stroke_width: 0.0,
-                corner_radius: *corner_radius,
+                // The CPU rounds corners only by a positive radius.
+                corner_radius: corner_radius.max(0.0),
             })))
         }
         ClipRegion::Path { d } => {

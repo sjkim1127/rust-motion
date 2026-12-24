@@ -3513,6 +3513,48 @@ fn picture(w: f32, h: f32) -> SceneNode {
     }
 }
 
+/// A box inside a layer clipped to `w` wide from `x`.
+fn clipped(x: f32, w: f32, corner_radius: f32) -> SceneNode {
+    SceneNode::Layer {
+        opacity: 1.0,
+        blend_mode: crate::scene::BlendMode::Normal,
+        clip: Some(crate::scene::ClipRegion::Rect {
+            x,
+            y: 20.0,
+            w,
+            h: 40.0,
+            corner_radius,
+        }),
+        mask: None,
+        mask_mode: crate::scene::MaskMode::Alpha,
+        filters: Vec::new(),
+        shadow: None,
+        children: vec![pane(20, 10, 80, 70, 255)],
+    }
+}
+
+fn displaced(map: Vec<u8>) -> SceneNode {
+    SceneNode::Layer {
+        opacity: 1.0,
+        blend_mode: crate::scene::BlendMode::Normal,
+        clip: None,
+        mask: None,
+        mask_mode: crate::scene::MaskMode::Alpha,
+        filters: vec![SceneFilter::DisplacementMap {
+            channel_x: crate::vfx::DisplacementChannel::Red,
+            channel_y: crate::vfx::DisplacementChannel::Green,
+            max_horizontal: 4.0,
+            max_vertical: 4.0,
+            wrap_mode: crate::vfx::DisplacementWrap::Clamp,
+            map_source: Some(map),
+            map_width: 0,
+            map_height: 0,
+        }],
+        shadow: None,
+        children: vec![pane(30, 20, 60, 50, 255)],
+    }
+}
+
 /// Nodes with nothing to draw, which animations pass through: the first frame
 /// of a typewriter effect, a path not yet written, a box shrinking past zero.
 #[test]
@@ -3590,6 +3632,10 @@ fn empty_and_degenerate_nodes_stay_on_the_gpu() {
                 opacity: 1.0,
             },
         ),
+        ("clip of no width", clipped(30.0, 0.0, 0.0)),
+        ("clip of negative width", clipped(60.0, -20.0, 0.0)),
+        ("clip of negative radius", clipped(30.0, 40.0, -3.0)),
+        ("displacement by no map", displaced(Vec::new())),
     ];
     let failed: Vec<String> = cases
         .into_iter()
