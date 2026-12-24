@@ -167,10 +167,10 @@ pub(crate) fn compile_nodes(
                 stroke_width,
                 opacity: node_opacity,
             } => {
-                if !node_opacity.is_finite() || *node_opacity < 0.0 || !stroke_width.is_finite() {
+                if !node_opacity.is_finite() || !stroke_width.is_finite() {
                     return None;
                 }
-                let combined_opacity = opacity * node_opacity;
+                let combined_opacity = (opacity * node_opacity).min(1.0);
                 if combined_opacity <= 0.0 {
                     continue;
                 }
@@ -344,7 +344,6 @@ pub(crate) fn compile_nodes(
                     .all(|value| value.is_finite())
                     || *w <= 0.0
                     || *h <= 0.0
-                    || *node_opacity < 0.0
                 {
                     return None;
                 }
@@ -380,7 +379,6 @@ pub(crate) fn compile_nodes(
                     || *h <= 0.0
                     || !time.is_finite()
                     || *time < 0.0
-                    || *node_opacity < 0.0
                 {
                     return None;
                 }
@@ -417,8 +415,6 @@ pub(crate) fn compile_nodes(
                     || *w <= 0.0
                     || *h <= 0.0
                     || *playback_rate <= 0.0
-                    || *node_opacity < 0.0
-                    || *node_opacity > 1.0
                 {
                     return None;
                 }
@@ -465,8 +461,6 @@ pub(crate) fn compile_nodes(
                     || *h <= 0.0
                     || !time.is_finite()
                     || *time < 0.0
-                    || *node_opacity < 0.0
-                    || *node_opacity > 1.0
                     || *playback_rate <= 0.0
                 {
                     return None;
@@ -568,13 +562,13 @@ pub(crate) fn compile_nodes(
                 && gpu_layer_effects(filters, *layer_opacity).is_some()
                 && gpu_path_mask_from_svg(d, transform, Color::WHITE).is_some() =>
             {
-                let (layer_opacity, brightness, grayscale, contrast, saturation, invert, hue) =
-                    gpu_layer_effects(filters, *layer_opacity)?;
+                let (filter_opacity, brightness, grayscale, contrast, saturation, invert, hue) =
+                    gpu_layer_effects(filters, 1.0)?;
                 let start = output.len();
                 compile_nodes(
                     children,
                     transform,
-                    opacity * layer_opacity,
+                    crate::render_ir::layer_opacity(opacity, *layer_opacity) * filter_opacity,
                     output,
                     font,
                     canvas,
@@ -635,14 +629,14 @@ pub(crate) fn compile_nodes(
                     gpu_path_mask_from_node(first, transform, *mask_mode).is_some()
                 }) =>
             {
-                let (layer_opacity, brightness, grayscale, contrast, saturation, invert, hue) =
-                    gpu_layer_effects(filters, *layer_opacity)?;
+                let (filter_opacity, brightness, grayscale, contrast, saturation, invert, hue) =
+                    gpu_layer_effects(filters, 1.0)?;
                 let first_mask = mask_nodes.first()?;
                 let start = output.len();
                 compile_nodes(
                     children,
                     transform,
-                    opacity * layer_opacity,
+                    crate::render_ir::layer_opacity(opacity, *layer_opacity) * filter_opacity,
                     output,
                     font,
                     canvas,
@@ -713,8 +707,8 @@ pub(crate) fn compile_nodes(
                     || gpu_mask_shapes(mask.as_deref().unwrap_or(&[]), transform, *mask_mode)
                         .is_some()) =>
             {
-                let (layer_opacity, brightness, grayscale, contrast, saturation, invert, hue) =
-                    gpu_layer_effects(filters, *layer_opacity)?;
+                let (filter_opacity, brightness, grayscale, contrast, saturation, invert, hue) =
+                    gpu_layer_effects(filters, 1.0)?;
                 let mask_info = mask
                     .as_deref()
                     .and_then(|nodes| gpu_mask_shapes(nodes, transform, *mask_mode));
@@ -732,7 +726,7 @@ pub(crate) fn compile_nodes(
                 compile_nodes(
                     children,
                     transform,
-                    opacity * layer_opacity,
+                    crate::render_ir::layer_opacity(opacity, *layer_opacity) * filter_opacity,
                     output,
                     font,
                     canvas,
@@ -782,14 +776,14 @@ pub(crate) fn compile_nodes(
             } if gpu_layer_effects(filters, *layer_opacity).is_some()
                 && gpu_clip_mask_info(clip, transform).is_some() =>
             {
-                let (layer_opacity, brightness, grayscale, contrast, saturation, invert, hue) =
-                    gpu_layer_effects(filters, *layer_opacity)?;
+                let (filter_opacity, brightness, grayscale, contrast, saturation, invert, hue) =
+                    gpu_layer_effects(filters, 1.0)?;
                 let mask_info = gpu_clip_mask_info(clip, transform);
                 let start = output.len();
                 compile_nodes(
                     children,
                     transform,
-                    opacity * layer_opacity,
+                    crate::render_ir::layer_opacity(opacity, *layer_opacity) * filter_opacity,
                     output,
                     font,
                     canvas,
@@ -835,8 +829,6 @@ pub(crate) fn compile_nodes(
                     .iter()
                     .all(|value| value.is_finite())
                     || *size <= 0.0
-                    || *node_opacity < 0.0
-                    || *node_opacity > 1.0
                 {
                     return None;
                 }
@@ -873,8 +865,6 @@ pub(crate) fn compile_nodes(
                     || *height <= 0.0
                     || !time.is_finite()
                     || *time < 0.0
-                    || *node_opacity < 0.0
-                    || *node_opacity > 1.0
                 {
                     return None;
                 }
@@ -902,7 +892,7 @@ pub(crate) fn compile_nodes(
                 color,
                 opacity: node_opacity,
             } => {
-                if !progress.is_finite() || !node_opacity.is_finite() || *node_opacity < 0.0 {
+                if !progress.is_finite() || !node_opacity.is_finite() {
                     return None;
                 }
                 let combined_opacity = opacity * *node_opacity;
@@ -987,7 +977,6 @@ pub(crate) fn compile_nodes(
                     .all(|v| v.is_finite())
                     || *w <= 0.0
                     || *h <= 0.0
-                    || *node_opacity < 0.0
                 {
                     return None;
                 }

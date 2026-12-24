@@ -90,12 +90,45 @@ fn inline(node: &SceneNode, aligned: bool, opaque: bool) -> bool {
                         && mask.iter().all(|node| is_mask_shape(node, *mask_mode))
                 }
             };
+            // The CPU reference clamps each opacity in the content before the
+            // layer fades it; one instance has only the product.
+            if faded && !children.iter().all(at_most_opaque) {
+                return false;
+            }
             let drawable = (!faded && !blended)
                 || gpu_inline_blend_children(children)
                 || (!blended
                     && gpu_normal_texture_layer_supported(children, Transform::identity()));
             shadow.is_none() && clip_inline && mask_inline && drawable && single_coverage(children)
         }
+        _ => true,
+    }
+}
+
+/// Whether no opacity in `node` is above one.
+fn at_most_opaque(node: &SceneNode) -> bool {
+    match node {
+        SceneNode::Group {
+            opacity, children, ..
+        }
+        | SceneNode::NullObject {
+            opacity, children, ..
+        }
+        | SceneNode::Layer {
+            opacity, children, ..
+        } => *opacity <= 1.0 && children.iter().all(at_most_opaque),
+        SceneNode::Path { opacity, .. }
+        | SceneNode::VectorShape { opacity, .. }
+        | SceneNode::Image { opacity, .. }
+        | SceneNode::Video { opacity, .. }
+        | SceneNode::Gif { opacity, .. }
+        | SceneNode::Lottie { opacity, .. }
+        | SceneNode::Emoji { opacity, .. }
+        | SceneNode::AudioVisualizer { opacity, .. }
+        | SceneNode::AnimatedStroke { opacity, .. }
+        | SceneNode::Scene3D { opacity, .. }
+        | SceneNode::FractalNoise { opacity, .. }
+        | SceneNode::Shader { opacity, .. } => *opacity <= 1.0,
         _ => true,
     }
 }
@@ -212,7 +245,6 @@ fn ink_box(node: &SceneNode) -> Option<[f32; 4]> {
 
 /// Whether [`Tree::draw`] draws `node` as the CPU reference does.
 pub(super) fn supported(node: &SceneNode, opts: &LowerOptions) -> bool {
-    let unit = |opacity: &f32| (0.0..=1.0).contains(opacity);
     let all = |nodes: &[SceneNode]| nodes.iter().all(|node| supported(node, opts));
     if !opts.capabilities.contains(
         CapabilityFlags::COMPUTE_PASS
@@ -232,7 +264,7 @@ pub(super) fn supported(node: &SceneNode, opts: &LowerOptions) -> bool {
             opacity,
             children,
             ..
-        } => transform.to_tiny_skia().is_finite() && unit(opacity) && all(children),
+        } => transform.to_tiny_skia().is_finite() && opacity.is_finite() && all(children),
         SceneNode::Layer {
             opacity,
             blend_mode,
@@ -243,7 +275,7 @@ pub(super) fn supported(node: &SceneNode, opts: &LowerOptions) -> bool {
             children,
             ..
         } => {
-            unit(opacity)
+            opacity.is_finite()
                 && composite_mode(*blend_mode).is_some()
                 && layer_filters(filters, opts).is_some()
                 && shadow_parts(shadow.as_ref(), opts).is_some()
@@ -488,7 +520,7 @@ impl Tree<'_> {
         else {
             return after;
         };
-        let effective = (inherited * opacity).clamp(0.0, 1.0);
+        let effective = layer_opacity(inherited, *opacity);
         if effective <= 0.0 {
             return after;
         }

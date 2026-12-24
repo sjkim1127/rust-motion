@@ -85,7 +85,6 @@ pub(crate) fn gpu_supports_scene(scene: &Scene) -> bool {
                     .all(|value| value.is_finite())
                     && *w > 0.0
                     && *h > 0.0
-                    && (0.0..=1.0).contains(opacity)
             )
         })
     {

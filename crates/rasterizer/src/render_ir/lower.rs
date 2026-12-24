@@ -44,6 +44,17 @@ impl Default for LowerOptions {
 
 mod tree;
 
+/// The opacity a layer composites with, as the CPU reference computes it: a
+/// transparent layer or surroundings draw nothing, and the product of the two
+/// saturates at one.
+pub(crate) fn layer_opacity(inherited: f32, own: f32) -> f32 {
+    if inherited <= 0.0 || own <= 0.0 {
+        0.0
+    } else {
+        (inherited * own).min(1.0)
+    }
+}
+
 /// Canonical GPU shader blend code for a [`BlendMode`], shared by lowering,
 /// inline compilation, and offscreen `PassOp::Composite`.
 ///
@@ -1007,7 +1018,6 @@ fn gpu_offscreen_children_supported(nodes: &[SceneNode], opts: &LowerOptions) ->
             } => {
                 let child_has_noise = nodes_contain_fractal_noise(children);
                 opacity.is_finite()
-                    && (0.0..=1.0).contains(opacity)
                     && gpu_blend_mode_code(*blend_mode).is_some()
                     && clip.is_none()
                     && mask.is_none()
@@ -1268,7 +1278,6 @@ fn gpu_offscreen_layer_parts<'a>(
     } = node
     {
         if opacity.is_finite()
-            && (0.0..=1.0).contains(opacity)
             && nodes_contain_fractal_noise(children)
             && gpu_offscreen_children_supported(children, opts)
             && tree::inline_exact(node)
@@ -1300,7 +1309,7 @@ fn gpu_offscreen_layer_parts<'a>(
     else {
         return None;
     };
-    if !opacity.is_finite() || !(0.0..=1.0).contains(opacity) {
+    if !opacity.is_finite() {
         return None;
     }
     gpu_blend_mode_code(*blend_mode)?;
@@ -1370,7 +1379,7 @@ fn gpu_offscreen_layer_parts<'a>(
         return None;
     }
 
-    let mut eff_opacity = opacity * filter_opacity;
+    let mut eff_opacity = layer_opacity(1.0, *opacity) * filter_opacity;
     let clip_node = match clip {
         Some(c) => match clip_to_mask_node(c)? {
             ClipMaskNode::Node(n) => Some(*n),
@@ -1448,7 +1457,7 @@ fn gpu_inverted_vector_shape_parts(
     else {
         return None;
     };
-    if !path.inverted || !opacity.is_finite() || *opacity < 0.0 || !stroke_width.is_finite() {
+    if !path.inverted || !opacity.is_finite() || !stroke_width.is_finite() {
         return None;
     }
     // The compute passes need a path to mask with, and fade fill and stroke one
@@ -1462,8 +1471,7 @@ fn gpu_inverted_vector_shape_parts(
         fill: *fill,
         stroke_color: *stroke_color,
         stroke_width: *stroke_width,
-        // The reference saturates at full alpha, and a composite rejects more.
-        opacity: opacity.min(1.0),
+        opacity: opacity.clamp(0.0, 1.0),
     })
 }
 

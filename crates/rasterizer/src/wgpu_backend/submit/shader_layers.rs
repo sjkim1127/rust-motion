@@ -170,7 +170,6 @@ impl WgpuBackend {
                 .all(|value| value.is_finite())
                 || *w <= 0.0
                 || *h <= 0.0
-                || !(0.0..=1.0).contains(opacity)
             {
                 return Err(RasterError::Scene(
                     "invalid shader layer bounds or opacity".into(),
@@ -181,9 +180,10 @@ impl WgpuBackend {
             let mut layer = self
                 .shader_runner
                 .render(width, height, *time, *params, source)?;
-            if *opacity < 1.0 {
+            let opacity = opacity.clamp(0.0, 1.0);
+            if opacity < 1.0 {
                 for pixel in layer.pixels_mut() {
-                    pixel[3] = (f32::from(pixel[3]) * *opacity).round() as u8;
+                    pixel[3] = (f32::from(pixel[3]) * opacity).round() as u8;
                 }
             }
             image::imageops::overlay(output, &layer, (*x).round() as i64, (*y).round() as i64);

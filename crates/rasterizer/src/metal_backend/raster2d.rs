@@ -391,13 +391,11 @@ fn compile_recursive(
                     return None;
                 }
                 let next_t = transform.pre_concat(t.to_tiny_skia());
-                compile_recursive(
-                    children,
-                    next_t,
-                    opacity * group_opacity.clamp(0.0, 1.0),
-                    out,
-                )?;
+                // Unclamped: `MetalRasterInstance::base` clamps the product.
+                compile_recursive(children, next_t, opacity * group_opacity, out)?;
             }
+            // A layer of one child, or one that does not fade, is exact via
+            // opacity multiplication.
             SceneNode::Layer {
                 opacity: layer_opacity,
                 blend_mode: BlendMode::Normal,
@@ -407,24 +405,14 @@ fn compile_recursive(
                 shadow: None,
                 children,
                 ..
-            } if filters.is_empty() && *layer_opacity >= 1.0 => {
-                compile_recursive(children, transform, opacity, out)?;
-            }
-            // Non-overlapping single-child normal opacity layer is exact via opacity multiplication.
-            SceneNode::Layer {
-                opacity: layer_opacity,
-                blend_mode: BlendMode::Normal,
-                clip: None,
-                mask: None,
-                filters,
-                shadow: None,
-                children,
-                ..
-            } if filters.is_empty() && children.len() == 1 && (*layer_opacity).is_finite() => {
+            } if filters.is_empty()
+                && layer_opacity.is_finite()
+                && (children.len() == 1 || *layer_opacity >= 1.0) =>
+            {
                 compile_recursive(
                     children,
                     transform,
-                    opacity * layer_opacity.clamp(0.0, 1.0),
+                    crate::render_ir::layer_opacity(opacity, *layer_opacity),
                     out,
                 )?;
             }

@@ -93,6 +93,8 @@
 
 ### Fixed
 
+- **Opacity outside 0 to 1**: an animation that overshoots, such as a spring, gave a different frame on the `wgpu` and Metal backends than on the CPU reference, by up to 127 levels, and blurred layers, emoji and other content with such an opacity rendered on the CPU. The GPU backends now clamp where the CPU does. On the CPU, an opacity above 1 on a `VectorShape`, an `AnimatedStroke` or a `Scene3D` also thickened soft edges, brightened colours or made translucent faces more opaque; it now draws like 1, as on every other node.
+
 - **`wgpu` vector shapes**: a `VectorShape` with a fill, a stroke and an opacity below 1 faded the two separately and differed from the CPU reference by up to 61 levels. An inverted shape inside a group or a layer now renders on the GPU path, from a patch rasterized as on the CPU, and an inverted shape without subpaths no longer fails the frame.
 
 - **`wgpu` layer effects on overlapping content**: a layer with an opacity below 1, a blend mode, a clip or a mask applied it to each primitive it drew, so overlapping children differed from the CPU reference, by up to 160 levels. Such a layer is now composited as a whole. The same applies to a layer faded by a group around it.

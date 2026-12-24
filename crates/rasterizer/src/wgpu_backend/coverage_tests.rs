@@ -3032,3 +3032,142 @@ fn dissolve_and_pass_through_layers_match_the_cpu() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// Spring animations overshoot, so opacity leaves 0..=1. The CPU multiplies
+/// the opacities down the tree and clamps where it draws or composites.
+#[test]
+fn opacity_outside_the_unit_range_matches_the_cpu() {
+    use crate::scene::*;
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping opacity range test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let cpu = crate::tiny_skia_backend::TinySkiaBackend::headless();
+    let config = FrameConfig::new(SIZE, SIZE, 0, 30.0);
+
+    let layer = |opacity: f32, filters: Vec<SceneFilter>, children| SceneNode::Layer {
+        opacity,
+        blend_mode: BlendMode::Normal,
+        clip: None,
+        mask: None,
+        mask_mode: MaskMode::Alpha,
+        filters,
+        shadow: None,
+        children,
+    };
+    let group = |opacity: f32, children| SceneNode::Group {
+        transform: Default::default(),
+        opacity,
+        children,
+    };
+    let one = || vec![pane(8, 8, 32, 32, 180)];
+    let blur = || vec![SceneFilter::Blur { sigma: 2.0 }];
+    let emoji = |opacity| SceneNode::Emoji {
+        emoji: "😀".into(),
+        x: 4.0,
+        y: 4.0,
+        size: 40.0,
+        opacity,
+    };
+    let square = |opacity| SceneNode::VectorShape {
+        path: rust_motion_doc::Path::new(vec![rust_motion_doc::Subpath::polygon(&[
+            (8.0, 8.0),
+            (40.0, 8.0),
+            (40.0, 40.0),
+            (8.0, 40.0),
+        ])]),
+        fill: Some(Color::rgba(230, 90, 60, 180)),
+        stroke_color: None,
+        stroke_width: 0.0,
+        opacity,
+    };
+    let stroke = |opacity| SceneNode::AnimatedStroke {
+        stroke: crate::paint::Stroke {
+            brush: crate::paint::BrushSettings {
+                size: 10.0,
+                color: [0.4, 0.2, 0.1, 1.0],
+                ..Default::default()
+            },
+            points: vec![
+                crate::paint::StrokePoint::new(8.0, 24.0, 0.5),
+                crate::paint::StrokePoint::new(40.0, 24.0, 1.0),
+            ],
+        },
+        progress: 1.0,
+        color: None,
+        opacity,
+    };
+    let noise = |opacity| SceneNode::FractalNoise {
+        x: 8.0,
+        y: 8.0,
+        w: 32.0,
+        h: 32.0,
+        noise_type: Default::default(),
+        fractal_type: Default::default(),
+        contrast: 1.0,
+        brightness: 0.0,
+        complexity: 2,
+        scale_x: 20.0,
+        scale_y: 20.0,
+        evolution: 0.0,
+        seed: 1,
+        opacity,
+    };
+    let mut failures = Vec::new();
+    for o in [1.1f32, 2.0, -0.5] {
+        let cases = [
+            ("layer", layer(o, vec![], one())),
+            ("layer-blur", layer(o, blur(), one())),
+            ("group", group(o, one())),
+            ("group-of-layer", group(o, vec![layer(1.0, vec![], one())])),
+            ("group-of-blur", group(o, vec![layer(1.0, blur(), one())])),
+            (
+                "group-of-faded-layer",
+                group(o, vec![layer(0.5, vec![], one())]),
+            ),
+            ("group-of-group", group(o, vec![group(0.5, one())])),
+            ("emoji", emoji(o)),
+            ("group-of-emoji", group(o, vec![emoji(1.0)])),
+            // The content is clamped before the layer fades it.
+            ("faded-layer-of-emoji", layer(0.5, vec![], vec![emoji(o)])),
+            (
+                "faded-layer-of-group",
+                layer(0.5, vec![], vec![group(o, vec![emoji(1.0)])]),
+            ),
+            (
+                "group-of-faded-layer-of-emoji",
+                group(o, vec![layer(0.5, vec![], vec![emoji(1.0)])]),
+            ),
+            ("faded-group-of-emoji", group(0.5, vec![emoji(o)])),
+            ("vector", square(o)),
+            ("group-of-vector", group(o, vec![square(0.5)])),
+            ("stroke", stroke(o)),
+            ("noise", noise(o)),
+            ("group-of-noise", group(o, vec![noise(0.5)])),
+            ("faded-layer-of-noise", layer(0.5, vec![], vec![noise(o)])),
+            // A group and its content share one clamp.
+            ("faded-group-of-noise", group(0.5, vec![noise(o)])),
+        ];
+        for (name, node) in cases {
+            let scene = Scene { nodes: vec![node] };
+            let expected = cpu.render_frame(&scene, &config).unwrap();
+            match gpu.render_frame(&scene, &config) {
+                Err(error) => failures.push(format!("{o}/{name}: {error}")),
+                Ok(actual) => {
+                    let max = actual
+                        .as_raw()
+                        .iter()
+                        .zip(expected.as_raw())
+                        .map(|(a, b)| a.abs_diff(*b))
+                        .max()
+                        .unwrap_or(0);
+                    if max > 2 {
+                        failures.push(format!("{o}/{name}: differs by {max}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

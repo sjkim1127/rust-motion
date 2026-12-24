@@ -141,6 +141,8 @@ pub(crate) struct GpuInstance {
 impl GpuInstance {
     pub(crate) fn solid(color: Color, opacity: f32, transform: Transform) -> Self {
         let (transform_x, transform_y) = transform_rows(transform);
+        // The CPU reference clamps the product of the opacities where it draws.
+        let opacity = opacity.clamp(0.0, 1.0);
         Self {
             kind_data: [4, 0, 0, 0],
             bounds: [0.0; 4],

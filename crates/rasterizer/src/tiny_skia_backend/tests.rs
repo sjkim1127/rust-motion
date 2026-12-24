@@ -1165,3 +1165,81 @@ fn apply_photo_filter_unsharp_cropped_matches_full_surface_exactly() {
     super::filters::apply_photo_filter(&mut actual, &params).unwrap();
     assert_eq!(actual.data(), expected.data());
 }
+
+/// Every node treats an opacity above 1 as 1, as animations that overshoot
+/// expect. It must not thicken soft edges or brighten colours.
+#[test]
+fn opacity_above_one_draws_like_one() {
+    use crate::mesh3d::Vec3;
+    use crate::scene3d::{Geometry3D, Material3D, Node3D, Scene3D, Scene3DCamera, Scene3DLight};
+
+    let vector = |opacity| {
+        let path = rust_motion_doc::Path::new(vec![rust_motion_doc::Subpath::polygon(&[
+            (16.0, 16.0),
+            (48.0, 16.0),
+            (30.0, 48.0),
+        ])]);
+        SceneNode::VectorShape {
+            path,
+            fill: Some(Color::rgb(230, 90, 60)),
+            stroke_color: None,
+            stroke_width: 0.0,
+            opacity,
+        }
+    };
+    let stroke = |opacity| SceneNode::AnimatedStroke {
+        stroke: crate::paint::Stroke {
+            brush: crate::paint::BrushSettings {
+                size: 10.0,
+                color: [0.4, 0.2, 0.1, 1.0],
+                ..Default::default()
+            },
+            points: vec![
+                crate::paint::StrokePoint::new(8.0, 32.0, 0.5),
+                crate::paint::StrokePoint::new(56.0, 32.0, 1.0),
+            ],
+        },
+        progress: 1.0,
+        color: None,
+        opacity,
+    };
+    let solid = |opacity| {
+        let mut content = Scene3D::new().with_camera(Scene3DCamera::perspective(
+            Vec3::new(30.0, 40.0, 140.0),
+            Vec3::new(0.0, 0.0, 0.0),
+            45.0,
+        ));
+        content.add_light(Scene3DLight::ambient(Color::WHITE, 0.4));
+        content.add_node(Node3D::new(
+            Geometry3D::Cube { size: 40.0 },
+            Material3D::pbr(Color::rgba(65, 195, 240, 128), 0.3, 0.4),
+        ));
+        SceneNode::Scene3D {
+            x: 0.0,
+            y: 0.0,
+            w: 64.0,
+            h: 64.0,
+            scene: Box::new(content),
+            opacity,
+        }
+    };
+    let cases: [(&str, &dyn Fn(f32) -> SceneNode); 3] = [
+        ("vector shape", &vector),
+        ("animated stroke", &stroke),
+        ("3D scene", &solid),
+    ];
+    for (name, node) in cases {
+        let draw = |opacity| {
+            let scene = Scene {
+                nodes: vec![node(opacity)],
+            };
+            render(&scene, 64, 64)
+        };
+        let full = draw(1.0);
+        assert!(full.pixels().any(|p| p.0[3] > 0), "{name} draws nothing");
+        assert!(
+            draw(2.0) == full,
+            "{name}: opacity 2 differs from opacity 1"
+        );
+    }
+}
