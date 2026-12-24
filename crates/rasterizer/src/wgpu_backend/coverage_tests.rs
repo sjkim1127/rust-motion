@@ -929,6 +929,35 @@ fn photo_filter_variants() -> Vec<FilterParams> {
         variants.push(lit(rig.clone(), gloss, texture, height, white_is_high));
     }
     variants.push(lit(Vec::new(), 0.0, TextureChannel::None, 0.0, true));
+    // A varying map, stretched and tiled, with one and with four channels.
+    let gradient = |ch: usize, width: i32, height: i32| {
+        std::sync::Arc::new(Image {
+            rect: rust_motion_geom::Rect::new(0, 0, width, height),
+            ch,
+            data: (0..width as usize * height as usize * ch)
+                .map(|i| (i * 37 % 101) as f32 / 100.0)
+                .collect(),
+        })
+    };
+    for (stretch, undefined, map) in [
+        (true, UndefinedAreas::Repeat, Some(gradient(4, 7, 5))),
+        (
+            false,
+            UndefinedAreas::Transparent,
+            Some(gradient(4, 13, 11)),
+        ),
+        (false, UndefinedAreas::Wrap, Some(gradient(1, 40, 3))),
+        (true, UndefinedAreas::Transparent, Some(gradient(2, 1, 1))),
+        (true, UndefinedAreas::Wrap, None),
+    ] {
+        variants.push(FilterParams::Displace {
+            horizontal: 12.0,
+            vertical: -7.5,
+            stretch,
+            undefined,
+            map,
+        });
+    }
     for method in [WindMethod::Wind, WindMethod::Blast, WindMethod::Stagger] {
         for from_right in [false, true] {
             variants.push(FilterParams::Wind {
@@ -1047,7 +1076,6 @@ fn photo_filters_that_still_use_the_cpu() {
         &[
             "Color Halftone",
             "Crystallize",
-            "Displace",
             "Extrude",
             "Facet",
             "Field Blur",

@@ -5,9 +5,9 @@
 
 use rust_motion_algo::{
     blur_weights, motion_blur_taps, BlurQuality, DiffuseMode, Distribution, FilterParams, HsbModel,
-    LensType, Light, LightKind, MezzotintType, PolarMode, Preserve, RadialMethod, RadialQuality,
-    RippleSize, SmartBlurMode, SpherizeMode, TextureChannel, TileFill, UndefinedAreas, WaveType,
-    WindMethod, ZigZagStyle,
+    Image, LensType, Light, LightKind, MezzotintType, PolarMode, Preserve, RadialMethod,
+    RadialQuality, RippleSize, SmartBlurMode, SpherizeMode, TextureChannel, TileFill,
+    UndefinedAreas, WaveType, WindMethod, ZigZagStyle,
 };
 
 fn edge_code(undefined: UndefinedAreas) -> f32 {
@@ -473,6 +473,15 @@ pub(crate) fn encode_photo_filter(params: &FilterParams) -> Option<Vec<f32>> {
             }
             values
         }
+        FilterParams::Displace {
+            horizontal,
+            vertical,
+            stretch,
+            undefined,
+            ref map,
+        } if finite(&[horizontal, vertical]) => {
+            displace(horizontal, vertical, stretch, undefined, map.as_deref())?
+        }
         FilterParams::SmartBlur {
             radius,
             threshold,
@@ -603,6 +612,48 @@ fn lens_flare(brightness: f32, center_x: f32, center_y: f32, lens: LensType) -> 
     values.push(ghosts.len() as f32);
     values.extend(ghosts.iter().flatten());
     values
+}
+
+/// `[37, shift x, shift y, stretch, edge, map width, map height,
+/// (horizontal, vertical) per map pixel...]`; a zero width means no map.
+fn displace(
+    horizontal: f32,
+    vertical: f32,
+    stretch: bool,
+    undefined: UndefinedAreas,
+    map: Option<&Image>,
+) -> Option<Vec<f32>> {
+    // The kernel's storage buffer holds two values for each map pixel.
+    const MAX_MAP_PIXELS: usize = 8 << 20;
+    // A map offset of half the range moves a pixel by this many pixels at 100 %.
+    const DISPLACE_PX: f32 = 128.0;
+    let mut values = vec![
+        37.0,
+        horizontal / 100.0 * DISPLACE_PX,
+        vertical / 100.0 * DISPLACE_PX,
+        f32::from(u8::from(stretch)),
+        edge_code(undefined),
+        0.0,
+        0.0,
+    ];
+    let Some(map) = map.filter(|map| !map.rect.is_empty() && map.ch > 0) else {
+        return Some(values);
+    };
+    let (width, height) = (map.rect.width() as usize, map.rect.height() as usize);
+    let pixels = width.checked_mul(height).filter(|&n| n <= MAX_MAP_PIXELS)?;
+    if map.data.len() != pixels * map.ch {
+        return None;
+    }
+    // Colour maps shift vertically by their second channel.
+    let vertical_channel = usize::from(map.ch >= 3);
+    values[5] = width as f32;
+    values[6] = height as f32;
+    values.extend(
+        map.data
+            .chunks_exact(map.ch)
+            .flat_map(|pixel| [pixel[0], pixel[vertical_channel]]),
+    );
+    Some(values)
 }
 
 /// `[kind, x, y, z, target x, target y, intensity, red, green, blue, radius,

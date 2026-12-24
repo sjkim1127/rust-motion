@@ -965,6 +965,42 @@ fn lighting(p: vec2<i32>) -> vec4<f32> {
     return vec4<f32>(max((base * lit + shine) * values[5], vec3<f32>(0.0)), pixel.a);
 }
 
+// The displacement map at `(u, v)` in map pixels, clamped to its edges.
+fn displacement(uv: vec2<f32>, extent: vec2<i32>) -> vec2<f32> {
+    let f = uv - vec2<f32>(0.5);
+    let base = floor(f);
+    let t = f - base;
+    let origin = vec2<i32>(base);
+    var samples: array<vec2<f32>, 4>;
+    for (var i = 0u; i < 4u; i++) {
+        let step = vec2<i32>(i32(i & 1u), i32(i >> 1u));
+        let q = clamp(origin + step, vec2<i32>(0), extent - 1);
+        let at = 7u + u32(q.y * extent.x + q.x) * 2u;
+        samples[i] = vec2<f32>(values[at], values[at + 1u]);
+    }
+    let top = samples[0] + (samples[1] - samples[0]) * t.x;
+    let bottom = samples[2] + (samples[3] - samples[2]) * t.x;
+    return top + (bottom - top) * t.y;
+}
+
+// Displace: the map shifts pixels, mid-grey not at all.
+fn displace(p: vec2<i32>) -> vec4<f32> {
+    let extent = vec2<i32>(i32(values[5]), i32(values[6]));
+    if extent.x == 0 {
+        return texel(p);
+    }
+    let at = vec2<f32>(p) + vec2<f32>(0.5);
+    var uv: vec2<f32>;
+    if values[3] > 0.5 {
+        uv = at / vec2<f32>(canvas()) * vec2<f32>(extent);
+    } else {
+        uv = vec2<f32>(p % extent) + vec2<f32>(0.5);
+    }
+    let shift = (displacement(uv, extent) - vec2<f32>(0.5)) * 2.0
+        * vec2<f32>(values[1], values[2]);
+    return bilinear(at + shift, u32(values[4]));
+}
+
 // Square tiles of the canvas, each shifted by a random offset; later tiles are
 // drawn on top.
 fn tiles(p: vec2<i32>) -> vec4<f32> {
@@ -1086,6 +1122,7 @@ fn filtered(p: vec2<i32>) -> vec4<f32> {
         case 34u: { return fibers(p); }
         case 35u: { return lens_flare(p); }
         case 36u: { return lighting(p); }
+        case 37u: { return displace(p); }
         default: { return texel(p); }
     }
 }
