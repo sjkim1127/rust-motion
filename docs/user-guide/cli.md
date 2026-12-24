@@ -211,10 +211,38 @@ See [VEX vector IR](vector-ir.md) and the [VEX v1 specification](../specificatio
 ---
 
 ### 3.10 `font`
-Writes the built-in typeface to a TrueType file, in any weight from 100 to 900 and any width from 60 to 140 percent. The file has Latin, Greek, Cyrillic, Hangul and common symbols and can be installed or used in other programs. Rendering does not need it; scripts choose a style with [`weight` and `typeface`](rhai.md#weight-and-width).
+`font build` writes the built-in typeface to a TrueType file, in any weight from 100 to 900 and any width from 60 to 140 percent. The file has Latin, Greek, Cyrillic, Hangul and common symbols and can be installed or used in other programs. Rendering does not need it; scripts choose a style with [`weight` and `typeface`](rhai.md#weight-and-width).
 
 ```bash
 rust-motion font build --weight 700 --width 90 --name "My Font" --output MyFont.ttf
 ```
 
 With `--json`, the result has `output`, `name`, `weight`, `width` and `bytes`.
+
+`font convert` turns a `.ttf`, `.otf`, `.ttc`, `.otc`, `.woff` or `.woff2` file into a TrueType file, and can keep only the characters that a video needs. A 55 MB Korean system font reduced to a short text takes about 170 KB, small enough to keep next to a script.
+
+```bash
+rust-motion font convert input.otf --output MyFont.ttf
+rust-motion font convert input.ttc --face 2 --text "안녕하세요" --output MyFont.ttf
+rust-motion font convert input.woff2 --text-file video.rhai --text-file props.json --output MyFont.ttf
+```
+
+- `--text` and `--text-file` keep the characters in a text or in UTF-8 files, together with their kerning and ligatures. The command compares the text in both fonts and fails if it would look different. Characters that the font does not have are listed.
+- `--face` chooses a font of a collection, counted from 0. The output lists the fonts of the collection.
+- CFF outlines (most `.otf` files) become TrueType outlines that differ by about 1/2000 of the font size.
+- A variable font that is reduced or has CFF outlines keeps only its default style. Fonts that have only pictures, such as emoji fonts, are errors.
+
+Make sure that the licence of the font allows converting it. A note appears if the font is marked as not to be embedded. With `--json`, the result has `output`, `name`, `face`, `faces` (names), `characters` (count), `missing`, `embedding`, `input_bytes` and `bytes`.
+
+---
+
+### 3.11 `skill`
+Teaches coding agents to make videos with this command. The skill is a Markdown file with a workflow, a complete script, the drawing functions and common errors, and it matches the installed version.
+
+```bash
+rust-motion skill install                        # .claude/skills/rust-motion/SKILL.md
+rust-motion skill install --dir .agents/skills   # for agents that read another folder
+rust-motion skill show                           # print it
+```
+
+`install` does nothing if the same skill is there, and needs `--force` to replace a different one. Run it again after updating `rust-motion`.

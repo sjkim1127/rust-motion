@@ -32,7 +32,8 @@ impl WgpuBackend {
                 "GPU-native frame sink does not yet support shader nodes".into(),
             ));
         }
-        let Some((commands, path_mask, _)) = compile_scene_with_path_mask(scene, &self.fallback)
+        let Some((commands, path_mask, _)) =
+            compile_scene_with_path_mask(scene, &self.fallback, (config.width, config.height))
         else {
             return Err(RasterError::Scene(
                 "scene requires the CPU fallback and has no GPU texture handle".into(),
@@ -69,6 +70,7 @@ impl WgpuBackend {
             slot,
             shader_suffix: None,
             readback: false,
+            base: None,
         })?;
         let submission_index = submitted.submission_index;
         let rx = submitted.readback_rx;
@@ -146,7 +148,7 @@ impl WgpuBackend {
                 ));
             }
             let Some((commands, path_mask, _)) =
-                compile_scene_with_path_mask(&scene, &self.fallback)
+                compile_scene_with_path_mask(&scene, &self.fallback, (config.width, config.height))
             else {
                 return Err(RasterError::Scene(format!(
                     "frame {frame} requires the CPU fallback"
@@ -191,6 +193,7 @@ impl WgpuBackend {
                 slot: resources.slot(&self.ctx.device, slot_idx),
                 shader_suffix: None,
                 readback: false,
+                base: None,
             })?;
             let submission_index = submitted.submission_index;
             let rx = submitted.readback_rx;

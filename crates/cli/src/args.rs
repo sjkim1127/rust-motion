@@ -371,10 +371,16 @@ pub enum Commands {
         command: RemotionCommands,
     },
 
-    /// Make font files from the built-in typeface.
+    /// Make font files from the built-in typeface, or convert your own.
     Font {
         #[command(subcommand)]
         command: FontCommands,
+    },
+
+    /// Teach coding agents, such as Claude Code or Codex, to make videos with this command.
+    Skill {
+        #[command(subcommand)]
+        command: SkillCommands,
     },
 
     /// Validate, inspect, format, and compile VEX vector graphics and motion IR sources.
@@ -568,6 +574,25 @@ pub enum Commands {
     },
 }
 
+/// Subcommands of `rust-motion skill`.
+#[derive(Subcommand, Debug, Clone, PartialEq)]
+pub enum SkillCommands {
+    /// Print the skill, a Markdown file.
+    Show,
+
+    /// Save the skill as `rust-motion/SKILL.md` in a folder that an agent reads skills from.
+    Install {
+        /// Folder for skills. Agents other than Claude Code may use another one, such as
+        /// `.agents/skills`.
+        #[arg(long, default_value = ".claude/skills")]
+        dir: PathBuf,
+
+        /// Replace a different version of the skill.
+        #[arg(long)]
+        force: bool,
+    },
+}
+
 /// Subcommands of `rust-motion font`.
 #[derive(Subcommand, Debug, Clone, PartialEq)]
 pub enum FontCommands {
@@ -588,6 +613,29 @@ pub enum FontCommands {
         /// Output font file.
         #[arg(long, short, default_value = "RustMotionSans.ttf")]
         output: PathBuf,
+    },
+
+    /// Convert a font file to TrueType, and keep only the characters that a video needs.
+    Convert {
+        /// A `.ttf`, `.otf`, `.ttc`, `.otc`, `.woff` or `.woff2` file.
+        input: PathBuf,
+
+        /// Output font file.
+        #[arg(long, short)]
+        output: PathBuf,
+
+        /// Which font of a collection (`.ttc`) to use, counted from 0.
+        #[arg(long, default_value_t = 0)]
+        face: u32,
+
+        /// Keep only the characters in this text.
+        #[arg(long)]
+        text: Option<String>,
+
+        /// Keep only the characters in this UTF-8 file, such as a script or a subtitle file. May
+        /// be repeated and combined with `--text`.
+        #[arg(long, value_name = "FILE")]
+        text_file: Vec<PathBuf>,
     },
 }
 

@@ -377,6 +377,8 @@ fn blend_set_sat(c: vec3<f32>, s: f32) -> vec3<f32> {
 
 fn apply_separable_blend(mode: u32, dst_rgb: vec3<f32>, src_rgb: vec3<f32>) -> vec3<f32> {
     switch mode {
+        case 1u: { return dst_rgb * src_rgb; } // Multiply
+        case 2u: { return dst_rgb + src_rgb - dst_rgb * src_rgb; } // Screen
         case 3u: { return min(dst_rgb, src_rgb); } // Darken
         case 4u: { return max(dst_rgb, src_rgb); } // Lighten
         case 5u: {
@@ -479,11 +481,16 @@ fn composited_color(rgb: vec3<f32>, alpha: f32, ii: u32, frag_position: vec2<f32
         );
         output_is_srgb = true;
     }
-    // Backdrop-blended modes 3..=25 (all standard W3C/PSD separable and
-    // non-separable blend modes) read a copy of the destination taken before
-    // the draw and return the blended result for premultiplied source-over:
+    // Backdrop-blended modes 1 (Multiply) and 3..=25 (all standard W3C/PSD
+    // separable and non-separable blend modes) read a copy of the destination
+    // taken before the draw and return the blended result for premultiplied
+    // source-over:
     //   Sc * (1 - Da) + Sa * Da * B(Cd, Cs).
-    if instances[ii].kind_data.z >= 3u && instances[ii].kind_data.z <= 25u {
+    // Fixed-function Multiply (src=Dst, dst=OneMinusSrcAlpha) drops the
+    // Sc * (1 - Da) term whenever the destination is transparent or translucent.
+    if instances[ii].kind_data.z == 1u
+        || (instances[ii].kind_data.z >= 3u && instances[ii].kind_data.z <= 25u)
+    {
         let dst = textureLoad(backdrop_texture, vec2<i32>(frag_position), 0);
         var dst_rgb = vec3<f32>(0.0);
         if dst.a > 0.0 {
@@ -789,6 +796,34 @@ fn fs_premultiplied_image(in: VertexOutput) -> @location(0) vec4<f32> {
     let sampled = textureSample(image_texture, image_sampler, uv);
     let op = instances[ii].color.a * instances[ii].opacity.x;
     return sampled * op;
+}
+
+@fragment
+fn fs_premultiplied_blend(in: VertexOutput) -> @location(0) vec4<f32> {
+    let ii = in.instance_index;
+    let bounds = instances[ii].shape_bounds;
+    let local = (in.local_position - bounds.xy) / max(bounds.zw, vec2<f32>(0.000001));
+    let uv = mix(instances[ii].params.xy, instances[ii].params.zw, clamp(local, vec2<f32>(0.0), vec2<f32>(1.0)));
+    let sampled = textureSample(image_texture, image_sampler, uv);
+    let op = instances[ii].color.a * instances[ii].opacity.x;
+    let src = sampled * op;
+    let sa = clamp(src.a, 0.0, 1.0);
+    if sa <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    let src_rgb = clamp(src.rgb / sa, vec3<f32>(0.0), vec3<f32>(1.0));
+    let dst = textureLoad(backdrop_texture, vec2<i32>(in.position.xy), 0);
+    let da = clamp(dst.a, 0.0, 1.0);
+    var dst_rgb = vec3<f32>(0.0);
+    if da > 0.0 {
+        dst_rgb = clamp(dst.rgb / da, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    let blended = apply_separable_blend(instances[ii].kind_data.z, dst_rgb, src_rgb);
+    // Combined with hardware PREMULTIPLIED_ALPHA_BLENDING:
+    //   out.rgb = frag.rgb + dst.rgb * (1 - sa)
+    //           = src_rgb * sa * (1 - da) + blended * sa * da + dst_rgb * da * (1 - sa)
+    //   out.a   = sa + da * (1 - sa)
+    return vec4<f32>(src_rgb * sa * (1.0 - da) + blended * sa * da, sa);
 }
 "#;
 

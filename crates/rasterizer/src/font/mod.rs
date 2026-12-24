@@ -82,4 +82,5 @@ pub use cache::*;
 pub use layout::*;
 pub use outline::*;
 pub use types::*;
+pub use webfont::unpack_web_font;
 use wrap::*;

@@ -23,6 +23,7 @@ mod known;
 mod report;
 
 use fixtures::{Assets, FPS, HEIGHT, WIDTH};
+use image::RgbaImage;
 use report::{Entry, Report, Status};
 use rust_motion_rasterizer::backend::{FrameConfig, FrameSink, RasterizerBackend};
 use rust_motion_rasterizer::{RasterError, TinySkiaBackend};
@@ -168,6 +169,77 @@ fn compare(
     entry
 }
 
+fn matching(image: &RgbaImage, sequential: &RgbaImage, other: &RgbaImage) -> &'static str {
+    if image == sequential {
+        "matches the sequential render"
+    } else if image == other {
+        "matches the differing render"
+    } else {
+        "matches neither"
+    }
+}
+
+/// Where two renders of one case differ, and which other case the unexpected
+/// pixels came from, so that a failure seen only on a CI adapter can be traced.
+fn describe_mismatch(
+    case: usize,
+    actual: &RgbaImage,
+    sequential: &[RgbaImage],
+    labels: &[String],
+) -> String {
+    let expected = &sequential[case];
+    let differing: Vec<(u32, u32)> = expected
+        .enumerate_pixels()
+        .filter(|(x, y, pixel)| actual.get_pixel(*x, *y) != *pixel)
+        .map(|(x, y, _)| (x, y))
+        .collect();
+    let Some(&(first_x, first_y)) = differing.first() else {
+        return format!(
+            "sizes differ: {:?} instead of {:?}",
+            actual.dimensions(),
+            expected.dimensions()
+        );
+    };
+    let max_delta = differing
+        .iter()
+        .flat_map(|&(x, y)| {
+            let (a, b) = (actual.get_pixel(x, y).0, expected.get_pixel(x, y).0);
+            std::array::from_fn::<u8, 4, _>(|c| a[c].abs_diff(b[c]))
+        })
+        .max()
+        .unwrap_or(0);
+    let min = differing
+        .iter()
+        .fold((first_x, first_y), |m, p| (m.0.min(p.0), m.1.min(p.1)));
+    let max = differing
+        .iter()
+        .fold((first_x, first_y), |m, p| (m.0.max(p.0), m.1.max(p.1)));
+    let source = sequential
+        .iter()
+        .enumerate()
+        .filter(|(other, image)| *other != case && image.dimensions() == actual.dimensions())
+        .map(|(other, image)| {
+            let same = differing
+                .iter()
+                .filter(|&&(x, y)| image.get_pixel(x, y) == actual.get_pixel(x, y))
+                .count();
+            (same, other)
+        })
+        .max()
+        .map_or_else(
+            || "none".to_owned(),
+            |(same, other)| format!("{} ({same} of them)", labels[other]),
+        );
+    format!(
+        "{} pixels differ between {min:?} and {max:?}, by up to {max_delta}\n\
+         first at ({first_x}, {first_y}): {:?} instead of {:?}\n\
+         closest other case for those pixels: {source}",
+        differing.len(),
+        actual.get_pixel(first_x, first_y).0,
+        expected.get_pixel(first_x, first_y).0,
+    )
+}
+
 /// Frames must not depend on what was rendered before them or at the same time.
 fn assert_order_independent<B: RasterizerBackend + Sync>(backend: &B) {
     let (_dir, assets) = assets();
@@ -180,11 +252,27 @@ fn assert_order_independent<B: RasterizerBackend + Sync>(backend: &B) {
         backend.render_frame(scene, &config(*frame)).unwrap()
     };
     let sequential: Vec<_> = (0..cases.len()).map(render).collect();
+    let labels: Vec<String> = cases
+        .iter()
+        .map(|(name, frame, _)| format!("'{name}' frame {frame}"))
+        .collect();
     let check = |order: &str, i: usize| {
-        let (name, frame, _) = &cases[i];
+        let (_, frame, scene) = &cases[i];
+        let actual = render(i);
         assert!(
-            render(i) == sequential[i],
-            "{order} render of '{name}' frame {frame} differs from the sequential one"
+            actual == sequential[i],
+            "{order} render of {} differs from the sequential one\n{}\n\
+             rendered again: {}\nCPU reference: {}",
+            labels[i],
+            describe_mismatch(i, &actual, &sequential, &labels),
+            matching(&render(i), &sequential[i], &actual),
+            matching(
+                &TinySkiaBackend::default()
+                    .render_frame(scene, &config(*frame))
+                    .unwrap(),
+                &sequential[i],
+                &actual
+            ),
         );
     };
     let count = cases.len();

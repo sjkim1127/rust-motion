@@ -40,7 +40,7 @@ Rust Motion turns a function of a frame number into video. It does not drive a w
 - **Parallel.** Frames are rasterized concurrently across threads and encoded in order. An optional `wgpu` GPU backend and hardware encoders (VideoToolbox, NVENC) are available.
 - **Many front ends, one engine.** Rust, Rhai scripts, Python and WebAssembly all produce the same `Scene` IR. Existing Remotion projects use an optional delegated bridge instead.
 - **Batteries included.** Animation (interpolation, springs, easing), transitions, noise, shapes and SVG paths, text fitting and layout, captions (SRT/VTT/Whisper/ASS), audio DSP, charts, and color tools are separate crates in this workspace.
-- **Agent-friendly CLI.** JSON output modes, stable exit codes, a sandbox for media assets, and `validate` / `inspect` / `doctor` commands. See [CLI & Agent Reference](docs/user-guide/cli.md).
+- **Agent-friendly CLI.** JSON output modes, stable exit codes, a sandbox for media assets, and `validate` / `inspect` / `doctor` commands. See [CLI & Agent Reference](docs/user-guide/cli.md). `rust-motion skill install` teaches your coding agent to use it.
 
 ### How it compares to Remotion
 

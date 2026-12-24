@@ -4,14 +4,16 @@ use super::*;
 
 #[cfg(test)]
 pub(crate) fn compile_scene(scene: &Scene, font: &TinySkiaBackend) -> Option<Vec<DrawCommand>> {
-    compile_scene_with_path_mask(scene, font).map(|(commands, _, _)| commands)
+    // Only the support predicate and tests use this, so any ordinary canvas will do.
+    compile_scene_with_path_mask(scene, font, (4096, 4096)).map(|(commands, _, _)| commands)
 }
 
 pub(crate) fn compile_scene_with_path_mask(
     scene: &Scene,
     font: &TinySkiaBackend,
+    canvas: (u32, u32),
 ) -> Option<(Vec<DrawCommand>, Option<GpuPathMask>, u64)> {
-    let compiled = compile_scene_once(scene, font);
+    let compiled = compile_scene_once(scene, font, canvas);
     // A text atlas that ran out of packing space never frees it by itself, so
     // every later frame with new text would fall back to the CPU. Frames
     // compile one at a time per backend, so resetting between attempts cannot
@@ -20,12 +22,12 @@ pub(crate) fn compile_scene_with_path_mask(
     if compiled.is_some() || !font.reset_exhausted_text_atlas() {
         return compiled;
     }
-    let mut compiled = compile_scene_once(scene, font);
+    let mut compiled = compile_scene_once(scene, font, canvas);
     // A single frame with more text than the atlas holds (dense text at 4K,
     // say) fails even on a clean atlas. Grow it, up to the device limit, rather
     // than rendering every such frame on the CPU.
     while compiled.is_none() && font.grow_exhausted_text_atlas() {
-        compiled = compile_scene_once(scene, font);
+        compiled = compile_scene_once(scene, font, canvas);
     }
     compiled
 }
@@ -33,6 +35,7 @@ pub(crate) fn compile_scene_with_path_mask(
 fn compile_scene_once(
     scene: &Scene,
     font: &TinySkiaBackend,
+    canvas: (u32, u32),
 ) -> Option<(Vec<DrawCommand>, Option<GpuPathMask>, u64)> {
     let mut commands = Vec::new();
     let mut path_mask = None;
@@ -43,40 +46,16 @@ fn compile_scene_once(
         1.0,
         &mut commands,
         font,
+        canvas,
         &mut path_mask,
         &mut asset_decode_ns,
     )?;
     if scene.nodes.iter().any(|node| {
         matches!(
             node,
-            SceneNode::Layer {
-                blend_mode: crate::scene::BlendMode::Multiply
-                    | crate::scene::BlendMode::Screen
-                    | crate::scene::BlendMode::Darken
-                    | crate::scene::BlendMode::Lighten
-                    | crate::scene::BlendMode::Overlay
-                    | crate::scene::BlendMode::HardLight
-                    | crate::scene::BlendMode::ColorDodge
-                    | crate::scene::BlendMode::ColorBurn
-                    | crate::scene::BlendMode::SoftLight
-                    | crate::scene::BlendMode::Difference
-                    | crate::scene::BlendMode::Exclusion
-                    | crate::scene::BlendMode::LinearBurn
-                    | crate::scene::BlendMode::LinearDodge
-                    | crate::scene::BlendMode::VividLight
-                    | crate::scene::BlendMode::LinearLight
-                    | crate::scene::BlendMode::PinLight
-                    | crate::scene::BlendMode::HardMix
-                    | crate::scene::BlendMode::Subtract
-                    | crate::scene::BlendMode::Divide
-                    | crate::scene::BlendMode::DarkerColor
-                    | crate::scene::BlendMode::LighterColor
-                    | crate::scene::BlendMode::Hue
-                    | crate::scene::BlendMode::Saturation
-                    | crate::scene::BlendMode::Color
-                    | crate::scene::BlendMode::Luminosity,
-                ..
-            }
+            SceneNode::Layer { blend_mode, .. }
+                if crate::render_ir::gpu_blend_mode_code(*blend_mode)
+                    .is_some_and(|code| code != 0)
         )
     }) {
         for command in &mut commands {
@@ -92,6 +71,7 @@ pub(crate) fn compile_nodes(
     opacity: f32,
     output: &mut Vec<DrawCommand>,
     font: &TinySkiaBackend,
+    canvas: (u32, u32),
     path_mask: &mut Option<GpuPathMask>,
     asset_decode_ns: &mut u64,
 ) -> Option<()> {
@@ -187,16 +167,38 @@ pub(crate) fn compile_nodes(
                 stroke_width,
                 opacity: node_opacity,
             } => {
-                let sk_path = crate::render_ir::doc_path_to_tiny_skia(path)?;
+                if !node_opacity.is_finite() || *node_opacity < 0.0 || !stroke_width.is_finite() {
+                    return None;
+                }
                 let combined_opacity = opacity * node_opacity;
-                if combined_opacity > 0.0 {
+                if combined_opacity <= 0.0 {
+                    continue;
+                }
+                if path.inverted {
+                    return None;
+                }
+                if crate::render_ir::doc_path_is_gpu_compatible(path) {
+                    // Non-inverted Combine/Join paths (NonZero or EvenOdd) tessellate
+                    // directly into GPU triangle meshes with zero CPU rasterization.
+                    let sk_path = crate::render_ir::doc_path_to_tiny_skia(path)?;
+                    let fill_rule = match path.fill_rule {
+                        rust_motion_doc::FillRule::NonZero => lyon_tessellation::FillRule::NonZero,
+                        rust_motion_doc::FillRule::EvenOdd => lyon_tessellation::FillRule::EvenOdd,
+                    };
                     if let Some(fill) = fill {
-                        output.push(mesh_command(&sk_path, *fill, combined_opacity, transform)?);
+                        output.push(mesh_command_with_rule(
+                            &sk_path,
+                            *fill,
+                            combined_opacity,
+                            transform,
+                            fill_rule,
+                        )?);
                     }
                     if let Some(stroke) = stroke_color.filter(|_| *stroke_width > 0.0) {
                         let stroked = sk_path.stroke(
                             &Stroke {
                                 width: *stroke_width,
+                                miter_limit: rust_motion_doc::ShapeStroke::default().miter_limit,
                                 ..Default::default()
                             },
                             transform
@@ -207,6 +209,91 @@ pub(crate) fn compile_nodes(
                         )?;
                         output.push(mesh_command(&stroked, stroke, combined_opacity, transform)?);
                     }
+                } else {
+                    // Non-inverted boolean VectorShape (Subtract / Intersect / Exclude):
+                    // rasterize tightly via `rust_motion_vector::CompiledShape` (exact
+                    // match to TinySkiaBackend) and upload as a cached RGBA patch.
+                    let clip_rect = rust_motion_geom::Rect::from_xywh(0, 0, canvas.0, canvas.1);
+                    let shape = rust_motion_doc::ShapeLayer {
+                        path: path.clone(),
+                        fill: fill.map(|c| {
+                            rust_motion_doc::Fill::Solid(rust_motion_color::Color::rgba(
+                                c.r as f32 / 255.0,
+                                c.g as f32 / 255.0,
+                                c.b as f32 / 255.0,
+                                c.a as f32 / 255.0,
+                            ))
+                        }),
+                        stroke: stroke_color.filter(|_| *stroke_width > 0.0).map(|sc| {
+                            rust_motion_doc::ShapeStroke {
+                                width: *stroke_width,
+                                paint: rust_motion_doc::Fill::Solid(
+                                    rust_motion_color::Color::rgba(
+                                        sc.r as f32 / 255.0,
+                                        sc.g as f32 / 255.0,
+                                        sc.b as f32 / 255.0,
+                                        sc.a as f32 / 255.0,
+                                    ),
+                                ),
+                                ..Default::default()
+                            }
+                        }),
+                        live: None,
+                        cache: None,
+                        psd_raw: None,
+                    };
+                    let compiled = rust_motion_vector::CompiledShape::new(
+                        &shape,
+                        rust_motion_vector::DEFAULT_TOLERANCE,
+                        clip_rect,
+                    );
+                    let Some(bounds) = compiled.bounds() else {
+                        continue;
+                    };
+                    let r = bounds.intersect(&clip_rect);
+                    if r.is_empty() {
+                        continue;
+                    }
+                    let rw = r.width();
+                    let rh = r.height();
+                    if rw == 0 || rh == 0 {
+                        continue;
+                    }
+                    let surface = compiled.render(rust_motion_color::PixelFormat::RGBA8, clip_rect);
+                    let mut buf = vec![[0u8; 4]; rw as usize * rh as usize];
+                    surface.read_rgba8_into(r, &mut buf);
+                    let mut raw = Vec::with_capacity(buf.len() * 4);
+                    for px in buf {
+                        raw.extend_from_slice(&px);
+                    }
+                    let image = std::sync::Arc::new(image::RgbaImage::from_raw(rw, rh, raw)?);
+
+                    // Deterministic FNV-1a cache key covering geometry, fill, and stroke.
+                    let mut hash = 0xcbf29ce484222325u64;
+                    let mut mix = |bytes: &[u8]| {
+                        for &b in bytes {
+                            hash ^= u64::from(b);
+                            hash = hash.wrapping_mul(0x100000001b3);
+                        }
+                    };
+                    mix(&serde_json::to_vec(path).ok()?);
+                    mix(&serde_json::to_vec(fill).ok()?);
+                    mix(&serde_json::to_vec(stroke_color).ok()?);
+                    mix(&stroke_width.to_bits().to_le_bytes());
+                    mix(&canvas.0.to_le_bytes());
+                    mix(&canvas.1.to_le_bytes());
+
+                    let mut instance =
+                        GpuInstance::solid(Color::WHITE, combined_opacity, transform);
+                    instance.kind_data[0] = 5;
+                    instance.bounds = [r.x0 as f32, r.y0 as f32, rw as f32, rh as f32];
+                    instance.shape_bounds = instance.bounds;
+                    instance.params = [0.0, 0.0, 1.0, 1.0];
+                    output.push(DrawCommand::AnimatedStroke {
+                        instance,
+                        key: format!("vector-shape:{hash:016x}:{rw}x{rh}"),
+                        image,
+                    });
                 }
             }
 
@@ -441,6 +528,12 @@ pub(crate) fn compile_nodes(
                 transform: group_transform,
                 opacity: group_opacity,
                 children,
+            }
+            | SceneNode::NullObject {
+                transform: group_transform,
+                opacity: group_opacity,
+                children,
+                ..
             } => {
                 let next_transform = transform.post_concat(group_transform.to_tiny_skia());
                 if !next_transform.is_finite() || !group_opacity.is_finite() {
@@ -452,6 +545,7 @@ pub(crate) fn compile_nodes(
                     opacity * group_opacity,
                     output,
                     font,
+                    canvas,
                     path_mask,
                     asset_decode_ns,
                 )?;
@@ -472,7 +566,7 @@ pub(crate) fn compile_nodes(
                 && gpu_path_mask_from_svg(d, transform, Color::WHITE).is_some() =>
             {
                 let (layer_opacity, brightness, grayscale, contrast, saturation, invert, hue) =
-                    gpu_layer_effects(filters, *layer_opacity).unwrap();
+                    gpu_layer_effects(filters, *layer_opacity)?;
                 let start = output.len();
                 compile_nodes(
                     children,
@@ -480,6 +574,7 @@ pub(crate) fn compile_nodes(
                     opacity * layer_opacity,
                     output,
                     font,
+                    canvas,
                     path_mask,
                     asset_decode_ns,
                 )?;
@@ -533,11 +628,13 @@ pub(crate) fn compile_nodes(
                     || gpu_blend_layer_filters_supported(filters))
                 && gpu_blend_children_supported(children)
                 && gpu_layer_effects(filters, *layer_opacity).is_some()
-                && gpu_path_mask_from_node(mask_nodes.first().unwrap(), transform, *mask_mode)
-                    .is_some() =>
+                && mask_nodes.first().is_some_and(|first| {
+                    gpu_path_mask_from_node(first, transform, *mask_mode).is_some()
+                }) =>
             {
                 let (layer_opacity, brightness, grayscale, contrast, saturation, invert, hue) =
-                    gpu_layer_effects(filters, *layer_opacity).unwrap();
+                    gpu_layer_effects(filters, *layer_opacity)?;
+                let first_mask = mask_nodes.first()?;
                 let start = output.len();
                 compile_nodes(
                     children,
@@ -545,11 +642,11 @@ pub(crate) fn compile_nodes(
                     opacity * layer_opacity,
                     output,
                     font,
+                    canvas,
                     path_mask,
                     asset_decode_ns,
                 )?;
-                *path_mask =
-                    gpu_path_mask_from_node(mask_nodes.first().unwrap(), transform, *mask_mode);
+                *path_mask = gpu_path_mask_from_node(first_mask, transform, *mask_mode);
                 for command in &mut output[start..] {
                     let instance = command.instance_mut();
                     instance.kind_data[3] = 1;
@@ -596,35 +693,7 @@ pub(crate) fn compile_nodes(
                 children,
                 ..
             } if gpu_layer_effects(filters, *layer_opacity).is_some()
-                && matches!(
-                    blend_mode,
-                    crate::scene::BlendMode::Normal
-                        | crate::scene::BlendMode::Multiply
-                        | crate::scene::BlendMode::Screen
-                        | crate::scene::BlendMode::Darken
-                        | crate::scene::BlendMode::Lighten
-                        | crate::scene::BlendMode::Overlay
-                        | crate::scene::BlendMode::HardLight
-                        | crate::scene::BlendMode::ColorDodge
-                        | crate::scene::BlendMode::ColorBurn
-                        | crate::scene::BlendMode::SoftLight
-                        | crate::scene::BlendMode::Difference
-                        | crate::scene::BlendMode::Exclusion
-                        | crate::scene::BlendMode::LinearBurn
-                        | crate::scene::BlendMode::LinearDodge
-                        | crate::scene::BlendMode::VividLight
-                        | crate::scene::BlendMode::LinearLight
-                        | crate::scene::BlendMode::PinLight
-                        | crate::scene::BlendMode::HardMix
-                        | crate::scene::BlendMode::Subtract
-                        | crate::scene::BlendMode::Divide
-                        | crate::scene::BlendMode::DarkerColor
-                        | crate::scene::BlendMode::LighterColor
-                        | crate::scene::BlendMode::Hue
-                        | crate::scene::BlendMode::Saturation
-                        | crate::scene::BlendMode::Color
-                        | crate::scene::BlendMode::Luminosity
-                )
+                && crate::render_ir::gpu_blend_mode_code(*blend_mode).is_some()
                 && ((matches!(blend_mode, crate::scene::BlendMode::Normal)
                     && (*layer_opacity >= 1.0
                         || gpu_normal_texture_layer_supported(children, transform)
@@ -634,14 +703,15 @@ pub(crate) fn compile_nodes(
                         && gpu_blend_children_supported(children)))
                 && (*mask_mode == crate::scene::MaskMode::Alpha
                     || *mask_mode == crate::scene::MaskMode::Luminance)
-                && (clip.is_none()
-                    || gpu_clip_mask_info(clip.as_ref().unwrap(), transform).is_some())
+                && clip
+                    .as_ref()
+                    .is_none_or(|c| gpu_clip_mask_info(c, transform).is_some())
                 && (mask.is_none()
                     || gpu_mask_shapes(mask.as_deref().unwrap_or(&[]), transform, *mask_mode)
                         .is_some()) =>
             {
                 let (layer_opacity, brightness, grayscale, contrast, saturation, invert, hue) =
-                    gpu_layer_effects(filters, *layer_opacity).unwrap();
+                    gpu_layer_effects(filters, *layer_opacity)?;
                 let mask_info = mask
                     .as_deref()
                     .and_then(|nodes| gpu_mask_shapes(nodes, transform, *mask_mode));
@@ -662,39 +732,14 @@ pub(crate) fn compile_nodes(
                     opacity * layer_opacity,
                     output,
                     font,
+                    canvas,
                     path_mask,
                     asset_decode_ns,
                 )?;
+                let blend_code = crate::render_ir::gpu_blend_mode_code(*blend_mode).unwrap_or(0);
                 for command in &mut output[start..] {
                     let instance = command.instance_mut();
-                    instance.kind_data[2] = match blend_mode {
-                        crate::scene::BlendMode::Multiply => 1,
-                        crate::scene::BlendMode::Screen => 2,
-                        crate::scene::BlendMode::Darken => 3,
-                        crate::scene::BlendMode::Lighten => 4,
-                        crate::scene::BlendMode::Overlay => 5,
-                        crate::scene::BlendMode::HardLight => 6,
-                        crate::scene::BlendMode::ColorDodge => 7,
-                        crate::scene::BlendMode::ColorBurn => 8,
-                        crate::scene::BlendMode::SoftLight => 9,
-                        crate::scene::BlendMode::Difference => 10,
-                        crate::scene::BlendMode::Exclusion => 11,
-                        crate::scene::BlendMode::LinearBurn => 12,
-                        crate::scene::BlendMode::LinearDodge => 13,
-                        crate::scene::BlendMode::VividLight => 14,
-                        crate::scene::BlendMode::LinearLight => 15,
-                        crate::scene::BlendMode::PinLight => 16,
-                        crate::scene::BlendMode::HardMix => 17,
-                        crate::scene::BlendMode::Subtract => 18,
-                        crate::scene::BlendMode::Divide => 19,
-                        crate::scene::BlendMode::DarkerColor => 20,
-                        crate::scene::BlendMode::LighterColor => 21,
-                        crate::scene::BlendMode::Hue => 22,
-                        crate::scene::BlendMode::Saturation => 23,
-                        crate::scene::BlendMode::Color => 24,
-                        crate::scene::BlendMode::Luminosity => 25,
-                        _ => 0,
-                    };
+                    instance.kind_data[2] = blend_code;
                     instance.brightness[0] *= brightness;
                     instance.grayscale[0] = 1.0 - (1.0 - instance.grayscale[0]) * (1.0 - grayscale);
                     instance.contrast[0] *= contrast;
@@ -735,7 +780,7 @@ pub(crate) fn compile_nodes(
                 && gpu_clip_mask_info(clip, transform).is_some() =>
             {
                 let (layer_opacity, brightness, grayscale, contrast, saturation, invert, hue) =
-                    gpu_layer_effects(filters, *layer_opacity).unwrap();
+                    gpu_layer_effects(filters, *layer_opacity)?;
                 let mask_info = gpu_clip_mask_info(clip, transform);
                 let start = output.len();
                 compile_nodes(
@@ -744,6 +789,7 @@ pub(crate) fn compile_nodes(
                     opacity * layer_opacity,
                     output,
                     font,
+                    canvas,
                     path_mask,
                     asset_decode_ns,
                 )?;
@@ -923,6 +969,209 @@ pub(crate) fn compile_nodes(
                     key: format!("animated-stroke:{hash:016x}:{rw}x{rh}"),
                     image,
                 });
+            }
+
+            SceneNode::Scene3D {
+                x,
+                y,
+                w,
+                h,
+                scene: scene3d,
+                opacity: node_opacity,
+            } => {
+                if ![*x, *y, *w, *h, *node_opacity]
+                    .iter()
+                    .all(|v| v.is_finite())
+                    || *w <= 0.0
+                    || *h <= 0.0
+                    || *node_opacity < 0.0
+                {
+                    return None;
+                }
+                let combined_opacity = opacity * node_opacity;
+                if combined_opacity <= 0.0 {
+                    continue;
+                }
+                if let crate::scene3d::Scene3DBackground::Solid { color } = scene3d.background {
+                    let mut bg = GpuInstance::solid(color, combined_opacity, transform);
+                    bg.kind_data[0] = 0;
+                    bg.bounds = [*x, *y, *w, *h];
+                    bg.shape_bounds = bg.bounds;
+                    output.push(DrawCommand::Analytic { instance: bg });
+                }
+                let items = scene3d.collect_render_items();
+                let cam = &scene3d.camera;
+                struct ProjectedFace {
+                    depth: f32,
+                    points: Vec<(f32, f32)>,
+                    fill_color: Option<Color>,
+                    stroke_color: Option<Color>,
+                    stroke_width: f32,
+                }
+                let mut faces: Vec<ProjectedFace> = Vec::new();
+                for item in items {
+                    let mesh = item.geometry.to_mesh();
+                    if mesh.vertices.is_empty() || mesh.faces.is_empty() {
+                        continue;
+                    }
+                    let is_wireframe =
+                        matches!(item.material, crate::scene3d::Material3D::Wireframe(_));
+                    let wireframe_width = match item.material {
+                        crate::scene3d::Material3D::Wireframe(wf) => wf.line_width,
+                        _ => 1.0,
+                    };
+                    let is_double_sided = match item.material {
+                        crate::scene3d::Material3D::Pbr(pbr) => pbr.double_sided,
+                        _ => false,
+                    };
+                    let model_matrices: Vec<(crate::mesh3d::Mat4, Option<Color>)> =
+                        if let Some(inst) = item.instancing {
+                            inst.instances
+                                .iter()
+                                .map(|i| {
+                                    let local_mat =
+                                        crate::mesh3d::Mat4::from_translation_rotation_scale(
+                                            i.position, i.rotation, i.scale,
+                                        );
+                                    (item.world_matrix * local_mat, i.color_override)
+                                })
+                                .collect()
+                        } else {
+                            vec![(item.world_matrix, None)]
+                        };
+                    for (model_mat, color_override) in model_matrices {
+                        let base_color =
+                            color_override.unwrap_or_else(|| item.material.base_color());
+                        let world_verts: Vec<crate::mesh3d::Vec3> = mesh
+                            .vertices
+                            .iter()
+                            .map(|&v| model_mat.transform_point(v))
+                            .collect();
+                        let screen_coords: Vec<Option<(f32, f32, f32)>> = world_verts
+                            .iter()
+                            .map(|&wv| {
+                                cam.project_point(wv, *w, *h)
+                                    .map(|(sx, sy, d)| (*x + sx, *y + sy, d))
+                            })
+                            .collect();
+                        for face in &mesh.faces {
+                            if face.len() < 3 {
+                                continue;
+                            }
+                            let mut pts = Vec::with_capacity(face.len());
+                            let mut avg_depth = 0.0_f32;
+                            let mut clipped = false;
+                            for &idx in face {
+                                match screen_coords.get(idx).copied().flatten() {
+                                    Some((sx, sy, depth)) => {
+                                        pts.push((sx, sy));
+                                        avg_depth += depth;
+                                    }
+                                    None => {
+                                        clipped = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if clipped {
+                                continue;
+                            }
+                            avg_depth /= face.len() as f32;
+                            let v0 = world_verts[face[0]];
+                            let v1 = world_verts[face[1]];
+                            let v2 = world_verts[face[2]];
+                            let e1 =
+                                crate::mesh3d::Vec3::new(v1.x - v0.x, v1.y - v0.y, v1.z - v0.z);
+                            let e2 =
+                                crate::mesh3d::Vec3::new(v2.x - v0.x, v2.y - v0.y, v2.z - v0.z);
+                            let normal = e1.cross(e2).normalize();
+                            let to_cam = crate::mesh3d::Vec3::new(
+                                cam.position.x - v0.x,
+                                cam.position.y - v0.y,
+                                cam.position.z - v0.z,
+                            )
+                            .normalize();
+                            if !is_wireframe && !is_double_sided && normal.dot(to_cam) <= 0.0 {
+                                continue;
+                            }
+                            let shaded = crate::scene3d::software_render::evaluate_face_color(
+                                base_color,
+                                normal,
+                                v0,
+                                &scene3d.lights,
+                            );
+                            if is_wireframe {
+                                faces.push(ProjectedFace {
+                                    depth: avg_depth,
+                                    points: pts,
+                                    fill_color: None,
+                                    stroke_color: Some(shaded),
+                                    stroke_width: wireframe_width,
+                                });
+                            } else {
+                                faces.push(ProjectedFace {
+                                    depth: avg_depth,
+                                    points: pts,
+                                    fill_color: Some(shaded),
+                                    stroke_color: Some(Color::rgba(0, 0, 0, 30)),
+                                    stroke_width: 0.5,
+                                });
+                            }
+                        }
+                    }
+                }
+                faces.sort_by(|a, b| b.depth.total_cmp(&a.depth));
+                let stroke_res = transform
+                    .get_scale()
+                    .0
+                    .max(transform.get_scale().1)
+                    .max(1.0);
+                for face in faces {
+                    if let Some(fill) = face.fill_color {
+                        let mut vertices = Vec::with_capacity(face.points.len());
+                        let mut indices = Vec::with_capacity((face.points.len() - 2) * 3);
+                        for &(px, py) in &face.points {
+                            vertices.push(GpuVertex { position: [px, py] });
+                        }
+                        for i in 1..face.points.len() - 1 {
+                            indices.push(0);
+                            indices.push(i as u32);
+                            indices.push((i + 1) as u32);
+                        }
+                        output.push(DrawCommand::Mesh {
+                            instance: GpuInstance::solid(fill, combined_opacity, transform),
+                            vertices,
+                            indices,
+                        });
+                    }
+                    if let Some(stroke_col) = face.stroke_color.filter(|_| face.stroke_width > 0.0)
+                    {
+                        let mut pb = tiny_skia::PathBuilder::new();
+                        for (i, &(px, py)) in face.points.iter().enumerate() {
+                            if i == 0 {
+                                pb.move_to(px, py);
+                            } else {
+                                pb.line_to(px, py);
+                            }
+                        }
+                        pb.close();
+                        if let Some(path) = pb.finish() {
+                            if let Some(stroked) = path.stroke(
+                                &Stroke {
+                                    width: face.stroke_width,
+                                    ..Default::default()
+                                },
+                                stroke_res,
+                            ) {
+                                if let Some(cmd) =
+                                    mesh_command(&stroked, stroke_col, combined_opacity, transform)
+                                {
+                                    output.push(cmd);
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             SceneNode::Audio { .. } => {}
