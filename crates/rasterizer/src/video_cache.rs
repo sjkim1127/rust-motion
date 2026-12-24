@@ -1,6 +1,6 @@
 //! Bounded video metadata, decoder-session, and decoded-frame caches.
 
-use crate::backend::RasterError;
+use crate::backend::{RasterError, NOT_BUILT_IN};
 use crate::security::MediaSecurityPolicy;
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
@@ -774,7 +774,7 @@ impl DecoderSession {
         let is_hevc = metadata.codec_name.as_deref() == Some("hevc");
         // HEVC: built-in decoder first (bit-exact, no platform dependency), then VideoToolbox.
         // H.264: VideoToolbox first on macOS, then the built-in decoder (which also handles the
-        // streams VideoToolbox rejects), then FFmpeg.
+        // streams VideoToolbox rejects).
         let try_native = |codec_id| {
             NativeHevcDecoder::try_open(path, metadata, sampling_fps, first_frame, codec_id)
                 .ok()
@@ -991,7 +991,9 @@ fn probe_source(source: &SourceKey) -> Result<VideoMetadata, RasterError> {
 
     Err(media_error(
         path.display().to_string(),
-        "unsupported video file: the built-in probe reads MP4/MOV (ISO-BMFF) only; FFmpeg subprocess support has been removed",
+        format!(
+            "this video file is {NOT_BUILT_IN}; the built-in probe reads MP4/MOV (ISO-BMFF) only"
+        ),
     ))
 }
 
@@ -1028,8 +1030,8 @@ fn unsupported_decode_error(path: &Path, metadata: &VideoMetadata) -> RasterErro
     media_error(
         path.display().to_string(),
         format!(
-            "no built-in decoder for the `{codec}` video stream on this platform; the built-in \
-             decoders support {supported}. FFmpeg subprocess support has been removed"
+            "the `{codec}` video stream is {NOT_BUILT_IN} on this platform; they decode \
+             {supported}"
         ),
     )
 }
@@ -1076,7 +1078,7 @@ mod tests {
     }
 
     #[test]
-    fn probe_video_metadata_resolves_mp4_without_ffprobe() {
+    fn probe_video_metadata_resolves_mp4() {
         use rust_motion_media_container::{Mp4Muxer, Mp4MuxerOptions};
         use rust_motion_media_core::{
             ColorDescription, ContainerMuxer, EncodedPacket, Rational, TrackConfig, VideoCodecId,
@@ -1269,7 +1271,7 @@ mod tests {
         let error = probe_video_metadata(webm.to_str().unwrap()).unwrap_err();
         let message = error.to_string();
         assert!(message.contains("MP4"), "{message}");
-        assert!(message.contains("removed"), "{message}");
+        assert!(message.contains(NOT_BUILT_IN), "{message}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

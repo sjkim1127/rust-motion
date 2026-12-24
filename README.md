@@ -51,7 +51,7 @@ Rust Motion is not a drop-in replacement for Remotion. The two make different tr
 | Rendering | React renders DOM; headless Chromium captures frames | Scene graph rasterized natively (CPU, optional GPU) |
 | What you can draw | Anything a browser can: full CSS, SVG, Canvas, web fonts, React libraries | What the Scene IR supports: shapes, paths, text, images, video, layers, filters, blend modes, Flexbox/Grid layout |
 | Authoring | TSX / React components | Rust, Rhai, Python, or WebAssembly; existing Remotion projects can run through the optional delegated bridge |
-| Runtime footprint | Node + Chromium | One native binary (FFmpeg only for optional extra formats) |
+| Runtime footprint | Node + Chromium | One native binary |
 | Ecosystem | Large (Studio, Lambda, templates, community) | Young and small |
 
 Choose Remotion when you need arbitrary web content or the React ecosystem. Choose Rust Motion when scenes can be expressed in its scene graph and you care about memory, start-up time, determinism, or running many renders per machine. Existing Remotion projects can still run almost unchanged through the optional [Remotion compatibility bridge](docs/user-guide/remotion-compat.md), which delegates to the official Remotion renderer and requires Node.js and Chromium only in that mode. See [Benchmarks](#benchmarks) for what has and has not been measured.
@@ -74,7 +74,7 @@ Rust Motion follows [SemVer 1.x](docs/specifications/stability.md).
 
 ## Installation
 
-No FFmpeg or FFprobe is needed or used. H.264 video (with AAC audio) is encoded by built-in code, and H.264 and HEVC MP4 files are decoded by built-in code (progressive 8-bit 4:2:0 H.264; see the limits in [Codec and container support](docs/user-guide/media-support.md)). Lossless RGBA8 RMLC output (`--codec lossless`, `.rmlc`) is also built in; external players cannot read it yet, and playback is planned through an upstream FFmpeg demuxer/decoder built from the [RMLC v1 specification](docs/specifications/rmlc-v1.md). The optional `ffmpeg-cli` backend has been removed ([ADR 0007](docs/adr/0007-remove-ffmpeg-cli.md)), so VP9, AV1, ProRes, GIF video output, WebM/MKV containers and H.265 output outside macOS are not supported. See [Codec and container support](docs/user-guide/media-support.md). Run `rust-motion doctor` to check your setup.
+No external media tool is needed or used. H.264 video (with AAC audio) is encoded by built-in code, and H.264 and HEVC MP4 files are decoded by built-in code (progressive 8-bit 4:2:0 H.264; see the limits in [Codec and container support](docs/user-guide/media-support.md)). Lossless RGBA8 RMLC output (`--codec lossless`, `.rmlc`) is also built in; external players cannot read it; the format is documented in the [RMLC v1 specification](docs/specifications/rmlc-v1.md). VP9, AV1, ProRes, GIF video output, WebM/MKV containers and H.265 output outside macOS are not supported. See [Codec and container support](docs/user-guide/media-support.md). Run `rust-motion doctor` to check your setup.
 
 ### CLI
 
@@ -313,7 +313,7 @@ See [`crates/wasm/README.md`](crates/wasm/README.md) for the full `WasmPlayer` A
                                      ▼  ordered frames
  ┌────────────────────────────────────────────────────────────────────────┐
  │ Encoder: built-in pure-Rust H.264 + MP4 (VideoToolbox H.264/HEVC on    │
- │ macOS); FFmpeg subprocess backend removed (ADR 0007)                   │
+ │ macOS), and RMLC lossless (.rmlc)                                      │
  │ Stills: PNG, JPEG, WebP                                                │
  └────────────────────────────────────────────────────────────────────────┘
 ```
@@ -338,7 +338,7 @@ The workspace has many crates; the ones most users touch are:
 | [`rust-motion-media`](crates/media) | Media probing, sample extraction, audio visualization |
 | [`rust-motion-audio-dsp`](crates/audio-dsp) | Audio effects and dynamics |
 | [`rust-motion-charts`](crates/charts) | Animated bar, line, and pie charts |
-| [`rust-motion-renderer`](crates/renderer) | Frame-to-video encoding (pure-Rust H.264; optional FFmpeg), static server |
+| [`rust-motion-renderer`](crates/renderer) | Frame-to-video encoding (pure-Rust H.264), static server |
 | [`rust-motion-h264enc`](crates/h264enc) / [`h264dec`](crates/h264dec) / [`hevc`](crates/hevc) | Pure-Rust H.264 encoder; H.264 and HEVC decoders |
 | [`rust-motion-aacenc`](crates/aacenc) | Pure-Rust AAC-LC encoder for MP4 audio |
 | [`rust-motion-project`](crates/project) | `.rust_motion.json` project schema ([format](docs/specifications/project-format.md)) |
@@ -351,17 +351,7 @@ The repository also contains image and color-science crates (`algo`, `color`, `c
 
 ## Benchmarks
 
-Measured results live in [`benchmarks/`](benchmarks/) and are reproducible with the scripts there. Only measurements that were actually taken are quoted here; see [`BATTLE_REPORT.md`](benchmarks/BATTLE_REPORT.md) for methodology and caveats (Apple Silicon, macOS).
-
-| Workload | Remotion | Rust Motion |
-|---|---|---|
-| 720p spring scene, 4 workers/threads — GitHub-hosted `ubuntu-24.04` (4 vCPU), Remotion 4.0.547 | 16.949 s | 1.288 s (≈13.16× faster, median of 5 paired runs) |
-| 720p spring scene, 4 workers/threads — Apple M4 Pro, Remotion 4.0.495 (earlier) | 11.041 s | 2.192 s (≈5.04× faster, median of 3 paired runs) |
-| 720p spring scene — peak RSS | not measured | 143.84 MB |
-| 1080p text/VFX scene (180 frames) — render time | not measured | 9.683 s (≈18.6 FPS) |
-| 1080p text/VFX scene — peak RSS | not measured | 277.77 MB |
-
-Both rows are the same workload (32 rectangles, warm render plus encoding), and the ratio depends strongly on the machine and Remotion version, so treat it as indicative rather than a general speedup claim. Reproduce the first row with the **Benchmark** workflow. Serverless cost figures in the report are model outputs from assumed inputs, not measurements. Spring-kernel micro-benchmarks against the real Remotion implementation are in [`benchmarks/README.md`](benchmarks/README.md).
+Each crate has micro-benchmarks (`cargo bench -p <crate> --bench micro`), and the **Benchmark** workflow compares the `gpu_profile` timings of a change with those of its base. [`docs/performance/`](docs/performance/) holds performance notes and [`benchmarks/`](benchmarks/) older measurement scripts. The comparison figures against Remotion that used to be quoted here were removed together with the FFmpeg-based scripts that produced them.
 
 ---
 

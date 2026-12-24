@@ -5,6 +5,10 @@ use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// Phrase carried by every error about a codec, container or platform that the built-in codecs do
+/// not cover, so that front ends can tell those apart from other failures.
+pub const NOT_BUILT_IN: &str = "not supported by the built-in codecs";
+
 /// Error type for rasterization failures.
 #[derive(Error, Debug)]
 pub enum RasterError {

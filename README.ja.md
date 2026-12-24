@@ -55,7 +55,7 @@ Rust Motion は Remotion の完全な代替ではありません。両者は異�
 | レンダリング | React が DOM をレンダリングし、ヘッドレス Chromium がフレームをキャプチャ | シーングラフをネイティブにラスタライズ(CPU、オプションで GPU) |
 | 描画できるもの | ブラウザが描けるものすべて: CSS 全般、SVG、Canvas、Web フォント、React ライブラリ | Scene IR がサポートするもの: シェイプ、パス、テキスト、画像、動画、レイヤー、フィルター、ブレンドモード、Flexbox/Grid レイアウト |
 | 制作方法 | TSX / React コンポーネント | Rust、Rhai、Python、または WebAssembly。既存の Remotion プロジェクトは任意の委譲ブリッジで実行 |
-| ランタイム規模 | Node + Chromium | ネイティブバイナリ 1 つ(FFmpeg はオプションの追加形式用) |
+| ランタイム規模 | Node + Chromium | ネイティブバイナリ 1 つ |
 | エコシステム | 大規模(Studio、Lambda、テンプレート、コミュニティ) | 若く小規模 |
 
 任意の Web コンテンツや React エコシステムが必要なら Remotion を選んでください。シーンを Rust Motion のシーングラフで表現でき、メモリ、起動時間、決定性、1 台のマシンで多数のレンダリングを実行することを重視するなら Rust Motion を選んでください。既存の Remotion プロジェクトは任意の [Remotion 互換ブリッジ](docs/user-guide/remotion-compat.md)でほぼそのまま実行でき、そのモードでのみ Node.js と Chromium を使用します。何を測定し、何を測定していないかは[ベンチマーク](#ベンチマーク)を参照してください。
@@ -78,7 +78,7 @@ Rust Motion は [SemVer 1.x](docs/specifications/stability.md) に従います�
 
 ## インストール
 
-FFmpeg や FFprobe は不要で、使用されません。H.264 動画(AAC 音声を含む)は組み込みコードでエンコードされ、H.264 および HEVC の MP4 ファイルも組み込みコードでデコードされます(progressive 8-bit 4:2:0 H.264; 制限事項は[コーデックとコンテナのサポート](docs/user-guide/media-support.md)を参照)。ロスレス RGBA8 の RMLC 出力(`--codec lossless`、`.rmlc`)も組み込まれていますが、外部プレーヤーではまだ再生できません。再生は [RMLC v1 仕様](docs/specifications/rmlc-v1.md)に基づくアップストリームの FFmpeg デマルチプレクサ/デコーダーで計画しています。オプションの `ffmpeg-cli` バックエンドは削除されました([ADR 0007](docs/adr/0007-remove-ffmpeg-cli.md))。VP9、AV1、ProRes、GIF 動画出力、WebM/MKV コンテナおよび macOS 以外での H.265 出力はサポートされていません。[コーデックとコンテナのサポート](docs/user-guide/media-support.md)を参照し、`rust-motion doctor` で環境を確認してください。
+外部のメディアツールは不要で、使用されません。H.264 動画(AAC 音声を含む)は組み込みコードでエンコードされ、H.264 および HEVC の MP4 ファイルも組み込みコードでデコードされます(progressive 8-bit 4:2:0 H.264; 制限事項は[コーデックとコンテナのサポート](docs/user-guide/media-support.md)を参照)。ロスレス RGBA8 の RMLC 出力(`--codec lossless`、`.rmlc`)も組み込まれていますが、外部プレーヤーではまだ再生できません。再生は [RMLC v1 仕様](docs/specifications/rmlc-v1.md)に基づくアップストリームの FFmpeg デマルチプレクサ/デコーダーで計画しています。オプションの `ffmpeg-cli` バックエンドは削除されました([ADR 0007](docs/adr/0007-remove-ffmpeg-cli.md))。VP9、AV1、ProRes、GIF 動画出力、WebM/MKV コンテナおよび macOS 以外での H.265 出力はサポートされていません。[コーデックとコンテナのサポート](docs/user-guide/media-support.md)を参照し、`rust-motion doctor` で環境を確認してください。
 
 ### CLI
 
@@ -315,7 +315,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
                                      ▼  ordered frames
  ┌────────────────────────────────────────────────────────────────────────┐
  │ Encoder: built-in pure-Rust H.264 + MP4 (VideoToolbox H.264/HEVC on    │
- │ macOS); FFmpeg subprocess backend removed (ADR 0007)                   │
+ │ macOS), and RMLC lossless (.rmlc)                                      │
  │ Stills: PNG, JPEG, WebP                                                │
  └────────────────────────────────────────────────────────────────────────┘
 ```
@@ -340,7 +340,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 | [`rust-motion-media`](crates/media) | メディアのプローブ、サンプル抽出、オーディオ可視化 |
 | [`rust-motion-audio-dsp`](crates/audio-dsp) | オーディオエフェクトとダイナミクス |
 | [`rust-motion-charts`](crates/charts) | アニメーションする棒グラフ、折れ線グラフ、円グラフ |
-| [`rust-motion-renderer`](crates/renderer) | フレームから動画へのエンコード(ピュア Rust H.264、オプションで FFmpeg)、静的サーバー |
+| [`rust-motion-renderer`](crates/renderer) | フレームから動画へのエンコード(ピュア Rust H.264)、静的サーバー |
 | [`rust-motion-h264enc`](crates/h264enc) / [`h264dec`](crates/h264dec) / [`hevc`](crates/hevc) | ピュア Rust の H.264 エンコーダ。H.264・HEVC デコーダ |
 | [`rust-motion-aacenc`](crates/aacenc) | MP4 音声用のピュア Rust AAC-LC エンコーダ |
 | [`rust-motion-project`](crates/project) | `.rust_motion.json` プロジェクトスキーマ([フォーマット](docs/specifications/project-format.md)) |
@@ -353,17 +353,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 
 ## ベンチマーク
 
-測定結果は [`benchmarks/`](benchmarks/) にあり、そこにあるスクリプトで再現できます。ここでは実際に測定した値のみを引用しています。方法論と注意事項(Apple Silicon、macOS)は [`BATTLE_REPORT.md`](benchmarks/BATTLE_REPORT.md) を参照してください。
-
-| ワークロード | Remotion | Rust Motion |
-|---|---|---|
-| 720p スプリングシーン、4 ワーカー/スレッド — GitHub ホストの `ubuntu-24.04`(4 vCPU)、Remotion 4.0.547 | 16.949 s | 1.288 s(≈13.16 倍高速、5 回のペア実行の中央値) |
-| 720p スプリングシーン、4 ワーカー/スレッド — Apple M4 Pro、Remotion 4.0.495(以前の測定) | 11.041 s | 2.192 s(≈5.04 倍高速、3 回のペア実行の中央値) |
-| 720p スプリングシーン — ピーク RSS | 未測定 | 143.84 MB |
-| 1080p テキスト/VFX シーン(180 フレーム) — レンダリング時間 | 未測定 | 9.683 s(≈18.6 FPS) |
-| 1080p テキスト/VFX シーン — ピーク RSS | 未測定 | 277.77 MB |
-
-最初の 2 行は同じワークロード(矩形 32 個、ウォームレンダリングとエンコード)であり、比率はマシンと Remotion のバージョンに大きく依存するため、一般的な高速化の主張ではなく目安として扱ってください。最初の行は **Benchmark** ワークフローで再現できます。レポート内のサーバーレスのコスト数値は、仮定した入力から得たモデル出力であり、測定値ではありません。実際の Remotion 実装に対するスプリングカーネルのマイクロベンチマークは [`benchmarks/README.md`](benchmarks/README.md) にあります。
+各 crate にはマイクロベンチマーク(`cargo bench -p <crate> --bench micro`)があり、**Benchmark** ワークフローは変更前後の `gpu_profile` の時間を比較します。性能に関するメモは [`docs/performance/`](docs/performance/) に、以前の計測スクリプトは [`benchmarks/`](benchmarks/) にあります。ここに掲載していた Remotion との比較数値は、それを生成した FFmpeg ベースのスクリプトとともに削除しました。
 
 ---
 

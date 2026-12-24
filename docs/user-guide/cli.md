@@ -55,7 +55,7 @@ All structured outputs and error payloads conform to valid JSON schemas.
 ## 3. Subcommands
 
 ### 3.1 `doctor`
-Inspects the host environment, optional `node` runtime, temp directory permissions, hardware acceleration, and supported codecs. The JSON report retains `ffmpeg_cli` for compatibility and always reports `false`.
+Inspects the host environment, optional `node` runtime, temp directory permissions, hardware acceleration, and supported codecs.
 
 ```bash
 rust-motion doctor [--json]
@@ -133,7 +133,7 @@ rust-motion render [OPTIONS]
   - `--concurrency <N>`: Worker thread count (default: CPU cores)
   - `--crf <U32>`: Quality CRF (default: 18)
   - `--preset <NAME>`: Encoder preset (default: "fast")
-  - `--encoder <MODE>`: `auto` or `native` (built-in encoder); `ffmpeg` has been removed and returns an error
+  - `--encoder <MODE>`: `auto` or `native` (both use the built-in encoder)
   - `--hw-accel <MODE>`: `auto`, `none`, `videotoolbox`, `vaapi`, `nvenc`, `qsv`, `d3d11va`
   - `--timeout-seconds <SECS>`: Abort render after timeout
   - `--profile`: Output telemetry and pipeline stage timings table

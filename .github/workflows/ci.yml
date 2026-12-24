@@ -86,7 +86,6 @@ jobs:
       - name: Setup Rust toolchain
         uses: ./.github/actions/setup-rust
 
-      # No FFmpeg is installed on purpose: the default build never runs it.
       - name: Install system dependencies (Linux)
         if: runner.os == 'Linux'
         run: |

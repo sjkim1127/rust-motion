@@ -150,5 +150,4 @@ Render to video:
 rust-motion render --script my_video.rhai --props props.json -o out.mp4
 ```
 
-Only H.264 MP4, RMLC lossless (`.rmlc`) and macOS VideoToolbox H.265 output are supported; the
-optional `ffmpeg-cli` backend has been removed ([ADR 0007](../adr/0007-remove-ffmpeg-cli.md)).
+Only H.264 MP4, RMLC lossless (`.rmlc`) and macOS VideoToolbox H.265 output are supported.

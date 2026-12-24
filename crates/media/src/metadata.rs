@@ -8,12 +8,6 @@ use std::path::{Path, PathBuf};
 pub enum MediaMetadataError {
     #[error("File not found: {0}")]
     FileNotFound(String),
-    /// Unused since the `ffmpeg-cli` feature has been removed.
-    #[error("Failed to execute ffprobe: {0}")]
-    FfprobeExecution(String),
-    /// Unused since the `ffmpeg-cli` feature has been removed.
-    #[error("Failed to parse ffprobe output: {0}")]
-    FfprobeParse(String),
     /// The built-in probes do not understand this container or codec.
     #[error("Unsupported media format: {0}")]
     UnsupportedFormat(String),
@@ -130,7 +124,7 @@ pub fn read_media_range(
 }
 
 /// Inspect a media source once and return the metadata fields available for
-/// its container. Existing bounded image and ffprobe probes remain the
+/// its container. Existing bounded image probes remain the
 /// canonical implementations for each track.
 pub fn parse_media(
     path: impl AsRef<Path>,
@@ -284,7 +278,7 @@ pub fn get_video_metadata(path: impl AsRef<Path>) -> Result<VideoMetadata, Media
     }
 
     Err(MediaMetadataError::UnsupportedFormat(format!(
-        "{}: the built-in probe reads MP4/MOV (ISO-BMFF) video only; FFmpeg/FFprobe subprocess support has been removed",
+        "{}: the built-in probe reads MP4/MOV (ISO-BMFF) video only",
         path_ref.display()
     )))
 }
@@ -340,7 +334,7 @@ pub fn get_audio_metadata(
     }
 
     Err(MediaMetadataError::UnsupportedFormat(format!(
-        "{}: the built-in probes read WAV, MP3, AAC and MP4/M4A/MOV audio only; FFmpeg/FFprobe subprocess support has been removed",
+        "{}: the built-in probes read WAV, MP3, AAC and MP4/M4A/MOV audio only",
         path_ref.display()
     )))
 }
@@ -481,7 +475,7 @@ mod tests {
     }
 
     #[test]
-    fn test_native_isobmff_probe_and_parse_media_without_ffprobe() {
+    fn test_native_isobmff_probe_and_parse_media() {
         use rust_motion_media_container::{Mp4Muxer, Mp4MuxerOptions};
         use rust_motion_media_core::{
             AudioCodecId, AudioTrackConfig, ColorDescription, ContainerMuxer, EncodedPacket,

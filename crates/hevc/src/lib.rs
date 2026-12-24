@@ -101,7 +101,7 @@ impl Plane {
             Plane::U16(v) => v[i],
         }
     }
-    /// Raw bytes as written by ffmpeg `rawvideo` (8-bit, or 16-bit little endian).
+    /// Raw planar bytes, as in a `rawvideo` file (8-bit, or 16-bit little endian).
     pub fn to_le_bytes(&self) -> Vec<u8> {
         match self {
             Plane::U8(v) => v.clone(),

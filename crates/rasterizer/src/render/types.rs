@@ -89,9 +89,6 @@ pub enum EncoderBackend {
     /// Force the built-in encoder: pure-Rust H.264 + streaming MP4 muxer, plus VideoToolbox
     /// H.264/HEVC on macOS. Needs no external program.
     Native,
-    /// Retained for API compatibility; FFmpeg subprocess support has been removed and selecting
-    /// this variant returns an error.
-    Ffmpeg,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -381,7 +378,7 @@ pub struct PipeConfig {
     pub codec: VideoCodec,
     /// Hardware acceleration mode for video encoding.
     pub hw_accel: HwAccel,
-    /// Encoder backend selection (`Auto` or `Native` built-in encoder; `Ffmpeg` returns an error).
+    /// Encoder backend selection (`Auto` or `Native`; both use the built-in encoder).
     pub encoder_backend: EncoderBackend,
     /// Audio tracks mixed and trimmed to the rendered video duration.
     pub audio_tracks: Vec<AudioTrack>,

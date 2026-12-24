@@ -1,10 +1,10 @@
-// Exercises built-in MP4/H.264/AAC media integration without external FFmpeg tools.
+// Exercises the built-in MP4/H.264/AAC media integration.
 // the committed-fixture tests below, which read H.264 with the built-in decoder.
 
 /// H.264 + AAC MP4 source decoded by the built-in H.264 decoder; the output is validated with the
-/// built-in MP4 probe, so no FFmpeg is involved.
+/// built-in MP4 probe.
 #[test]
-fn native_h264_fixture_source_is_decoded_and_re_encoded_without_ffmpeg() {
+fn native_h264_fixture_source_is_decoded_and_re_encoded() {
     let source = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/h264_aac_64x64_5fps.mp4"
@@ -41,10 +41,9 @@ fn native_h264_fixture_source_is_decoded_and_re_encoded_without_ffmpeg() {
     assert_eq!((probe.width, probe.height), (64, 64));
 }
 
-// Generates the H.264 + AAC source with FFmpeg and cross-checks the output with FFprobe.
 #[cfg(all(target_os = "macos", feature = "metal"))]
 #[tokio::test]
-async fn cli_metal_backend_renders_zero_copy_hevc_mp4_without_ffmpeg() {
+async fn cli_metal_backend_renders_zero_copy_hevc_mp4() {
     use rust_motion_cli::{execute_render_command, RenderBackend, RenderCodec, RenderRequest};
 
     let temp_dir = tempfile::tempdir().unwrap();

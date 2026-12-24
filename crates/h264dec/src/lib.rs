@@ -69,7 +69,7 @@ pub struct Picture {
 }
 
 impl Picture {
-    /// The raw planar YUV 4:2:0 bytes as written by `ffmpeg -f rawvideo -pix_fmt yuv420p`.
+    /// The raw planar YUV 4:2:0 bytes (`yuv420p`).
     pub fn to_yuv420(&self) -> Vec<u8> {
         let mut v = Vec::with_capacity(self.y.len() + self.u.len() + self.v.len());
         v.extend_from_slice(&self.y);

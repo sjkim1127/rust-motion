@@ -117,9 +117,9 @@ impl TinySkiaBackend {
         &self.security
     }
 
-    /// Stop all idle persistent FFmpeg decoder processes immediately.
+    /// Drop all idle cached video decoders immediately.
     ///
-    /// Decoders are also stopped automatically when the backend is dropped.
+    /// Decoders are also dropped together with the backend.
     pub fn shutdown_media(&self) {
         self.videos.shutdown();
     }

@@ -1,5 +1,5 @@
-//! Synthetic files: a small OP1a writer (enough of ST 377-1 to exercise the demuxer without
-//! ffmpeg) and robustness checks.
+//! Synthetic files: a small OP1a writer (enough of ST 377-1 to exercise the demuxer) and
+//! robustness checks.
 
 use crate::*;
 

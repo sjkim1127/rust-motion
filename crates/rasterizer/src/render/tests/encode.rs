@@ -97,7 +97,7 @@ fn failed_render_preserves_existing_output() {
 }
 
 #[test]
-fn native_h264_streaming_pipe_renders_valid_faststart_mp4_without_ffmpeg() {
+fn native_h264_streaming_pipe_renders_valid_faststart_mp4() {
     let temp = unique_temp_dir("native_h264_mp4");
     std::fs::create_dir_all(&temp).unwrap();
     let output = temp.join("native.mp4");
@@ -206,7 +206,7 @@ fn native_h264_respects_cancellation_and_rejects_unsupported_inputs() {
 }
 
 #[test]
-fn native_mp4_mixes_and_encodes_audio_tracks_without_ffmpeg() {
+fn native_mp4_mixes_and_encodes_audio_tracks() {
     let temp = unique_temp_dir("native_av_mux");
     std::fs::create_dir_all(&temp).unwrap();
 

@@ -53,7 +53,7 @@ pub fn get_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "asset_import",
-            description: "Register a local media file inside the server's media root so clips can use it. Images and videos are checked to decode (video needs FFmpeg); audio is only checked to exist. SVG is not supported. Requires a project.",
+            description: "Register a local media file inside the server's media root so clips can use it. Images and videos are checked to decode (video must be a codec the built-in decoders read); audio is only checked to exist. SVG is not supported. Requires a project.",
             input_schema: json!({
                 "type": "object",
                 "properties": {

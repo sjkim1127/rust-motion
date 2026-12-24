@@ -34,8 +34,6 @@ fn test_cli_doctor_json_output() {
         serde_json::from_str(&stdout).expect("doctor output must be valid JSON");
 
     assert!(val.get("ok").is_some());
-    assert!(val.get("ffmpeg").is_some());
-    assert!(val["ffmpeg"]["available"].is_boolean());
     assert!(val.get("temp_dir").is_some());
     assert!(val["temp_dir"]["writable"].as_bool().unwrap_or(false));
     assert!(val.get("supported_codecs").is_some());

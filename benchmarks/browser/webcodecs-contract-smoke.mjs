@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
-import { readFile, rm } from 'node:fs/promises';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 
 const require = createRequire(new URL('../remotion/package.json', import.meta.url));
 const { chromium } = require('playwright-core');
@@ -33,38 +32,18 @@ function findBrowserExecutable() {
 }
 
 const executablePath = process.env.CHROME_PATH ?? findBrowserExecutable();
-const run = promisify(execFile);
-const audioFixturePath = `/tmp/rust-motion-webcodecs-audio-${process.pid}.m4a`;
-const webmFixturePath = `/tmp/rust-motion-webcodecs-video-${process.pid}.webm`;
-const webmVp8FixturePath = `/tmp/rust-motion-webcodecs-vp8-${process.pid}.webm`;
-const webmAv1FixturePath = `/tmp/rust-motion-webcodecs-av1-${process.pid}.webm`;
-const webmAudioFixturePath = `/tmp/rust-motion-webcodecs-audio-${process.pid}.webm`;
-const webmAvFixturePath = `/tmp/rust-motion-webcodecs-av-${process.pid}.webm`;
-await run(process.env.FFMPEG_PATH ?? 'ffmpeg', [
-  '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1',
-  '-c:a', 'aac', '-b:a', '96k', '-ar', '48000', '-ac', '1', '-f', 'ipod', '-y', audioFixturePath,
-]);
-await run(process.env.FFMPEG_PATH ?? 'ffmpeg', [
-  '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=24:duration=1',
-  '-c:v', 'libvpx-vp9', '-crf', '35', '-b:v', '0', '-an', '-y', webmFixturePath,
-]);
-await run(process.env.FFMPEG_PATH ?? 'ffmpeg', [
-  '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=24:duration=1',
-  '-c:v', 'libvpx', '-crf', '35', '-b:v', '0', '-an', '-y', webmVp8FixturePath,
-]);
-await run(process.env.FFMPEG_PATH ?? 'ffmpeg', [
-  '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=24:duration=1',
-  '-c:v', 'libsvtav1', '-crf', '45', '-preset', '12', '-an', '-y', webmAv1FixturePath,
-]);
-await run(process.env.FFMPEG_PATH ?? 'ffmpeg', [
-  '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1',
-  '-c:a', 'libopus', '-b:a', '64k', '-ar', '48000', '-ac', '1', '-vn', '-y', webmAudioFixturePath,
-]);
-await run(process.env.FFMPEG_PATH ?? 'ffmpeg', [
-  '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=24:duration=1',
-  '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-map', '0:v', '-map', '1:a',
-  '-c:v', 'libvpx-vp9', '-crf', '35', '-b:v', '0', '-c:a', 'libopus', '-b:a', '64k', '-shortest', '-y', webmAvFixturePath,
-]);
+// Rust Motion does not write these formats, so whoever runs the test supplies the files.
+// benchmarks/README.md lists what each one must contain.
+const fixtureDir = process.env.RUST_MOTION_WEBCODECS_FIXTURES;
+if (!fixtureDir) {
+  throw new Error('set RUST_MOTION_WEBCODECS_FIXTURES to the directory with the fixtures (see benchmarks/README.md)');
+}
+const audioFixturePath = join(fixtureDir, 'audio.m4a');
+const webmFixturePath = join(fixtureDir, 'vp9.webm');
+const webmVp8FixturePath = join(fixtureDir, 'vp8.webm');
+const webmAv1FixturePath = join(fixtureDir, 'av1.webm');
+const webmAudioFixturePath = join(fixtureDir, 'opus.webm');
+const webmAvFixturePath = join(fixtureDir, 'vp9-opus.webm');
 const browser = await chromium.launch({
   ...(executablePath ? { executablePath } : {}),
   headless: true,
@@ -622,10 +601,4 @@ try {
   console.log(JSON.stringify({ status: 'ok', ...result }));
 } finally {
   await browser.close();
-  await rm(audioFixturePath, { force: true });
-  await rm(webmFixturePath, { force: true });
-  await rm(webmVp8FixturePath, { force: true });
-  await rm(webmAv1FixturePath, { force: true });
-  await rm(webmAudioFixturePath, { force: true });
-  await rm(webmAvFixturePath, { force: true });
 }

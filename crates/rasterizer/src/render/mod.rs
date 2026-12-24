@@ -25,7 +25,7 @@
 //! [`native_h264`] the built-in encoder sink and [`audio`] the native audio mixer. Everything
 //! public is re-exported here, so existing `render::Item` paths keep working.
 
-use crate::backend::{FrameConfig, FrameSink, RasterError, RasterizerBackend};
+use crate::backend::{FrameConfig, FrameSink, RasterError, RasterizerBackend, NOT_BUILT_IN};
 use crate::scene::{AudioTrack, Scene};
 use crate::security::MediaSecurityPolicy;
 use image::RgbaImage;

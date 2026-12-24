@@ -17,7 +17,7 @@ Rust Motion is designed to be executed headlessly in untrusted environments (e.g
 - When rendering media assets (images, audio, video, fonts, SVGs), paths are checked against allowed sandbox roots (`--sandbox-root` / `--media-root`).
 - By default, the sandbox root is restricted to the script or project directory.
 - Relative paths attempting path traversal (`../`) or symlink escaping outside allowed roots are rejected with exit code `4` (`EXIT_VALIDATION_ERROR`).
-- Under a sandbox, the built-in MP4 reader and audio decoders open only the file named by the scene. The optional `ffmpeg-cli` subprocess backend has been removed ([ADR 0007](../adr/0007-remove-ffmpeg-cli.md)), so FFmpeg and FFprobe are never invoked.
+- Under a sandbox, the built-in MP4 reader and audio decoders open only the file named by the scene. No external media program is started.
 - Permissive mode (`--permissive`) disables filesystem isolation and is strictly opt-in for trusted local development.
 
 ### 1.3 Remote Asset Fetching

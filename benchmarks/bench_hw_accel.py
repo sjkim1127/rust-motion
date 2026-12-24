@@ -1,29 +1,14 @@
 #!/usr/bin/env python3
 """
-Hardware Acceleration Benchmark: Apple VideoToolbox vs CPU libx264 / libx265.
+Hardware Acceleration Benchmark: Apple VideoToolbox vs the CPU encoder.
 Compares encode throughput (FPS), total render time, and file size across resolutions.
 """
 
 import time
 import os
 import json
-import subprocess
 from pathlib import Path
 import rust_motion
-
-def get_codec_info(file_path):
-    try:
-        cmd = [
-            "ffprobe", "-v", "error", "-select_streams", "v:0",
-            "-show_entries", "stream=codec_name,width,height,bit_rate",
-            "-of", "json", str(file_path)
-        ]
-        out = subprocess.check_output(cmd, stderr=subprocess.DEVNULL)
-        info = json.loads(out)
-        stream = info.get("streams", [{}])[0]
-        return stream.get("codec_name", "unknown")
-    except Exception:
-        return "unknown"
 
 def run_test(name, fn, output_path, total_frames):
     if os.path.exists(output_path):
@@ -35,15 +20,13 @@ def run_test(name, fn, output_path, total_frames):
     
     fps = total_frames / elapsed if elapsed > 0 else 0
     size_mb = os.path.getsize(output_path) / (1024 * 1024) if os.path.exists(output_path) else 0
-    actual_codec = get_codec_info(output_path)
     
-    print(f"| {name:<35} | {elapsed:>6.3f}s | {fps:>7.1f} FPS | {size_mb:>6.2f} MB | {actual_codec:<10} |")
+    print(f"| {name:<35} | {elapsed:>6.3f}s | {fps:>7.1f} FPS | {size_mb:>6.2f} MB |")
     return {
         "name": name,
         "elapsed": elapsed,
         "fps": fps,
-        "size_mb": size_mb,
-        "codec": actual_codec
+        "size_mb": size_mb
     }
 
 def main():
@@ -58,11 +41,11 @@ def main():
     # 1. 1080p 60 frames (HelloWorld)
     print("### Test 1: 1080p (1920x1080, 60 frames, HelloWorld)")
     print("-" * 85)
-    print(f"| {'Configuration':<35} | {'Time':>7} | {'Speed':>11} | {'Size':>9} | {'FFmpeg Codec':<10} |")
+    print(f"| {'Configuration':<35} | {'Time':>7} | {'Speed':>11} | {'Size':>9} |")
     print("-" * 85)
 
     sw_1080 = run_test(
-        "1080p H.264 Software (libx264)",
+        "1080p H.264 Software",
         lambda: rust_motion.render(
             "HelloWorld",
             out_dir / "sw_1080.mp4",
@@ -116,11 +99,11 @@ def main():
     if script_path.exists():
         print("### Test 2: 4K Ultra HD (3840x2160, 60 frames, Cinematic Motion Graphics)")
         print("-" * 85)
-        print(f"| {'Configuration':<35} | {'Time':>7} | {'Speed':>11} | {'Size':>9} | {'FFmpeg Codec':<10} |")
+        print(f"| {'Configuration':<35} | {'Time':>7} | {'Speed':>11} | {'Size':>9} |")
         print("-" * 85)
 
         sw_4k = run_test(
-            "4K H.264 Software (libx264)",
+            "4K H.264 Software",
             lambda: rust_motion.render_script(
                 script_path,
                 out_dir / "sw_4k.mp4",
@@ -153,7 +136,7 @@ def main():
 
         # 3. 4K HEVC / H.265 Test (HEVC software is notorious for high CPU load)
         sw_4k_hevc = run_test(
-            "4K HEVC Software (libx265)",
+            "4K HEVC Software",
             lambda: rust_motion.render_script(
                 script_path,
                 out_dir / "sw_4k_hevc.mp4",

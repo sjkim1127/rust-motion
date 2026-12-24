@@ -1,8 +1,7 @@
 # Codec and container support
 
-Rust Motion encodes and decodes media with code that ships in the binary. FFmpeg and FFprobe are **not**
-required and are never started; the optional `ffmpeg-cli` backend has been removed
-([ADR 0007](../adr/0007-remove-ffmpeg-cli.md)).
+Rust Motion encodes and decodes media with code that ships in the binary. No external media program is
+required or started.
 
 This page lists what Rust Motion supports. A format that is not listed as supported fails with an error
 that names the limitation; it is never replaced silently by another codec.
@@ -27,8 +26,7 @@ Notes on the built-in encoders:
   byte, including alpha. It accepts odd dimensions, fails if `--audio` or the scene supplies an audio
   track, and always uses the built-in encoder. The format is specified in
   [RMLC v1](../specifications/rmlc-v1.md) and described in ADR 0004. External players cannot open
-  `.rmlc` files yet: an FFmpeg libavformat demuxer and libavcodec decoder patch is prepared in
-  [`contrib/ffmpeg/`](../../contrib/ffmpeg/README.md) and has not been upstreamed.
+  `.rmlc` files.
 - The mixed audio track is stereo, 48 kHz, 192 kbit/s AAC-LC. The pure-Rust AAC encoder uses long blocks only
   (no TNS, PNS, LTP, SBR or psychoacoustic model). Its output carries the usual AAC priming delay of 1024
   samples and no edit list, so a player may start the audio about 21 ms late. The AudioToolbox encoder on

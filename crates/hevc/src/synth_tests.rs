@@ -588,7 +588,7 @@ fn as_u8(p: &crate::Plane) -> &[u8] {
     p.as_u8().expect("8-bit output")
 }
 
-/// Compare with ffmpeg's decode of the same stream (skipped when ffmpeg is absent).
+/// Decode a synthetic stream and compare it with the pictures it was built from.
 fn run(name: &str, tiles: Tiles, pcm_lf_disabled: bool, segments: Vec<Segment>) {
     let (stream, expect) = sequence(&tiles, pcm_lf_disabled, segments);
     if let Ok(d) = std::env::var("HEVC_SYNTH_DUMP") {

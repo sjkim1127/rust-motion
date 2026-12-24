@@ -1,10 +1,8 @@
-# Performance acceptance
+# Benchmarks
 
-Rust Motion should beat Remotion on the corresponding workload while preserving
-output. These benchmarks run the real Remotion implementation with its caches
-enabled. Each script saves raw samples and exits unsuccessfully if output checks
-fail or the measured median does not beat Remotion. Performance gates belong on
-an otherwise idle machine; they are not timing assertions in ordinary unit tests.
+Older measurement scripts and their raw results. None of them runs in CI. Current performance
+tooling is the per-crate micro-benchmarks and the `gpu_profile` A/B of the **Benchmark** workflow.
+Run timings on an otherwise idle machine; they are not assertions in ordinary tests.
 
 ## Spring kernel
 
@@ -35,21 +33,13 @@ Numerical validation includes 810 vendored spring samples, 48 settling durations
 and 2,700 comparisons against iterative physics spanning damping regimes,
 frame rates, and fractional steps, with a 1e-9 tolerance.
 
-## Native export versus browser rendering
+## Browser rendering
+
+The browser scripts use the pinned npm packages under `benchmarks/remotion`:
 
 ```sh
 npm ci --prefix benchmarks/remotion --ignore-scripts --no-audit --no-fund
-cargo build --locked --release -p rust-motion-composition --example render_bench
-(cd benchmarks/remotion && npm install)
-IMAGE_FORMAT=png node benchmarks/remotion/render-bench.mjs
-IMAGE_FORMAT=jpeg node benchmarks/remotion/render-bench.mjs
 ```
-
-The default Chrome path is the macOS application path. Set `CHROME_PATH` to use
-another Chrome installation. Set `REPEATS` to change the default three measured
-renders. Output media and browser bundles go under `target/remotion-benchmark-*`.
-Pinned npm versions and their lockfile are isolated under `benchmarks/remotion`;
-production Rust Motion gains no Node dependency.
 
 ### Three.js lifecycle smoke test
 
@@ -63,63 +53,13 @@ node benchmarks/browser/three-lifecycle-smoke.mjs
 ```
 
 The native 3D emission path can be measured independently of rasterization
-and FFmpeg with:
+and encoding with:
 
 ```sh
 cargo run --locked --release -p rust-motion-composition --example mesh3d_bench
 ```
 
-Both scene definitions render 32 opaque moving rectangles at 1280x720, 30 fps,
-180 frames, using the same spring parameters. Each uses four render workers,
-H.264, CRF 18, and the fast x264 preset. Rust Motion encodes with its built-in
-encoder (`ffmpeg-cli` has been removed; see ADR 0007). Remotion keeps its own
-compositor libraries via `binariesDirectory`.
-
-One warmup render per engine is excluded. Chromium is reused, and bundling and
-browser startup are reported separately rather than charged to Remotion's timed
-renders. Native timings include process startup and encoding. Render order
-alternates. The PNG path compares lossless intermediate frames; the JPEG path
-uses Remotion's JPEG screenshot default and therefore permits an additional
-lossy stage. JPEG can also mark H.264 output as full range (`yuvj420p`).
-
-Output gates compare eight PNG frames byte-for-byte after RGBA decoding, verify
-both MP4s contain all 180 frames at the expected dimensions/rate/codec, and
-compare every decoded video frame. SSIM comparisons normalize the output color
-range to limited-range YUV420P; every frame must score at least 0.995. The first
-PNG measurement had SSIM 1.0 on all 180 frames. Checks and raw timings are saved
-in `render-*.json`. These are warm-export scene benchmarks, not a comparison of
-all product features, browser startup, or compile/bundle time.
-
-## Interpretation
-
-Two lossless PNG snapshots are committed. Both pass the pixel and SSIM gates above.
-
-| Snapshot | Machine | Remotion | Rust Motion median | Remotion median | Ratio |
-|---|---|---|---|---|---|
-| `render-png-gha-ubuntu24.json` | GitHub-hosted `ubuntu-24.04`, AMD EPYC 7763, 4 vCPU | 4.0.547 | 1.288 s | 16.949 s | 13.16× |
-| `render-png-first.json` | Apple M4 Pro | 4.0.495 | 2.192 s | 11.041 s | 5.04× |
-
-The first is the median of 5 warm runs per engine (about 2% spread) and records
-its commit and runner image; the second is the median of 3. They differ in
-machine and Remotion version, so the gap between the ratios is not attributable
-to either one alone. Neither is a production latency budget: use a fresh run on
-the target machine when making a performance claim.
-
-To reproduce the hosted-runner numbers, run the **Benchmark** workflow from the
-Actions tab (or push a `bench/<name>` branch) and download the artifact.
-
-`render-bench.mjs` writes each run to `render-<format>.json`, but
-`benchmarks/render-*.json` is gitignored, so a fresh run is not part of the
-repository. Force-add a result (`git add -f`) when it should back a number in
-the docs, then update the quoted figures; `python3 benchmarks/check_claims.py`
-fails when a documented ratio does not match the snapshot it cites.
-
-This scene does not exercise media decoding or audio, and its browser SVG/CSS
-effects are only a representative subset of complex filters. The recorded
-paired 1080p result is available in `cyberpunk-bench-result.json`; it measured
-1.57x Native speedup on the tested M4 Pro batch. Extend the paired scenes and
-output gates before generalizing that result to other workloads. A kernel or
-scene speedup must not be presented as the same speedup for every export.
+### Transport measurements
 
 To measure the persistent Three.js/Chromium transport under the same 1280x720,
 180-frame workload, start the Studio Vite app and run:
@@ -191,44 +131,30 @@ visibility with:
 node benchmarks/browser/media-sync-smoke.mjs
 ```
 
-The measured M4 Pro batch produced a 10.951s median (16.44 fps equivalent),
-compared with 11.041s for the paired Remotion export. This is approximately
-1.01x, or parity; it is not comparable to the native 5.04x result because the
-Browser backend intentionally pays the Chromium/WebGL cost for ecosystem
-compatibility.
+### WebCodecs contract smoke test
 
-## The 3-Axis Battle Benchmark Suite
+`node benchmarks/browser/webcodecs-contract-smoke.mjs` reads six input files from the directory
+named by `RUST_MOTION_WEBCODECS_FIXTURES`. Rust Motion does not write these formats, so bring your
+own, each about one second long:
 
-Run the full end-to-end battle benchmark against Remotion measuring memory footprint, 1080p complex VFX/typography, and cloud serverless costs:
+| File | Content |
+|---|---|
+| `audio.m4a` | AAC, 48 kHz, mono |
+| `vp9.webm` | VP9 video, 160x90, 24 fps |
+| `vp8.webm` | VP8 video, 160x90, 24 fps |
+| `av1.webm` | AV1 video, 160x90, 24 fps |
+| `opus.webm` | Opus audio only, 48 kHz, mono |
+| `vp9-opus.webm` | the VP9 video and Opus audio together |
+
+## Memory profiling
 
 ```sh
-python3 benchmarks/run_battle.py
+cargo build --locked --release -p rust-motion-composition --example render_bench
+# Peak RSS of a command and its whole process tree.
+python3 benchmarks/profile_memory.py -o mem_result.json -- target/release/examples/render_bench target/test.mp4 4
 ```
 
-### 1. Real-Time Memory (RSS) Profiling
-```sh
-# Profile any render command across its entire process tree (including Chromium workers):
-python3 benchmarks/profile_memory.py -o mem_result.json -- target/release/examples/cyberpunk_bench target/test.mp4 4
-```
-
-### 2. 1080p Cyberpunk VFX & Typography Benchmark
-```sh
-# Rust Motion native 1080p VFX:
-target/release/examples/cyberpunk_bench target/cyberpunk.mp4 4
-
-# Remotion 1080p VFX (Node.js + Chrome required):
-node benchmarks/remotion/render-cyberpunk-bench.mjs
-```
-
-### 3. Serverless Cost & Docker Footprint Calculator
-```sh
-# Calculate AWS Lambda batch costs for 10k & 100k videos:
-python3 benchmarks/cost_calculator.py
-```
-
-See `benchmarks/BATTLE_REPORT.md` for the latest comprehensive battle report.
-
-### OrbStack/Linux container validation
+## OrbStack/Linux container validation
 
 The native Docker image must be built with the Linux multi-stage Dockerfile;
 do not copy `target/release/rust-motion` from macOS or Windows into the image.
@@ -241,7 +167,7 @@ sh benchmarks/docker/smoke.sh
 ```
 
 The smoke test renders 16 native H.264 frames inside the container and checks
-the resulting MP4 with `ffprobe`. Set `IMAGE`, `PLATFORM`, or `OUT_DIR` to
+the resulting MP4 with `rust-motion probe`. Set `IMAGE`, `PLATFORM`, or `OUT_DIR` to
 test another image, architecture, or output directory.
 From the repository root, OrbStack or Docker can build and execute it with:
 
@@ -250,46 +176,4 @@ docker build -f benchmarks/docker/Dockerfile.rust-motion -t rust-motion:local .
 docker run --rm rust-motion:local render --help
 ```
 
-The builder compiles `rust-motion-cli` against musl inside Linux with the built-in codecs; no FFmpeg package is required.
-
-
-## Native buffer and export pipeline comparison
-
-`compare-render-pipeline.py` alternates immutable before/after release binaries
-on the same machine, with one excluded warmup and five measured runs. It covers
-720p/1080p/4K CPU frame generation, a 1080p vignette frame, the 720p spring export,
-and the 1080p Cyberpunk export. Compile time and validation are excluded.
-
-Before changing the renderer, build and save the three examples:
-
-```sh
-cargo build --locked --release -p rust-motion-rasterizer --example raster_bench \
-  -p rust-motion-core --example render_bench --example cyberpunk_bench
-mkdir -p target/render-speed/before
-cp target/release/examples/{raster_bench,render_bench,cyberpunk_bench} target/render-speed/before/
-```
-
-After changing the renderer, rebuild and copy the same executables to
-`target/render-speed/pipelined`, then run:
-
-```sh
-python3 benchmarks/compare-render-pipeline.py \
-  --before target/render-speed/before --after target/render-speed/pipelined \
-  --output benchmarks/render-pipeline-result.json
-```
-
-Every measured raster run checks all 24 RGBA frame hashes against the baseline.
-Both exports must preserve the decoded bytes and order of all 180 video frames.
-The report records executable SHA-256 hashes, every timing sample, and medians.
-`render-buffer-transfer.json` isolates the buffer-transfer change.
-`render-pipeline-loaded.json` records an exploratory run affected by an unrelated
-Rust compilation; its export times are not an idle-machine baseline.
-
-The CPU backend now transfers its pixel allocation to the output image and
-avoids clearing memory already zeroed by `Pixmap::new`. The pipe renderer issues
-a replacement render as soon as an ordered frame is written. Its in-flight
-output-frame limit remains the configured concurrency, including frames waiting
-for order and the frame being written. Per-node scratch surfaces and FFmpeg's
-own buffers are additional, as before. Tests exercise out-of-order completion,
-render/write overlap, the frame limit, cancellation, write/render errors, and
-worker-panic propagation.
+The builder compiles `rust-motion-cli` against musl inside Linux with the built-in codecs.

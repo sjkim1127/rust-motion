@@ -117,7 +117,8 @@ pub use vfx::{
 };
 
 pub use backend::{
-    BackendCapabilities, BackendRenderStats, FrameConfig, FrameSink, RasterError, RasterizerBackend,
+    BackendCapabilities, BackendRenderStats, FrameConfig, FrameSink, RasterError,
+    RasterizerBackend, NOT_BUILT_IN,
 };
 pub use font::{
     built_in_font_source, create_rounded_text_box, create_rounded_text_box_from_measurements,
@@ -134,12 +135,10 @@ pub use frame_cache::{
 };
 pub use render::{
     make_cancel_signal, render_all_frames, render_frame_timed, render_parallel,
-    render_still_fallible, render_still_fallible_scaled, render_to_ffmpeg_pipe,
-    render_to_ffmpeg_pipe_fallible, render_to_video, render_to_video_fallible,
-    render_web_to_ffmpeg_pipe_fallible, render_web_to_video_fallible, save_frame, CancelSignal,
-    EncoderBackend, EncodingProgress, HwAccel, NativeRenderConfig, PipeConfig,
-    RenderCancellationToken, RenderControl, RenderDiagnostics, RenderProgress, StillImageFormat,
-    VideoCodec,
+    render_still_fallible, render_still_fallible_scaled, render_to_video, render_to_video_fallible,
+    render_web_to_video_fallible, save_frame, CancelSignal, EncoderBackend, EncodingProgress,
+    HwAccel, NativeRenderConfig, PipeConfig, RenderCancellationToken, RenderControl,
+    RenderDiagnostics, RenderProgress, StillImageFormat, VideoCodec,
 };
 pub use web::{
     WebFrameDriftReport, WebFrameRequest, WebFrameResponse, WebFrameTiming, WebTimeEvent,
