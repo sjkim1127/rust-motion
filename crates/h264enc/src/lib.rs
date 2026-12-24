@@ -69,7 +69,7 @@ use transform::QuantTables;
 /// Encoder errors.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("invalid dimensions {0}x{1} (must be even and non-zero)")]
+    #[error("invalid dimensions {0}x{1} (width and height must be even and from 2 to 16384)")]
     InvalidDimensions(u32, u32),
     #[error("invalid frame rate {0}/{1}")]
     InvalidFrameRate(u32, u32),
@@ -1278,4 +1278,17 @@ fn jobs_stride_y(mbw: usize) -> usize {
 
 fn jobs_stride_c(mbw: usize) -> usize {
     mbw * 8 + 2 * CHROMA_PAD
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_oversized_picture_is_rejected_with_the_size_limit() {
+        let Err(error) = Encoder::new(EncoderConfig::new(20000, 20000, 30, 1)) else {
+            panic!("a 20000x20000 picture must be rejected");
+        };
+        assert!(error.to_string().contains("16384"), "{error}");
+    }
 }

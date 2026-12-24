@@ -279,3 +279,101 @@ fn native_videotoolbox_renders_h264_and_hevc() {
 
     std::fs::remove_dir_all(temp).unwrap();
 }
+
+#[test]
+fn a_sink_on_its_own_thread_gets_every_frame_in_order() {
+    let producer = std::thread::current().id();
+    let mut received = Vec::new();
+    let mut sink = |frame: u32, rgba: &[u8]| {
+        assert_ne!(std::thread::current().id(), producer);
+        received.push((frame, rgba.to_vec()));
+        Ok(())
+    };
+    consume_on_thread(&mut sink, |forward| {
+        let mut pixels = vec![0u8; 8];
+        for frame in 0..20 {
+            // The producer reuses its buffer, as a mapped readback does.
+            pixels.fill(frame as u8);
+            forward.consume(frame, &pixels)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let expected: Vec<_> = (0..20).map(|frame| (frame, vec![frame as u8; 8])).collect();
+    assert_eq!(received, expected);
+}
+
+#[test]
+fn a_failing_sink_stops_the_producer_and_reports_its_error() {
+    let mut sink = |frame: u32, _: &[u8]| match frame {
+        2 => Err(RasterError::ImageEncode("disk full".into())),
+        _ => Ok(()),
+    };
+    let mut produced = 0;
+    let error = consume_on_thread(&mut sink, |forward| {
+        for frame in 0..1000 {
+            forward.consume(frame, &[0; 4])?;
+            produced += 1;
+        }
+        Ok(())
+    })
+    .unwrap_err();
+    assert!(error.to_string().contains("disk full"), "{error}");
+    assert!(
+        produced < 10,
+        "{produced} frames produced after the failure"
+    );
+}
+
+#[test]
+fn a_failing_producer_is_reported_after_its_frames_are_consumed() {
+    let mut consumed = 0;
+    let mut sink = |_: u32, _: &[u8]| {
+        consumed += 1;
+        Ok(())
+    };
+    let error = consume_on_thread(&mut sink, |forward| {
+        forward.consume(0, &[0; 4])?;
+        Err(RasterError::Scene("bad scene".into()))
+    })
+    .unwrap_err();
+    assert!(error.to_string().contains("bad scene"), "{error}");
+    assert_eq!(consumed, 1);
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+fn a_gpu_frame_is_consumed_off_the_render_thread_only_when_asked() {
+    let Ok(backend) = crate::wgpu_backend::WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping sink thread test");
+        return;
+    };
+    struct ThreadSink(Vec<std::thread::ThreadId>);
+    impl FrameSink for ThreadSink {
+        fn consume(&mut self, _frame: u32, _rgba: &[u8]) -> Result<(), RasterError> {
+            self.0.push(std::thread::current().id());
+            Ok(())
+        }
+    }
+    let config = PipeConfig::new(16, 16, 30.0, 2, "unused.mp4");
+    let here = std::thread::current().id();
+    for own_thread in [false, true] {
+        let mut sink = ThreadSink(Vec::new());
+        super::pipe::render_frames_into_sink(
+            &backend,
+            &config,
+            &|frame| Ok::<_, RasterError>(solid_scene(Color::rgb(20, 120, 200))(frame)),
+            1,
+            16,
+            16,
+            30.0,
+            2,
+            std::time::Instant::now(),
+            own_thread,
+            &mut sink,
+        )
+        .unwrap();
+        assert_eq!(sink.0.len(), 2);
+        assert_eq!(sink.0.iter().all(|id| *id == here), !own_thread);
+    }
+}

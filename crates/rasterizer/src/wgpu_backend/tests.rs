@@ -4431,6 +4431,98 @@ fn fallback_breakdown_counts_whole_frame_fallbacks_by_category() {
 }
 
 #[test]
+fn strict_gpu_mode_reports_a_missing_asset_as_itself() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping strict GPU missing asset test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let cfg = FrameConfig::new(64, 64, 0, 30.0);
+    let image = SceneNode::Image {
+        src: "/nonexistent/rust-motion-missing.png".into(),
+        x: 0.0,
+        y: 0.0,
+        w: 32.0,
+        h: 32.0,
+        fit: crate::scene::ImageFit::Fill,
+        opacity: 1.0,
+    };
+    let group = |opacity: f32, child: &SceneNode| SceneNode::Group {
+        transform: Default::default(),
+        opacity,
+        children: vec![child.clone()],
+    };
+    let layer = |opacity: f32, filters: Vec<crate::scene::SceneFilter>| SceneNode::Layer {
+        opacity,
+        blend_mode: crate::scene::BlendMode::Normal,
+        clip: None,
+        mask: None,
+        mask_mode: crate::scene::MaskMode::Alpha,
+        filters,
+        shadow: None,
+        children: vec![image.clone()],
+    };
+    let rect = SceneNode::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 16.0,
+        h: 16.0,
+        fill: Color::rgb(15, 22, 38),
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 0.0,
+    };
+    let wide_blur = vec![crate::scene::SceneFilter::BoxBlur { radius: 2001.0 }];
+    let text = SceneNode::Text {
+        x: 4.0,
+        y: 24.0,
+        content: "missing".into(),
+        font_size: 20.0,
+        color: Color::rgb(240, 240, 240),
+        font_weight: 400,
+        font_sources: vec!["/nonexistent/rust-motion-missing.ttf".into()],
+    };
+    let cases = [
+        ("top", vec![image.clone()]),
+        ("font", vec![text.clone()]),
+        ("font in a group", vec![rect.clone(), group(0.5, &text)]),
+        ("group", vec![group(1.0, &image)]),
+        ("beside a group", vec![image.clone(), group(0.5, &rect)]),
+        ("in a layer", vec![rect.clone(), layer(0.5, Vec::new())]),
+        ("in a CPU layer", vec![rect.clone(), layer(1.0, wide_blur)]),
+        (
+            "beside a CPU layer",
+            vec![
+                image.clone(),
+                cpu_only_layer(8.0, 8.0, 24.0, Color::rgb(65, 195, 240)),
+            ],
+        ),
+    ];
+
+    let mut wrong = Vec::new();
+    for (name, nodes) in cases {
+        let scene = Scene { nodes };
+        let mut check = |path: &str, result: Result<(), RasterError>| {
+            let message = result.expect_err("a missing asset must fail").to_string();
+            if !message.contains("rust-motion-missing") || message.contains("strict GPU mode") {
+                wrong.push(format!("{name} via {path}: {message}"));
+            }
+        };
+        check("render_frame", gpu.render_frame(&scene, &cfg).map(drop));
+        check(
+            "render_stream",
+            gpu.render_stream(
+                1,
+                &|_| Ok(scene.clone()),
+                &|_| cfg.clone(),
+                &mut |_: u32, _: &[u8]| Ok(()),
+            ),
+        );
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
 fn strict_gpu_mode_refuses_cpu_fallback_and_cpu_islands() {
     let Ok(gpu) = WgpuBackend::new() else {
         println!("GPU backend unavailable; skipping strict GPU mode test");

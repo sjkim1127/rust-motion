@@ -182,6 +182,13 @@ pub trait RasterizerBackend: Send + Sync {
         false
     }
 
+    /// Whether [`Self::render_stream`] hands every frame to
+    /// [`FrameSink::consume`] and never asks the sink for hardware pixel
+    /// buffers. Such a sink may run on another thread than the rendering.
+    fn streams_host_frames(&self) -> bool {
+        false
+    }
+
     /// Render a sequence of frames in streaming fashion with internal pipelining.
     #[allow(clippy::type_complexity)]
     fn render_stream(

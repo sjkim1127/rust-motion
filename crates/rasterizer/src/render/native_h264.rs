@@ -343,6 +343,11 @@ impl<'a> NativeH264FrameSink<'a> {
         Ok(())
     }
 
+    /// Whether this sink encodes on the CPU, not on a hardware encoder.
+    pub(super) fn encodes_on_cpu(&self) -> bool {
+        matches!(self.encoder, NativeVideoEncoderImpl::PureRustH264(_))
+    }
+
     pub(super) fn finish(mut self) -> Result<(), RasterError> {
         match &mut self.encoder {
             NativeVideoEncoderImpl::PureRustH264(enc) => {

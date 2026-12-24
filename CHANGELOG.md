@@ -106,6 +106,7 @@
 
 ### Changed
 
+- **`wgpu` renders while the software H.264 encoder works**: the encoder now runs on a thread of its own, so it encodes one frame while the next is drawn. On an Apple M4 Pro, 300 frames of `examples/fission-demo` at 1080p went from 4.52 to 3.50 ms per frame (median of 8 paired runs, 0.75 to 0.89 of the old time), using about 0.4 s more CPU time. 4K and 8K renders and hardware encoders are not faster, and hardware encoders keep the single thread. In `--profile` output, `video_encode` of a `wgpu` software encode now measures handing the frame over, including any wait for the encoder.
 - **Colour adjustments are hundreds to thousands of times faster on the CPU renderer.** `Curves`, `Levels` and the other adjustment filters were evaluated one pixel at a time, with a heap allocation and a rebuild of their lookup tables for each pixel. Pixels are now adjusted in blocks, with the same output; dithered `Gradient Map` and `Color Lookup` are unchanged. `cargo bench -p rust-motion-rasterizer --bench micro -- adjustment_360p` (a 640x360 layer, Apple M4 Pro, three alternating runs) went from 741–844 ms to 1.36–1.40 ms per frame for `Curves` and from 5.1–5.8 s to 1.67–1.74 ms for `Levels`.
 - **Still images are much faster on the CPU renderer.** A resized image is now kept for later frames (within the image cache byte budget) instead of being resized again for every frame, and images drawn at full opacity on whole pixels are composited directly. The pixels are unchanged. `cargo bench -p rust-motion-rasterizer --bench micro -- images_1080p` (twelve 400x300 images on a 1080p frame, one thread, Apple M4 Pro, three alternating runs) went from 44.0–44.6 ms to 2.14–2.16 ms per frame for opaque images and from 44.4–44.5 ms to 2.39–2.41 ms for images with transparency. Most of the remaining time in this benchmark is looking up its `data:` URIs.
 - Text in the built-in typeface with a weight other than 400 is drawn with real lighter or heavier letters. Until now, bold text was the regular font thickened by one to three pixels, which filled the gaps in Hangul syllables and looked weak at large sizes. Bold text in font files is unchanged.
@@ -127,6 +128,8 @@
 
 ### Fixed
 
+- **Strict GPU mode and broken scenes**: a scene that no renderer can draw, such as one naming a font file that does not exist, was reported as GPU-unsupported content. The error now says what is wrong with the scene.
+- **H.264 size limit**: a picture larger than 16384 pixels on a side was rejected with "must be even and non-zero". The message now states the limit.
 - **Audio visualizers on `wgpu`**: the outlines were cut off at the edges of the node, soft edges and translucent fills were too dark, and two visualizers of one sound and size showed the same picture, whatever their colours or styles. They now match the CPU, also under a turned or scaled group and before the audio starts, which used to send the frame to the CPU.
 - **Retimed video on `wgpu`**: a `Video` with a `time_remap`, `FrameBlend` or `PixelMotion` showed the source frame at its unmapped time, with no blending. The GPU now picks and mixes frames as the CPU does.
 - **GIF and Lottie playback on `wgpu`**: a GIF played once with `Unmount` sent every frame after its end to the CPU, as did a negative time or a playback rate of zero or less.
