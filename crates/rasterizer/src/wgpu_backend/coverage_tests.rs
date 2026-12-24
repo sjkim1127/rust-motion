@@ -1115,6 +1115,24 @@ fn photo_filter_variants() -> Vec<FilterParams> {
     ] {
         variants.push(FilterParams::Crystallize { cell_size, seed });
     }
+    for kind in [ExtrudeType::Blocks, ExtrudeType::Pyramids] {
+        for (size, depth, level_based, solid_front, mask_incomplete) in [
+            (2.0, 30.0, false, false, false),
+            (7.0, 255.0, true, false, true),
+            (16.0, 60.0, false, true, false),
+            (255.0, 1.0, true, false, false),
+        ] {
+            variants.push(FilterParams::Extrude {
+                kind,
+                size,
+                depth,
+                level_based,
+                solid_front,
+                mask_incomplete,
+                seed: 5,
+            });
+        }
+    }
     variants
 }
 
@@ -1222,21 +1240,19 @@ fn gpu_facet_breaks_variance_ties_like_the_cpu() {
     }
 }
 
-/// A Crystallize cell whose point is off the canvas takes the mean of its
-/// pixels, which only shows where the content reaches the edges.
-#[test]
-fn gpu_crystallize_averages_cells_whose_point_is_off_the_canvas() {
+/// Compares a photo filter over content that covers the whole canvas, where
+/// the filters that work in cells read up to and beyond its edges.
+fn assert_full_canvas_parity(params: Vec<FilterParams>) {
     let Ok(gpu) = WgpuBackend::new() else {
-        println!("GPU backend unavailable; skipping Crystallize parity test");
+        println!("GPU backend unavailable; skipping full canvas parity test");
         return;
     };
     let gpu = gpu.with_strict_gpu(true);
     let cpu = crate::tiny_skia_backend::TinySkiaBackend::headless();
     let config = FrameConfig::new(163, 107, 0, 30.0);
-    for (cell_size, seed) in [(9.0, 1), (23.0, 5), (64.5, 2), (80.0, 9), (400.0, 4)] {
-        let mut scene = filtered(SceneFilter::PhotoFilter(Box::new(
-            FilterParams::Crystallize { cell_size, seed },
-        )));
+    for params in params {
+        let label = format!("{params:?}");
+        let mut scene = filtered(SceneFilter::PhotoFilter(Box::new(params)));
         if let Some(SceneNode::Layer { children, .. }) = scene.nodes.first_mut() {
             // The tiles stretched over the whole canvas.
             *children = colour_tiles()
@@ -1266,8 +1282,40 @@ fn gpu_crystallize_averages_cells_whose_point_is_off_the_canvas() {
             .zip(expected.as_raw())
             .filter(|(a, b)| a.abs_diff(**b) > 1)
             .count();
-        assert_eq!(off, 0, "cell {cell_size}, seed {seed}: {off} bytes differ");
+        assert_eq!(off, 0, "{label}: {off} bytes differ");
     }
+}
+
+/// A Crystallize cell whose point is off the canvas takes the mean of its
+/// pixels, which only shows where the content reaches the edges.
+#[test]
+fn gpu_crystallize_averages_cells_whose_point_is_off_the_canvas() {
+    assert_full_canvas_parity(
+        [(9.0, 1), (23.0, 5), (64.5, 2), (80.0, 9), (400.0, 4)]
+            .map(|(cell_size, seed)| FilterParams::Crystallize { cell_size, seed })
+            .to_vec(),
+    );
+}
+
+/// Blocks hide each other and lean over the edges of the canvas, where the
+/// cells are cut short.
+#[test]
+fn gpu_extrude_matches_the_cpu_up_to_the_edges() {
+    let block = |size, depth, level_based, mask_incomplete| FilterParams::Extrude {
+        kind: ExtrudeType::Blocks,
+        size,
+        depth,
+        level_based,
+        solid_front: false,
+        mask_incomplete,
+        seed: 11,
+    };
+    assert_full_canvas_parity(vec![
+        block(2.0, 255.0, false, false),
+        block(9.0, 255.0, true, false),
+        block(23.0, 200.0, false, true),
+        block(64.0, 255.0, false, false),
+    ]);
 }
 
 /// Relight's blur and the distance between its height samples grow with the
@@ -1372,7 +1420,7 @@ fn photo_filters_that_still_use_the_cpu() {
             )
         })
         .collect();
-    assert_cpu_list(cases, &["Extrude", "Lens Blur", "Oil Paint"]);
+    assert_cpu_list(cases, &["Lens Blur", "Oil Paint"]);
 }
 
 // Sample parameters, as in the filter tests of `rust-motion-algo`.

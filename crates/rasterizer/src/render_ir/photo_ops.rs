@@ -5,10 +5,10 @@
 
 use rust_motion_algo::{
     blur_weights, gauss_box_weights, motion_blur_taps, shape_blur_spans, BlurQuality, BlurShape,
-    DiffuseMode, Distribution, FieldPin, FilterParams, HsbModel, Image, IrisPin, LensType, Light,
-    LightKind, MezzotintType, PolarMode, Preserve, RadialMethod, RadialQuality, RippleSize,
-    SmartBlurMode, SpherizeMode, TextureChannel, TileFill, UndefinedAreas, WaveType, WindMethod,
-    ZigZagStyle,
+    DiffuseMode, Distribution, ExtrudeType, FieldPin, FilterParams, HsbModel, Image, IrisPin,
+    LensType, Light, LightKind, MezzotintType, PolarMode, Preserve, RadialMethod, RadialQuality,
+    RippleSize, SmartBlurMode, SpherizeMode, TextureChannel, TileFill, UndefinedAreas, WaveType,
+    WindMethod, ZigZagStyle,
 };
 
 fn edge_code(undefined: UndefinedAreas) -> f32 {
@@ -323,6 +323,48 @@ pub(crate) fn crystallize_values(values: &[f32], width: u32, height: u32) -> (Ve
     (all, cells)
 }
 
+/// The kind of Extrude (`extrude.wgsl`): `[kind, cell, reach, depth, flags,
+/// seed halves]`, with the flags of pyramids (1), heights from brightness (2),
+/// solid front faces (4) and masked incomplete blocks (8).
+pub(crate) const EXTRUDE_KIND: f32 = 48.0;
+
+#[allow(clippy::too_many_arguments)]
+fn extrude(
+    kind: ExtrudeType,
+    size: f32,
+    depth: f32,
+    level_based: bool,
+    solid_front: bool,
+    mask_incomplete: bool,
+    seed: u32,
+) -> Vec<f32> {
+    let flags = u32::from(kind == ExtrudeType::Pyramids)
+        + 2 * u32::from(level_based)
+        + 4 * u32::from(solid_front)
+        + 8 * u32::from(mask_incomplete);
+    let mut values = vec![
+        EXTRUDE_KIND,
+        size.clamp(2.0, 255.0).round(),
+        depth.clamp(0.0, 255.0) * 0.25,
+        depth.clamp(1.0, 255.0),
+        flags as f32,
+    ];
+    values.extend(seed_halves(seed));
+    values
+}
+
+/// What `extrude.wgsl` reads for a `width` × `height` canvas: the parameters,
+/// half the diagonal, `0` and every byte as the `f32` the CPU reads it as.
+pub(crate) fn extrude_values(values: &[f32], width: u32, height: u32) -> Vec<f32> {
+    let mut all = values.to_vec();
+    let half_diagonal = ((width as f32).hypot(height as f32) / 2.0).max(1.0);
+    // The zero is read at run time to keep the shader compiler from fusing
+    // the CPU's `f32` operations.
+    all.extend([half_diagonal, 0.0]);
+    all.extend((0..=255_u8).map(|byte| f32::from(byte) / 255.0));
+    all
+}
+
 /// The widest histogram window; Photoshop's dialogs stop at 500.
 const MAX_WINDOW_REACH: f32 = 1000.0;
 
@@ -456,6 +498,23 @@ pub(crate) fn encode_photo_filter(params: &FilterParams) -> Option<Vec<f32>> {
         }
         FilterParams::FindEdges => vec![4.0],
         FilterParams::Facet => facet(),
+        FilterParams::Extrude {
+            kind,
+            size,
+            depth,
+            level_based,
+            solid_front,
+            mask_incomplete,
+            seed,
+        } => extrude(
+            kind,
+            size,
+            depth,
+            level_based,
+            solid_front,
+            mask_incomplete,
+            seed,
+        ),
         FilterParams::Crystallize { cell_size, seed } => crystallize(cell_size, seed)?,
         FilterParams::ReduceNoise {
             strength,

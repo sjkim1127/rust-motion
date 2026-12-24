@@ -9,7 +9,7 @@ use wgpu::util::DeviceExt;
 /// Every formula mirrors `tiny_skia_backend::filters`, which works on 8-bit
 /// premultiplied pixels and rounds after each filter.
 use crate::render_ir::photo_ops::{
-    crystallize_values, relight_values, SEPARABLE_BLUR_KIND, VARIABLE_BLUR_LEVELS,
+    crystallize_values, extrude_values, relight_values, SEPARABLE_BLUR_KIND, VARIABLE_BLUR_LEVELS,
 };
 
 const COLOR_WGSL: &str = r#"
@@ -794,6 +794,8 @@ pub(crate) enum ColorKernel {
     ReduceNoise,
     /// Crystallize (`crystallize.wgsl`).
     Crystallize,
+    /// Extrude (`extrude.wgsl`).
+    Extrude,
 }
 
 /// The settings and the blur of each level in the values of a variable blur,
@@ -855,6 +857,8 @@ pub(crate) struct ColorPipelines {
     crystallize_bind_group_layout: wgpu::BindGroupLayout,
     crystallize_sum: wgpu::ComputePipeline,
     crystallize_fill: wgpu::ComputePipeline,
+    extrude_cells: wgpu::ComputePipeline,
+    extrude_draw: wgpu::ComputePipeline,
 }
 
 impl ColorPipelines {
@@ -1038,6 +1042,12 @@ impl ColorPipelines {
         let crystallize_layout = pipeline_layout(&crystallize_bind_group_layout);
         let crystallize_sum = pipeline_with(&crystallize_layout, &crystallize_shader, "cs_sum");
         let crystallize_fill = pipeline_with(&crystallize_layout, &crystallize_shader, "cs_fill");
+        let extrude_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rust_motion_extrude_shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("extrude.wgsl").into()),
+        });
+        let extrude_cells = pipeline_with(&rows_layout, &extrude_shader, "cs_cells");
+        let extrude_draw = pipeline_with(&sharpen_layout, &extrude_shader, "cs_draw");
         let channel_table = pipeline(&shader, "cs_channel_table");
         let point_color = pipeline(&shader, "cs_point_color");
         let photo_layout = pipeline_layout(&bind_group_layout);
@@ -1075,6 +1085,8 @@ impl ColorPipelines {
             crystallize_bind_group_layout,
             crystallize_sum,
             crystallize_fill,
+            extrude_cells,
+            extrude_draw,
         }
     }
 }
@@ -1298,6 +1310,62 @@ impl WgpuBackend {
                         &uniforms,
                         &storage,
                         None,
+                    ),
+                    squares,
+                );
+                return;
+            }
+            ColorKernel::Extrude => {
+                let side = values.get(1).copied().unwrap_or(2.0).max(1.0) as u32;
+                let [columns, rows] = [width.div_ceil(side), height.div_ceil(side)];
+                let storage = buffer(
+                    "compute_extrude_values",
+                    bytemuck_cast(&extrude_values(values, width, height)),
+                    wgpu::BufferUsages::STORAGE,
+                );
+                let cells = self
+                    .ctx
+                    .device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some("compute_extrude_cells"),
+                        size: wgpu::Extent3d {
+                            width: columns,
+                            // The colours of the cells, then their blocks.
+                            height: 2 * rows,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: ROWS_FORMAT,
+                        usage: wgpu::TextureUsages::STORAGE_BINDING
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    })
+                    .create_view(&wgpu::TextureViewDescriptor::default());
+                dispatch_groups(
+                    &pipelines.extrude_cells,
+                    bind_group_for(
+                        device,
+                        &pipelines.rows_bind_group_layout,
+                        src_view,
+                        &cells,
+                        &uniforms,
+                        &storage,
+                        None,
+                    ),
+                    [columns.div_ceil(8), rows.div_ceil(8)],
+                );
+                dispatch_groups(
+                    &pipelines.extrude_draw,
+                    bind_group_for(
+                        device,
+                        &pipelines.sharpen_bind_group_layout,
+                        src_view,
+                        dst_view,
+                        &uniforms,
+                        &storage,
+                        Some(&cells),
                     ),
                     squares,
                 );
