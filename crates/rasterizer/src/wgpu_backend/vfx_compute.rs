@@ -745,27 +745,21 @@ struct DisplacementUniforms {
     _pad1: f32,
 }
 
-pub(crate) struct VfxComputePipelines {
+pub(crate) struct VfxBasicPipelines {
     pub(crate) radial_blur_pipeline: wgpu::ComputePipeline,
     pub(crate) motion_blur_pipeline: wgpu::ComputePipeline,
     pub(crate) lens_correction_pipeline: wgpu::ComputePipeline,
     pub(crate) optical_glow_extract_pipeline: wgpu::ComputePipeline,
-    pub(crate) optical_glow_acc_pipeline: wgpu::ComputePipeline,
-    pub(crate) optical_glow_blend_pipeline: wgpu::ComputePipeline,
-    pub(crate) displacement_map_pipeline: wgpu::ComputePipeline,
     pub(crate) film_grain_pipeline: wgpu::ComputePipeline,
     pub(crate) halation_extract_pipeline: wgpu::ComputePipeline,
     pub(crate) halation_blur_pipeline: wgpu::ComputePipeline,
-    pub(crate) halation_blend_pipeline: wgpu::ComputePipeline,
 }
 
-impl VfxComputePipelines {
+impl VfxBasicPipelines {
     pub(crate) fn new(
         device: &wgpu::Device,
         cache: Option<&wgpu::PipelineCache>,
         basic_layout: &wgpu::PipelineLayout,
-        dual_bgl: &wgpu::BindGroupLayout,
-        storage_bgl: &wgpu::BindGroupLayout,
     ) -> Self {
         let basic_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rust_motion_vfx_basic_shader"),
@@ -781,7 +775,42 @@ impl VfxComputePipelines {
                 cache,
             })
         };
+        Self {
+            radial_blur_pipeline: make_basic("compute_radial_blur_pipeline", "cs_radial_blur"),
+            motion_blur_pipeline: make_basic("compute_motion_blur_pipeline", "cs_motion_blur"),
+            lens_correction_pipeline: make_basic(
+                "compute_lens_correction_pipeline",
+                "cs_lens_correction",
+            ),
+            optical_glow_extract_pipeline: make_basic(
+                "compute_optical_glow_extract_pipeline",
+                "cs_optical_glow_extract",
+            ),
+            film_grain_pipeline: make_basic("compute_film_grain_pipeline", "cs_film_grain"),
+            halation_extract_pipeline: make_basic(
+                "compute_halation_extract_pipeline",
+                "cs_halation_extract",
+            ),
+            halation_blur_pipeline: make_basic(
+                "compute_halation_blur_pipeline",
+                "cs_halation_blur",
+            ),
+        }
+    }
+}
 
+pub(crate) struct VfxDualPipelines {
+    pub(crate) optical_glow_acc_pipeline: wgpu::ComputePipeline,
+    pub(crate) optical_glow_blend_pipeline: wgpu::ComputePipeline,
+    pub(crate) halation_blend_pipeline: wgpu::ComputePipeline,
+}
+
+impl VfxDualPipelines {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
+        dual_bgl: &wgpu::BindGroupLayout,
+    ) -> Self {
         let dual_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rust_motion_vfx_dual_shader"),
             source: wgpu::ShaderSource::Wgsl(VFX_DUAL_WGSL.into()),
@@ -801,37 +830,7 @@ impl VfxComputePipelines {
                 cache,
             })
         };
-
-        let dm_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("rust_motion_displacement_shader"),
-            source: wgpu::ShaderSource::Wgsl(DISPLACEMENT_WGSL.into()),
-        });
-        let dm_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("displacement_pipeline_layout"),
-            bind_group_layouts: &[storage_bgl],
-            push_constant_ranges: &[],
-        });
-        let displacement_map_pipeline =
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("compute_displacement_map_pipeline"),
-                layout: Some(&dm_layout),
-                module: &dm_shader,
-                entry_point: "cs_displacement_map",
-                compilation_options: Default::default(),
-                cache,
-            });
-
         Self {
-            radial_blur_pipeline: make_basic("compute_radial_blur_pipeline", "cs_radial_blur"),
-            motion_blur_pipeline: make_basic("compute_motion_blur_pipeline", "cs_motion_blur"),
-            lens_correction_pipeline: make_basic(
-                "compute_lens_correction_pipeline",
-                "cs_lens_correction",
-            ),
-            optical_glow_extract_pipeline: make_basic(
-                "compute_optical_glow_extract_pipeline",
-                "cs_optical_glow_extract",
-            ),
             optical_glow_acc_pipeline: make_dual(
                 "compute_optical_glow_acc_pipeline",
                 "cs_optical_glow_acc",
@@ -840,22 +839,36 @@ impl VfxComputePipelines {
                 "compute_optical_glow_blend_pipeline",
                 "cs_optical_glow_blend",
             ),
-            displacement_map_pipeline,
-            film_grain_pipeline: make_basic("compute_film_grain_pipeline", "cs_film_grain"),
-            halation_extract_pipeline: make_basic(
-                "compute_halation_extract_pipeline",
-                "cs_halation_extract",
-            ),
-            halation_blur_pipeline: make_basic(
-                "compute_halation_blur_pipeline",
-                "cs_halation_blur",
-            ),
             halation_blend_pipeline: make_dual(
                 "compute_halation_blend_pipeline",
                 "cs_halation_blend",
             ),
         }
     }
+}
+
+pub(crate) fn create_displacement_pipeline(
+    device: &wgpu::Device,
+    cache: Option<&wgpu::PipelineCache>,
+    storage_bgl: &wgpu::BindGroupLayout,
+) -> wgpu::ComputePipeline {
+    let dm_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("rust_motion_displacement_shader"),
+        source: wgpu::ShaderSource::Wgsl(DISPLACEMENT_WGSL.into()),
+    });
+    let dm_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("displacement_pipeline_layout"),
+        bind_group_layouts: &[storage_bgl],
+        push_constant_ranges: &[],
+    });
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("compute_displacement_map_pipeline"),
+        layout: Some(&dm_layout),
+        module: &dm_shader,
+        entry_point: "cs_displacement_map",
+        compilation_options: Default::default(),
+        cache,
+    })
 }
 
 impl WgpuBackend {
@@ -869,7 +882,7 @@ impl WgpuBackend {
         height: u32,
         label: &'static str,
         uniform: &T,
-        pick: impl FnOnce(&VfxComputePipelines) -> &wgpu::ComputePipeline,
+        pick: impl FnOnce(&VfxBasicPipelines) -> &wgpu::ComputePipeline,
     ) {
         let uniform_buf = self
             .ctx
@@ -903,7 +916,7 @@ impl WgpuBackend {
         let vfx = self
             .ctx
             .compute
-            .vfx(&self.ctx.device, self.ctx.pipeline_cache());
+            .vfx_basic(&self.ctx.device, self.ctx.pipeline_cache());
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some(label),
             timestamp_writes: None,
@@ -924,16 +937,16 @@ impl WgpuBackend {
         height: u32,
         label: &'static str,
         uniform: &T,
-        pick: impl FnOnce(&VfxComputePipelines) -> &wgpu::ComputePipeline,
+        pick: impl FnOnce(&VfxDualPipelines) -> &wgpu::ComputePipeline,
     ) {
-        let am = self
+        let dual_bgl = self
             .ctx
             .compute
-            .apply_mask(&self.ctx.device, self.ctx.pipeline_cache());
+            .apply_mask_bind_group_layout(&self.ctx.device);
         let vfx = self
             .ctx
             .compute
-            .vfx(&self.ctx.device, self.ctx.pipeline_cache());
+            .vfx_dual(&self.ctx.device, self.ctx.pipeline_cache());
         let uniform_buf = self
             .ctx
             .device
@@ -947,7 +960,7 @@ impl WgpuBackend {
             .device
             .create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
-                layout: &am.bind_group_layout,
+                layout: dual_bgl,
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -1238,20 +1251,17 @@ impl WgpuBackend {
                 contents: bytemuck_cast(words),
                 usage: wgpu::BufferUsages::STORAGE,
             });
-        let lut3d = self
+        let storage_bgl = self.ctx.compute.lut3d_bind_group_layout(&self.ctx.device);
+        let pipeline = self
             .ctx
             .compute
-            .lut3d(&self.ctx.device, self.ctx.pipeline_cache());
-        let vfx = self
-            .ctx
-            .compute
-            .vfx(&self.ctx.device, self.ctx.pipeline_cache());
+            .vfx_displacement(&self.ctx.device, self.ctx.pipeline_cache());
         let bg = self
             .ctx
             .device
             .create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("compute_displacement_bg"),
-                layout: &lut3d.bind_group_layout,
+                layout: storage_bgl,
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -1275,7 +1285,7 @@ impl WgpuBackend {
             label: Some("compute_displacement_map"),
             timestamp_writes: None,
         });
-        pass.set_pipeline(&vfx.displacement_map_pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &bg, &[]);
         pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
     }

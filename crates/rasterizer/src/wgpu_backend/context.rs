@@ -140,6 +140,8 @@ pub(crate) struct GpuContext {
     /// 1x1 texture, also bound as the backdrop when no draw reads one.
     pub(crate) dummy_image_view: wgpu::TextureView,
     pub(crate) default_sampler: wgpu::Sampler,
+    /// Shared bilinear sampler reused by uploaded images and videos.
+    pub(crate) linear_sampler: wgpu::Sampler,
     pub(crate) dummy_image_bg: wgpu::BindGroup,
     _default_path_mask_texture: wgpu::Texture,
     _default_path_mask_view: wgpu::TextureView,
@@ -453,6 +455,12 @@ impl GpuContext {
         let dummy_image_view =
             dummy_image_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let dummy_image_sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+        let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("shared_linear_sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         let dummy_image_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("dummy_image_bg"),
             layout: &image_layout,
@@ -544,6 +552,7 @@ impl GpuContext {
             _dummy_image_texture: dummy_image_texture,
             dummy_image_view,
             default_sampler: dummy_image_sampler,
+            linear_sampler,
             dummy_image_bg,
             _default_path_mask_texture: default_path_mask_texture,
             _default_path_mask_view: default_path_mask_view,

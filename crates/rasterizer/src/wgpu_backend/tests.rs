@@ -8131,3 +8131,166 @@ fn gpu_colour_filters_render_natively() {
 fn gpu_colour_filters_after_a_blur_render_natively() {
     assert_cases_native(&[crate::scene::SceneFilter::Blur { sigma: 1.5 }]);
 }
+
+#[test]
+fn non_text_gpu_frame_skips_text_atlas_upload() {
+    let gpu = WgpuBackend::new().expect("GPU adapter");
+    let cfg = FrameConfig::new(128, 128, 0, 30.0);
+    let rect_scene = Scene {
+        nodes: vec![SceneNode::Rect {
+            x: 8.0,
+            y: 8.0,
+            w: 64.0,
+            h: 64.0,
+            fill: Color::rgb(255, 80, 40),
+            stroke: None,
+            stroke_width: 0.0,
+            corner_radius: 4.0,
+        }],
+    };
+    gpu.render_frame(&rect_scene, &cfg).expect("rect frame");
+    assert_eq!(gpu.text_atlas_upload_bytes(), 0);
+    assert_eq!(gpu.text_atlas_cache_misses(), 0);
+
+    let text_scene = Scene {
+        nodes: vec![SceneNode::Text {
+            x: 8.0,
+            y: 40.0,
+            content: "Hi".into(),
+            font_size: 24.0,
+            color: Color::WHITE,
+            font_weight: 400,
+            font_sources: Vec::new(),
+        }],
+    };
+    gpu.render_frame(&text_scene, &cfg).expect("text frame");
+    assert!(gpu.text_atlas_upload_bytes() > 0);
+}
+
+#[test]
+fn wgpu_backend_shares_image_cache_with_fallback() {
+    let gpu = WgpuBackend::new().expect("GPU adapter");
+    assert!(Arc::ptr_eq(&gpu.image_cache, &gpu.fallback.image_cache()));
+    let resized = gpu.with_image_cache_bytes(1024 * 1024);
+    assert!(Arc::ptr_eq(
+        &resized.image_cache,
+        &resized.fallback.image_cache()
+    ));
+}
+
+#[test]
+fn offscreen_layer_direct_resolve_skips_slot_resolve_texture() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping direct resolve test");
+        return;
+    };
+    let scene = Scene {
+        nodes: vec![SceneNode::Layer {
+            opacity: 0.9,
+            blend_mode: crate::scene::BlendMode::Normal,
+            clip: None,
+            mask: None,
+            mask_mode: crate::scene::MaskMode::Alpha,
+            filters: vec![crate::scene::SceneFilter::Blur { sigma: 3.0 }],
+            shadow: None,
+            children: vec![SceneNode::Rect {
+                x: 16.0,
+                y: 16.0,
+                w: 96.0,
+                h: 64.0,
+                fill: Color::rgb(240, 160, 40),
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: 4.0,
+            }],
+        }],
+    };
+    let cfg = FrameConfig::new(128, 96, 0, 30.0);
+    gpu.render_frame(&scene, &cfg).expect("blur layer frame");
+    let pool = gpu.layer_resources.lock().unwrap();
+    if let Some(slot) = pool.get(&(128, 96)) {
+        assert!(
+            slot.lock().unwrap().existing_resolve().is_none(),
+            "direct resolve into DAG surface must not allocate slot.resolve"
+        );
+    }
+}
+
+#[test]
+fn rows_pass_matches_cpu_for_sharpen_blur_and_mosaic() {
+    use rust_motion_algo::{BlurQuality, FilterParams, SmartBlurMode};
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping rows precision test");
+        return;
+    };
+    let cpu = TinySkiaBackend::headless();
+    let cfg = FrameConfig::new(128, 96, 0, 30.0);
+    let cases: Vec<(&str, FilterParams)> = vec![
+        ("gaussian_blur", FilterParams::GaussianBlur { radius: 4.5 }),
+        ("mosaic", FilterParams::Mosaic { cell_size: 7.0 }),
+        ("high_pass", FilterParams::HighPass { radius: 3.0 }),
+        (
+            "unsharp_mask_120_no_threshold",
+            FilterParams::UnsharpMask {
+                amount: 120.0,
+                radius: 2.5,
+                threshold: 0.0,
+            },
+        ),
+        (
+            "unsharp_mask_120_threshold",
+            FilterParams::UnsharpMask {
+                amount: 120.0,
+                radius: 2.5,
+                threshold: 4.0,
+            },
+        ),
+        (
+            "smart_sharpen_100",
+            FilterParams::SmartSharpen {
+                amount: 100.0,
+                radius: 2.0,
+                reduce_noise: 0.3,
+            },
+        ),
+        (
+            "smart_blur_normal",
+            FilterParams::SmartBlur {
+                radius: 3.0,
+                threshold: 20.0,
+                quality: BlurQuality::Low,
+                mode: SmartBlurMode::Normal,
+            },
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, params) in cases {
+        let scene = Scene {
+            nodes: vec![plain_layer(
+                1.0,
+                crate::scene::BlendMode::Normal,
+                vec![crate::scene::SceneFilter::PhotoFilter(Box::new(params))],
+                colour_filter_content(),
+            )],
+        };
+        let expected = cpu.render_frame(&scene, &cfg).unwrap();
+        let actual = gpu.render_frame(&scene, &cfg).unwrap();
+        let (max, mean) = byte_diff(actual.as_raw(), expected.as_raw());
+        eprintln!("rows precision {name}: max={max} mean={mean:.4}");
+        if name == "unsharp_mask_120_threshold" {
+            // A positive threshold is a step function, so the float rows still flip
+            // single boundary pixels (~1.2 * 4 = 5..7 levels) while keeping mean ~0.
+            if mean > 0.05 || max > 8 {
+                failures.push(format!("{name}: max={max} mean={mean:.4}"));
+            }
+        } else if name == "unsharp_mask_120_no_threshold" {
+            // The float rows differ from the CPU by up to 3 levels here.
+            if max > 3 || mean > 0.05 {
+                failures.push(format!("{name}: max={max} mean={mean:.4}"));
+            }
+        } else if max > 2 {
+            failures.push(format!("{name}: max byte diff {max}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

@@ -613,7 +613,6 @@ struct ApplyMaskUniforms {
 }
 
 pub(crate) struct ApplyMaskPipelines {
-    pub(crate) bind_group_layout: wgpu::BindGroupLayout,
     pub(crate) pipeline: wgpu::ComputePipeline,
 }
 
@@ -658,7 +657,6 @@ fn hash_lut_data(data: &[[f32; 3]]) -> u64 {
 }
 
 pub(crate) struct Lut3dPipelines {
-    pub(crate) bind_group_layout: wgpu::BindGroupLayout,
     pub(crate) pipeline: wgpu::ComputePipeline,
     table_cache: Mutex<Vec<CachedLutTable>>,
 }
@@ -714,6 +712,8 @@ impl Lut3dPipelines {
 pub(crate) struct GpuComputePipelines {
     bind_group_layout: OnceLock<wgpu::BindGroupLayout>,
     pipeline_layout: OnceLock<wgpu::PipelineLayout>,
+    apply_mask_bind_group_layout: OnceLock<wgpu::BindGroupLayout>,
+    lut3d_bind_group_layout: OnceLock<wgpu::BindGroupLayout>,
     basic: OnceLock<BasicComputePipelines>,
     lut3d: OnceLock<Lut3dPipelines>,
     color: OnceLock<super::color::ColorPipelines>,
@@ -721,7 +721,9 @@ pub(crate) struct GpuComputePipelines {
     apply_mask: OnceLock<ApplyMaskPipelines>,
     extra_fx: OnceLock<ExtraFxPipelines>,
     photo_fx: OnceLock<PhotoFxPipelines>,
-    vfx: OnceLock<super::vfx_compute::VfxComputePipelines>,
+    vfx_basic: OnceLock<super::vfx_compute::VfxBasicPipelines>,
+    vfx_dual: OnceLock<super::vfx_compute::VfxDualPipelines>,
+    vfx_displacement: OnceLock<wgpu::ComputePipeline>,
     noise: OnceLock<super::noise::GpuNoisePipeline>,
 }
 
@@ -730,6 +732,8 @@ impl GpuComputePipelines {
         Self {
             bind_group_layout: OnceLock::new(),
             pipeline_layout: OnceLock::new(),
+            apply_mask_bind_group_layout: OnceLock::new(),
+            lut3d_bind_group_layout: OnceLock::new(),
             basic: OnceLock::new(),
             lut3d: OnceLock::new(),
             color: OnceLock::new(),
@@ -737,7 +741,9 @@ impl GpuComputePipelines {
             apply_mask: OnceLock::new(),
             extra_fx: OnceLock::new(),
             photo_fx: OnceLock::new(),
-            vfx: OnceLock::new(),
+            vfx_basic: OnceLock::new(),
+            vfx_dual: OnceLock::new(),
+            vfx_displacement: OnceLock::new(),
             noise: OnceLock::new(),
         }
     }
@@ -838,6 +844,56 @@ impl GpuComputePipelines {
             .get_or_init(|| super::color::ColorPipelines::new(device, cache))
     }
 
+    pub(crate) fn lut3d_bind_group_layout(&self, device: &wgpu::Device) -> &wgpu::BindGroupLayout {
+        self.lut3d_bind_group_layout.get_or_init(|| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("compute_lut3d_bgl"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Texture {
+                            multisampled: false,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::StorageTexture {
+                            access: wgpu::StorageTextureAccess::WriteOnly,
+                            format: RENDER_FORMAT,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                ],
+            })
+        })
+    }
+
     pub(crate) fn lut3d(
         &self,
         device: &wgpu::Device,
@@ -848,56 +904,11 @@ impl GpuComputePipelines {
                 label: Some("rust_motion_lut3d_shader"),
                 source: wgpu::ShaderSource::Wgsl(LUT3D_WGSL.into()),
             });
-            let bind_group_layout =
-                device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                    label: Some("compute_lut3d_bgl"),
-                    entries: &[
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 0,
-                            visibility: wgpu::ShaderStages::COMPUTE,
-                            ty: wgpu::BindingType::Texture {
-                                multisampled: false,
-                                view_dimension: wgpu::TextureViewDimension::D2,
-                                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                            },
-                            count: None,
-                        },
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 1,
-                            visibility: wgpu::ShaderStages::COMPUTE,
-                            ty: wgpu::BindingType::StorageTexture {
-                                access: wgpu::StorageTextureAccess::WriteOnly,
-                                format: RENDER_FORMAT,
-                                view_dimension: wgpu::TextureViewDimension::D2,
-                            },
-                            count: None,
-                        },
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 2,
-                            visibility: wgpu::ShaderStages::COMPUTE,
-                            ty: wgpu::BindingType::Buffer {
-                                ty: wgpu::BufferBindingType::Uniform,
-                                has_dynamic_offset: false,
-                                min_binding_size: None,
-                            },
-                            count: None,
-                        },
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 3,
-                            visibility: wgpu::ShaderStages::COMPUTE,
-                            ty: wgpu::BindingType::Buffer {
-                                ty: wgpu::BufferBindingType::Storage { read_only: true },
-                                has_dynamic_offset: false,
-                                min_binding_size: None,
-                            },
-                            count: None,
-                        },
-                    ],
-                });
+            let bind_group_layout = self.lut3d_bind_group_layout(device);
             let lut3d_pipeline_layout =
                 device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: Some("compute_lut3d_pipeline_layout"),
-                    bind_group_layouts: &[&bind_group_layout],
+                    bind_group_layouts: &[bind_group_layout],
                     push_constant_ranges: &[],
                 });
             let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -909,7 +920,6 @@ impl GpuComputePipelines {
                 cache,
             });
             Lut3dPipelines {
-                bind_group_layout,
                 pipeline,
                 table_cache: Mutex::new(Vec::new()),
             }
@@ -938,6 +948,59 @@ impl GpuComputePipelines {
         })
     }
 
+    pub(crate) fn apply_mask_bind_group_layout(
+        &self,
+        device: &wgpu::Device,
+    ) -> &wgpu::BindGroupLayout {
+        self.apply_mask_bind_group_layout.get_or_init(|| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("compute_apply_mask_bgl"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Texture {
+                            multisampled: false,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Texture {
+                            multisampled: false,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::StorageTexture {
+                            access: wgpu::StorageTextureAccess::WriteOnly,
+                            format: RENDER_FORMAT,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                ],
+            })
+        })
+    }
+
     pub(crate) fn apply_mask(
         &self,
         device: &wgpu::Device,
@@ -948,55 +1011,10 @@ impl GpuComputePipelines {
                 label: Some("rust_motion_apply_mask_shader"),
                 source: wgpu::ShaderSource::Wgsl(APPLY_MASK_WGSL.into()),
             });
-            let bind_group_layout =
-                device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                    label: Some("compute_apply_mask_bgl"),
-                    entries: &[
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 0,
-                            visibility: wgpu::ShaderStages::COMPUTE,
-                            ty: wgpu::BindingType::Texture {
-                                multisampled: false,
-                                view_dimension: wgpu::TextureViewDimension::D2,
-                                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                            },
-                            count: None,
-                        },
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 1,
-                            visibility: wgpu::ShaderStages::COMPUTE,
-                            ty: wgpu::BindingType::Texture {
-                                multisampled: false,
-                                view_dimension: wgpu::TextureViewDimension::D2,
-                                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                            },
-                            count: None,
-                        },
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 2,
-                            visibility: wgpu::ShaderStages::COMPUTE,
-                            ty: wgpu::BindingType::StorageTexture {
-                                access: wgpu::StorageTextureAccess::WriteOnly,
-                                format: RENDER_FORMAT,
-                                view_dimension: wgpu::TextureViewDimension::D2,
-                            },
-                            count: None,
-                        },
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 3,
-                            visibility: wgpu::ShaderStages::COMPUTE,
-                            ty: wgpu::BindingType::Buffer {
-                                ty: wgpu::BufferBindingType::Uniform,
-                                has_dynamic_offset: false,
-                                min_binding_size: None,
-                            },
-                            count: None,
-                        },
-                    ],
-                });
+            let bind_group_layout = self.apply_mask_bind_group_layout(device);
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("compute_apply_mask_pipeline_layout"),
-                bind_group_layouts: &[&bind_group_layout],
+                bind_group_layouts: &[bind_group_layout],
                 push_constant_ranges: &[],
             });
             let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -1007,10 +1025,7 @@ impl GpuComputePipelines {
                 compilation_options: Default::default(),
                 cache,
             });
-            ApplyMaskPipelines {
-                bind_group_layout,
-                pipeline,
-            }
+            ApplyMaskPipelines { pipeline }
         })
     }
 
@@ -1074,22 +1089,36 @@ impl GpuComputePipelines {
         })
     }
 
-    pub(crate) fn vfx(
+    pub(crate) fn vfx_basic(
         &self,
         device: &wgpu::Device,
         cache: Option<&wgpu::PipelineCache>,
-    ) -> &super::vfx_compute::VfxComputePipelines {
-        self.vfx.get_or_init(|| {
+    ) -> &super::vfx_compute::VfxBasicPipelines {
+        self.vfx_basic.get_or_init(|| {
             let basic_layout = self.pipeline_layout(device);
-            let dual_bgl = &self.apply_mask(device, cache).bind_group_layout;
-            let storage_bgl = &self.lut3d(device, cache).bind_group_layout;
-            super::vfx_compute::VfxComputePipelines::new(
-                device,
-                cache,
-                basic_layout,
-                dual_bgl,
-                storage_bgl,
-            )
+            super::vfx_compute::VfxBasicPipelines::new(device, cache, basic_layout)
+        })
+    }
+
+    pub(crate) fn vfx_dual(
+        &self,
+        device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> &super::vfx_compute::VfxDualPipelines {
+        self.vfx_dual.get_or_init(|| {
+            let dual_bgl = self.apply_mask_bind_group_layout(device);
+            super::vfx_compute::VfxDualPipelines::new(device, cache, dual_bgl)
+        })
+    }
+
+    pub(crate) fn vfx_displacement(
+        &self,
+        device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> &wgpu::ComputePipeline {
+        self.vfx_displacement.get_or_init(|| {
+            let storage_bgl = self.lut3d_bind_group_layout(device);
+            super::vfx_compute::create_displacement_pipeline(device, cache, storage_bgl)
         })
     }
 
@@ -1318,7 +1347,10 @@ impl WgpuBackend {
             .device
             .create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("compute_apply_mask_bg"),
-                layout: &pipelines.bind_group_layout,
+                layout: self
+                    .ctx
+                    .compute
+                    .apply_mask_bind_group_layout(&self.ctx.device),
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -1637,7 +1669,7 @@ impl WgpuBackend {
             .device
             .create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("compute_lut3d_bg"),
-                layout: &lut3d.bind_group_layout,
+                layout: self.ctx.compute.lut3d_bind_group_layout(&self.ctx.device),
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,

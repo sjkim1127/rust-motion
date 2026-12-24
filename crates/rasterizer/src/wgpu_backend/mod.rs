@@ -89,8 +89,10 @@ pub struct WgpuBackend {
     /// separate from the CPU backend prevents a GPU render from depending on
     /// fallback implementation details while allowing both paths to share
     /// decoded pixels during the transition.
-    image_cache: ImageCache,
-    video_cache: VideoFrameCache,
+    /// Shared with `fallback` so mixed CPU/GPU scenes do not maintain two
+    /// separate decoded image caches or double-decode the same asset.
+    image_cache: Arc<ImageCache>,
+    video_cache: Arc<VideoFrameCache>,
     /// Persistent GPU texture and bind-group cache keyed by the same source
     /// identity as `ImageCache`. Texture uploads therefore happen once per
     /// source, rather than once per rendered frame.
@@ -136,6 +138,8 @@ impl WgpuBackend {
         fallback.set_text_atlas_max_dimension(
             ctx.max_texture_dimension_2d.min(TEXT_ATLAS_MAX_DIMENSION),
         );
+        let image_cache = fallback.image_cache();
+        let video_cache = fallback.video_cache();
         Ok(Self {
             ctx,
             shader_runner,
@@ -148,8 +152,8 @@ impl WgpuBackend {
             plan_cache: Mutex::new(crate::render_ir::PlanCache::default()),
             scheduler: Mutex::new(crate::render_ir::AdaptiveScheduler::new()),
             fallback,
-            image_cache: ImageCache::default(),
-            video_cache: VideoFrameCache::default(),
+            image_cache,
+            video_cache,
             gpu_images: Mutex::new(GpuImageCacheState::new(256 * 1024 * 1024)),
             text_atlas: Mutex::new(None),
             text_atlas_upload_bytes: AtomicU64::new(0),
@@ -427,10 +431,10 @@ impl WgpuBackend {
         self
     }
 
-    /// Configure the image cache used when a scene falls back to CPU.
+    /// Configure the image cache used by both GPU asset loads and CPU fallbacks.
     pub fn with_image_cache_bytes(mut self, max_bytes: usize) -> Self {
         self.fallback = self.fallback.with_image_cache_bytes(max_bytes);
-        self.image_cache = ImageCache::with_max_bytes(max_bytes);
+        self.image_cache = self.fallback.image_cache();
         {
             let mut gpu_images = self
                 .gpu_images
@@ -953,6 +957,7 @@ impl RasterizerBackend for WgpuBackend {
                     shader_suffix: None,
                     readback: true,
                     base: None,
+                    resolve_override: None,
                 })?;
                 let submission_index = submitted.submission_index;
                 let rx = submitted.readback_rx;

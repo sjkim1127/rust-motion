@@ -71,6 +71,7 @@ impl WgpuBackend {
             shader_suffix: None,
             readback: false,
             base: None,
+            resolve_override: None,
         })?;
         let submission_index = submitted.submission_index;
         let rx = submitted.readback_rx;
@@ -83,7 +84,8 @@ impl WgpuBackend {
             gpu_submit_start.elapsed().as_nanos() as u64,
             Ordering::Relaxed,
         );
-        consume(&slot.texture_view, config.width, config.height);
+        let (_, view) = slot.resolve(&self.ctx.device);
+        consume(view, config.width, config.height);
         self.gpu_frame_count.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
@@ -177,7 +179,10 @@ impl WgpuBackend {
                 );
                 consume(
                     queued_frame,
-                    &resources.slot(&self.ctx.device, queued_slot).texture_view,
+                    &resources
+                        .slot(&self.ctx.device, queued_slot)
+                        .resolve(&self.ctx.device)
+                        .1,
                     first.width,
                     first.height,
                 );
@@ -194,6 +199,7 @@ impl WgpuBackend {
                 shader_suffix: None,
                 readback: false,
                 base: None,
+                resolve_override: None,
             })?;
             let submission_index = submitted.submission_index;
             let rx = submitted.readback_rx;
@@ -212,7 +218,10 @@ impl WgpuBackend {
             );
             consume(
                 queued_frame,
-                &resources.slot(&self.ctx.device, queued_slot).texture_view,
+                &resources
+                    .slot(&self.ctx.device, queued_slot)
+                    .resolve(&self.ctx.device)
+                    .1,
                 first.width,
                 first.height,
             );

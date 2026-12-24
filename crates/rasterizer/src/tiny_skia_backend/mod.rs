@@ -26,7 +26,6 @@ use crate::scene::Color;
 use crate::scene::Scene;
 use crate::video_cache::VideoFrameCache;
 use image::RgbaImage;
-#[cfg(feature = "gpu")]
 use std::sync::Arc;
 use tiny_skia::{Pixmap, Transform};
 
@@ -37,8 +36,8 @@ use tiny_skia::{Pixmap, Transform};
 /// Text is rendered using real TTF glyph data via `ab_glyph`.
 pub struct TinySkiaBackend {
     font: FontCache,
-    images: ImageCache,
-    videos: VideoFrameCache,
+    images: Arc<ImageCache>,
+    videos: Arc<VideoFrameCache>,
     gifs: GifFrameCache,
     lotties: crate::lottie_cache::LottieCache,
     audios: crate::audio_cache::AudioCache,
@@ -59,8 +58,8 @@ impl TinySkiaBackend {
     fn from_font(font: FontCache, security: crate::security::MediaSecurityPolicy) -> Self {
         Self {
             font,
-            images: ImageCache::default(),
-            videos: VideoFrameCache::default(),
+            images: Arc::new(ImageCache::default()),
+            videos: Arc::new(VideoFrameCache::default()),
             gifs: GifFrameCache::new(),
             lotties: crate::lottie_cache::LottieCache::default(),
             audios: crate::audio_cache::AudioCache::default(),
@@ -75,8 +74,18 @@ impl TinySkiaBackend {
     /// should share an explicit memory budget with the application. The
     /// default constructors retain the 256 MiB cache budget.
     pub fn with_image_cache_bytes(mut self, max_bytes: usize) -> Self {
-        self.images = ImageCache::with_max_bytes(max_bytes);
+        self.images = Arc::new(ImageCache::with_max_bytes(max_bytes));
         self
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn image_cache(&self) -> Arc<ImageCache> {
+        Arc::clone(&self.images)
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn video_cache(&self) -> Arc<VideoFrameCache> {
+        Arc::clone(&self.videos)
     }
 
     /// Configure the rendered Lottie frame cache budget in bytes.
