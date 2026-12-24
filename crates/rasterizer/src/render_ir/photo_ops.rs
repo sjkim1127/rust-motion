@@ -183,6 +183,71 @@ fn field_blur(pins: &[FieldPin]) -> Option<Vec<f32>> {
     variable_blur(2.0, largest, pins.len(), &values)
 }
 
+/// The kind of Relight (`relight.wgsl`): `[kind, softness, light direction x,
+/// y, z, light colour r, g, b, ambient, intensity]`.
+pub(crate) const RELIGHT_KIND: f32 = 45.0;
+
+#[allow(clippy::too_many_arguments)]
+fn relight(
+    angle: f32,
+    elevation: f32,
+    intensity: f32,
+    ambient: f32,
+    warmth: f32,
+    softness: f32,
+) -> Option<Vec<f32>> {
+    if !intensity.is_finite() || intensity == 0.0 {
+        return Some(vec![COPY_KIND]);
+    }
+    if !(angle.is_finite() && elevation.is_finite() && warmth.is_finite() && softness.is_finite()) {
+        return None;
+    }
+    let (s, c) = angle.to_radians().sin_cos();
+    let up = elevation.clamp(0.0, 90.0).to_radians();
+    let direction = [c * up.cos(), -s * up.cos(), up.sin()];
+    let length = direction.iter().map(|v| v * v).sum::<f32>().sqrt();
+    let direction = if length >= 1e-9 {
+        direction.map(|v| v / length)
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+    let warmth = warmth.clamp(-100.0, 100.0) / 100.0;
+    let colour = if warmth >= 0.0 {
+        [
+            1.0 + 0.15 * warmth,
+            1.0 - 0.05 * warmth,
+            1.0 - 0.25 * warmth,
+        ]
+    } else {
+        let cool = -warmth;
+        [1.0 - 0.20 * cool, 1.0 - 0.10 * cool, 1.0 + 0.15 * cool]
+    };
+    let ambient = if ambient.is_finite() { ambient } else { 0.0 };
+    let mut values = vec![RELIGHT_KIND, softness];
+    values.extend(direction);
+    values.extend(colour);
+    values.push(ambient.clamp(0.0, 100.0) / 100.0);
+    values.push(intensity.clamp(0.0, 100.0) / 100.0);
+    Some(values)
+}
+
+/// What `relight.wgsl` reads for a `width` × `height` canvas, on which the blur
+/// of the shading and the distance between height samples depend: `[reach,
+/// weights..., step, settings...]`.
+pub(crate) fn relight_values(values: &[f32], width: u32, height: u32) -> Vec<f32> {
+    let softness = values.get(1).copied().unwrap_or(1.0);
+    let side = width.min(height).max(1) as f32;
+    // As `rust_motion_algo` sizes them.
+    let sigma = ((softness.clamp(1.0, 100.0) / 100.0) * 0.08 * side).clamp(2.0, 96.0);
+    let step = sigma.round().clamp(1.0, 32.0);
+    let weights = gauss_box_weights(sigma);
+    let mut all = vec![(weights.len() / 2) as f32];
+    all.extend(weights);
+    all.push(step);
+    all.extend(values.iter().skip(2));
+    all
+}
+
 /// The widest histogram window; Photoshop's dialogs stop at 500.
 const MAX_WINDOW_REACH: f32 = 1000.0;
 
@@ -316,6 +381,14 @@ pub(crate) fn encode_photo_filter(params: &FilterParams) -> Option<Vec<f32>> {
         }
         FilterParams::FindEdges => vec![4.0],
         FilterParams::Facet => facet(),
+        FilterParams::Relight {
+            angle,
+            elevation,
+            intensity,
+            ambient,
+            warmth,
+            softness,
+        } => relight(angle, elevation, intensity, ambient, warmth, softness)?,
         FilterParams::TiltShift {
             blur,
             center_x,

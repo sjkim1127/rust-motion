@@ -7,7 +7,7 @@ use wgpu::util::DeviceExt;
 
 /// Every formula mirrors `tiny_skia_backend::filters`, which works on 8-bit
 /// premultiplied pixels and rounds after each filter.
-use crate::render_ir::photo_ops::{SEPARABLE_BLUR_KIND, VARIABLE_BLUR_LEVELS};
+use crate::render_ir::photo_ops::{relight_values, SEPARABLE_BLUR_KIND, VARIABLE_BLUR_LEVELS};
 
 const COLOR_WGSL: &str = r#"
 struct Size {
@@ -785,6 +785,8 @@ pub(crate) enum ColorKernel {
     ShapeBlur,
     /// Tilt-Shift, Iris Blur and Field Blur (`variable.wgsl`).
     VariableBlur,
+    /// Relight (`relight.wgsl`).
+    Relight,
 }
 
 /// The settings and the blur of each level in the values of a variable blur,
@@ -838,6 +840,9 @@ pub(crate) struct ColorPipelines {
     variable_sharp: wgpu::ComputePipeline,
     variable_level: wgpu::ComputePipeline,
     variable_finish: wgpu::ComputePipeline,
+    relight_rows: wgpu::ComputePipeline,
+    relight_columns: wgpu::ComputePipeline,
+    relight_shade: wgpu::ComputePipeline,
 }
 
 impl ColorPipelines {
@@ -982,6 +987,13 @@ impl ColorPipelines {
         let level_layout = pipeline_layout(&level_bind_group_layout);
         let variable_level = pipeline_with(&level_layout, &variable_shader, "cs_level");
         let variable_finish = pipeline(&variable_shader, "cs_finish");
+        let relight_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rust_motion_relight_shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("relight.wgsl").into()),
+        });
+        let relight_rows = pipeline_with(&rows_layout, &relight_shader, "cs_rows");
+        let relight_columns = pipeline_with(&rows_layout, &relight_shader, "cs_columns");
+        let relight_shade = pipeline_with(&sharpen_layout, &relight_shader, "cs_shade");
         let channel_table = pipeline(&shader, "cs_channel_table");
         let point_color = pipeline(&shader, "cs_point_color");
         let photo_layout = pipeline_layout(&bind_group_layout);
@@ -1012,6 +1024,9 @@ impl ColorPipelines {
             variable_sharp,
             variable_level,
             variable_finish,
+            relight_rows,
+            relight_columns,
+            relight_shade,
         }
     }
 }
@@ -1235,6 +1250,68 @@ impl WgpuBackend {
                         &uniforms,
                         &storage,
                         None,
+                    ),
+                    squares,
+                );
+                return;
+            }
+            ColorKernel::Relight => {
+                let values = relight_values(values, width, height);
+                let step = values
+                    .get(values.len().saturating_sub(9))
+                    .copied()
+                    .unwrap_or(0.0) as u32;
+                // A canvas at the limit of texture sizes gets a narrower margin.
+                let limit = device.limits().max_texture_dimension_2d;
+                let margin = step.min(limit.saturating_sub(width.max(height)) / 2);
+                let [wide, tall] = [width + 2 * margin, height + 2 * margin];
+                let float_texture = |label, height| {
+                    self.ctx
+                        .device
+                        .create_texture(&wgpu::TextureDescriptor {
+                            label: Some(label),
+                            size: wgpu::Extent3d {
+                                width: wide,
+                                height,
+                                depth_or_array_layers: 1,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: ROWS_FORMAT,
+                            usage: wgpu::TextureUsages::STORAGE_BINDING
+                                | wgpu::TextureUsages::TEXTURE_BINDING,
+                            view_formats: &[],
+                        })
+                        .create_view(&wgpu::TextureViewDescriptor::default())
+                };
+                let rows = float_texture("compute_relight_rows", height);
+                let field = float_texture("compute_relight_field", tall);
+                let storage = buffer(
+                    "compute_relight_values",
+                    bytemuck_cast(&values),
+                    wgpu::BufferUsages::STORAGE,
+                );
+                let bind = |layout, src, dst, extra| {
+                    bind_group_for(device, layout, src, dst, &uniforms, &storage, extra)
+                };
+                dispatch_groups(
+                    &pipelines.relight_rows,
+                    bind(&pipelines.rows_bind_group_layout, src_view, &rows, None),
+                    [wide.div_ceil(8), height.div_ceil(8)],
+                );
+                dispatch_groups(
+                    &pipelines.relight_columns,
+                    bind(&pipelines.rows_bind_group_layout, &rows, &field, None),
+                    [wide.div_ceil(8), tall.div_ceil(8)],
+                );
+                dispatch_groups(
+                    &pipelines.relight_shade,
+                    bind(
+                        &pipelines.sharpen_bind_group_layout,
+                        &field,
+                        dst_view,
+                        Some(src_view),
                     ),
                     squares,
                 );

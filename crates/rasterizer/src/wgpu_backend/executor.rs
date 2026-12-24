@@ -4,8 +4,8 @@ use super::color::{has_photo_entry, variable_blur_levels, ColorKernel};
 use super::*;
 use crate::render_ir::color_ops::{CHANNEL_TABLE_LEN, POINT_OP_STRIDE};
 use crate::render_ir::photo_ops::{
-    HISTOGRAM_KIND, MORPHOLOGY_KIND, MOSAIC_KIND, SEPARABLE_BLUR_KIND, SHAPE_BLUR_KIND,
-    SHARPEN_KIND, VARIABLE_BLUR_KIND,
+    HISTOGRAM_KIND, MORPHOLOGY_KIND, MOSAIC_KIND, RELIGHT_KIND, SEPARABLE_BLUR_KIND,
+    SHAPE_BLUR_KIND, SHARPEN_KIND, VARIABLE_BLUR_KIND,
 };
 use crate::render_ir::{
     decode_lut3d_params, lower_scene_to_plan, shader_inline_opacity_supported, CapabilityFlags,
@@ -893,6 +893,9 @@ impl WgpuBackend {
                                     ColorKernel::VariableBlur,
                                     variable_blur_levels(params).is_some(),
                                 ),
+                                _ if params.first() == Some(&RELIGHT_KIND) => {
+                                    (ColorKernel::Relight, params.len() == 10)
+                                }
                                 _ => (
                                     ColorKernel::PhotoFilter,
                                     params.first().is_some_and(|kind| has_photo_entry(*kind)),

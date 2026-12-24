@@ -1076,6 +1076,21 @@ fn photo_filter_variants() -> Vec<FilterParams> {
             transition,
         });
     }
+    for (angle, elevation, intensity, ambient, warmth, softness) in [
+        (45.0, 40.0, 0.0, 55.0, 0.0, 25.0),
+        (180.0, 10.0, 90.0, 12.0, 80.0, 1.0),
+        (-90.0, 75.0, 100.0, 0.0, -80.0, 100.0),
+        (0.0, 0.0, 60.0, 100.0, 10.0, 60.0),
+    ] {
+        variants.push(FilterParams::Relight {
+            angle,
+            elevation,
+            intensity,
+            ambient,
+            warmth,
+            softness,
+        });
+    }
     variants
 }
 
@@ -1183,6 +1198,59 @@ fn gpu_facet_breaks_variance_ties_like_the_cpu() {
     }
 }
 
+/// Relight's blur and the distance between its height samples grow with the
+/// canvas, and it samples the lighting beyond the edges of it.
+#[test]
+fn gpu_relight_matches_the_cpu_on_a_large_canvas() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping Relight parity test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let cpu = crate::tiny_skia_backend::TinySkiaBackend::headless();
+    let config = FrameConfig::new(640, 360, 0, 30.0);
+    for softness in [25.0, 100.0] {
+        let mut scene = filtered(SceneFilter::PhotoFilter(Box::new(FilterParams::Relight {
+            angle: 135.0,
+            elevation: 30.0,
+            intensity: 90.0,
+            ambient: 20.0,
+            warmth: 30.0,
+            softness,
+        })));
+        if let Some(SceneNode::Layer { children, .. }) = scene.nodes.first_mut() {
+            // Tiles against two edges of the canvas and clear of the others.
+            *children = colour_tiles()
+                .into_iter()
+                .map(|node| match node {
+                    SceneNode::Rect {
+                        x, y, w, h, fill, ..
+                    } => SceneNode::Rect {
+                        x: x * 7.0,
+                        y: y * 5.0,
+                        w: w * 7.0,
+                        h: h * 5.0,
+                        fill,
+                        stroke: None,
+                        stroke_width: 0.0,
+                        corner_radius: 0.0,
+                    },
+                    other => other,
+                })
+                .collect();
+        }
+        let actual = gpu.render_frame(&scene, &config).unwrap();
+        let expected = cpu.render_frame(&scene, &config).unwrap();
+        let off = actual
+            .as_raw()
+            .iter()
+            .zip(expected.as_raw())
+            .filter(|(a, b)| a.abs_diff(**b) > 1)
+            .count();
+        assert_eq!(off, 0, "softness {softness}: {off} bytes differ");
+    }
+}
+
 #[test]
 fn scene_filters_that_still_use_the_cpu() {
     let cases = scene_filters()
@@ -1240,7 +1308,6 @@ fn photo_filters_that_still_use_the_cpu() {
             "Lens Blur",
             "Oil Paint",
             "Reduce Noise",
-            "Relight",
         ],
     );
 }
