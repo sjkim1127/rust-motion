@@ -4,10 +4,10 @@
 //! the formulas of `rust_motion_algo`, which measures everything against the canvas.
 
 use rust_motion_algo::{
-    blur_weights, motion_blur_taps, BlurQuality, DiffuseMode, Distribution, FilterParams, HsbModel,
-    Image, LensType, Light, LightKind, MezzotintType, PolarMode, Preserve, RadialMethod,
-    RadialQuality, RippleSize, SmartBlurMode, SpherizeMode, TextureChannel, TileFill,
-    UndefinedAreas, WaveType, WindMethod, ZigZagStyle,
+    blur_weights, motion_blur_taps, shape_blur_spans, BlurQuality, BlurShape, DiffuseMode,
+    Distribution, FilterParams, HsbModel, Image, LensType, Light, LightKind, MezzotintType,
+    PolarMode, Preserve, RadialMethod, RadialQuality, RippleSize, SmartBlurMode, SpherizeMode,
+    TextureChannel, TileFill, UndefinedAreas, WaveType, WindMethod, ZigZagStyle,
 };
 
 fn edge_code(undefined: UndefinedAreas) -> f32 {
@@ -36,6 +36,53 @@ pub(crate) const SHARPEN_KIND: f32 = 28.0;
 /// `[kind, mode, reach, tolerance, half widths...]`, then the table of Dust &
 /// Scratches.
 pub(crate) const HISTOGRAM_KIND: f32 = 29.0;
+
+/// The kind of Facet: `[kind, 0, i / 255 for every byte i]`.
+const FACET_KIND: f32 = 40.0;
+
+/// The kind of Color Halftone: `[kind, 0, cell, tap offset, largest radius,
+/// (sin, cos) of the three screen angles]`.
+const HALFTONE_KIND: f32 = 41.0;
+
+/// The kind of Shape Blur, a two-pass convolution (`shape_blur.wgsl`):
+/// `[kind, span count, sample count, (dy, first dx, last dx)...]`.
+pub(crate) const SHAPE_BLUR_KIND: f32 = 42.0;
+
+/// Facet compares variances of nearly flat windows, where one rounding
+/// decides, so the kernel repeats the CPU's `f32` arithmetic. The zero is read
+/// at run time to keep the shader compiler from fusing those operations.
+fn facet() -> Vec<f32> {
+    let mut values = vec![FACET_KIND, 0.0];
+    values.extend((0..=255u8).map(|i| f32::from(i) / 255.0));
+    values
+}
+
+fn color_halftone(max_radius: f32, angles: [f32; 4]) -> Option<Vec<f32>> {
+    let radius = max_radius.max(1.0);
+    // Cells beyond any texture would lose integer precision in `f32`.
+    if !(radius <= MAX_BLUR_REACH as f32 && angles.iter().all(|a| a.is_finite())) {
+        return None;
+    }
+    let cell = radius * std::f32::consts::SQRT_2;
+    let mut values = vec![HALFTONE_KIND, 0.0, cell, cell * 0.25, radius];
+    for angle in angles.iter().take(3) {
+        let (s, c) = angle.to_radians().sin_cos();
+        values.extend([s, c]);
+    }
+    Some(values)
+}
+
+fn shape_blur(radius: f32, shape: BlurShape) -> Vec<f32> {
+    let spans = shape_blur_spans(radius, shape);
+    let samples: i64 = spans.iter().map(|&(_, a, b)| i64::from(b - a) + 1).sum();
+    let mut values = vec![SHAPE_BLUR_KIND, spans.len() as f32, samples as f32];
+    values.extend(
+        spans
+            .into_iter()
+            .flat_map(|(dy, a, b)| [dy as f32, a as f32, b as f32]),
+    );
+    values
+}
 
 /// The widest histogram window; Photoshop's dialogs stop at 500.
 const MAX_WINDOW_REACH: f32 = 1000.0;
@@ -169,6 +216,9 @@ pub(crate) fn encode_photo_filter(params: &FilterParams) -> Option<Vec<f32>> {
             vec![3.0, (c * h).round(), (-s * h).round(), amount / 100.0]
         }
         FilterParams::FindEdges => vec![4.0],
+        FilterParams::Facet => facet(),
+        FilterParams::ColorHalftone { max_radius, angles } => color_halftone(max_radius, angles)?,
+        FilterParams::ShapeBlur { radius, shape } => shape_blur(radius, shape),
         FilterParams::Twirl { angle } if angle.is_finite() => vec![5.0, angle.to_radians()],
         FilterParams::Pinch { amount } if amount.is_finite() => {
             vec![6.0, (amount / 100.0).clamp(-1.0, 1.0)]

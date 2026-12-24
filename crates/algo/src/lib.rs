@@ -106,6 +106,7 @@ pub use artistic::{
 pub use blur::{blur_weights, motion_blur_taps};
 pub use image::{Edge, Image};
 pub use params_ext::*;
+pub use shape_blur::shape_blur_spans;
 
 mod params_ext;
 
