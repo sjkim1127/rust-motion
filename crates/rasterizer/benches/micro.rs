@@ -5,8 +5,8 @@
 //! - CPU (`rasterizer` group): `generate_fractal_noise_pixmap` for each noise algorithm,
 //!   optical glow, displacement map, directional motion blur, lens correction,
 //!   film emulation, radial blur (zoom/spin), `Scene3D`, motion-blur subframe accumulation,
-//!   `TextLayoutEngine` paragraph layout, and a 1080p frame of still images (opaque and with
-//!   transparency).
+//!   `TextLayoutEngine` paragraph layout, a 1080p frame of still images (opaque and with
+//!   transparency), and colour adjustments on a 640x360 layer.
 //! - GPU vs CPU (`gpu_vfx_vs_cpu` group, `--features gpu` only): strict-GPU (`cpu_fallback_frames == 0`)
 //!   vs `TinySkiaBackend` at `256x256` for `Scene3D`, radial blur, directional/camera motion blur,
 //!   lens correction, displacement map, optical glow, film emulation, and complex nested
@@ -30,7 +30,9 @@ use rust_motion_rasterizer::algo::{FilterParams, RadialMethod, RadialQuality};
 use rust_motion_rasterizer::backend::{FrameConfig, RasterizerBackend};
 use rust_motion_rasterizer::film_emulation::apply_film_emulation;
 use rust_motion_rasterizer::lens_correction::apply_lens_correction;
-use rust_motion_rasterizer::scene::{Color, ImageFit, Scene, SceneNode};
+use rust_motion_rasterizer::scene::{
+    BlendMode, Color, ImageFit, MaskMode, Scene, SceneFilter, SceneNode,
+};
 use rust_motion_rasterizer::tiny_skia_backend::filters::apply_photo_filter;
 use rust_motion_rasterizer::{
     accumulate_subframes, apply_directional_motion_blur, apply_displacement_map,
@@ -156,6 +158,74 @@ fn bench_images(c: &mut Criterion) {
             b.iter(|| {
                 cpu.render_frame(black_box(&scene), &config)
                     .expect("images")
+            })
+        });
+    }
+    group.finish();
+}
+
+/// Colour adjustments of a full 640x360 layer.
+fn bench_adjustments(c: &mut Criterion) {
+    let mut group = c.benchmark_group("rasterizer");
+    let cpu = TinySkiaBackend::default();
+    let config = FrameConfig::new(640, 360, 0, 30.0);
+    group.throughput(Throughput::Elements(640 * 360));
+    group.sample_size(10);
+    let s_curve = vec![[0.0, 0.0], [0.25, 0.15], [0.75, 0.85], [1.0, 1.0]];
+    let filters = [
+        (
+            "curves",
+            SceneFilter::Curves {
+                master: s_curve,
+                red: Vec::new(),
+                green: Vec::new(),
+                blue: Vec::new(),
+            },
+        ),
+        (
+            "levels",
+            SceneFilter::Levels {
+                in_black: 0.1,
+                in_white: 0.9,
+                gamma: 1.2,
+                out_black: 0.0,
+                out_white: 1.0,
+            },
+        ),
+        (
+            "vibrance",
+            SceneFilter::Vibrance {
+                vibrance: 40.0,
+                saturation: 10.0,
+            },
+        ),
+    ];
+    for (name, filter) in filters {
+        let scene = Scene {
+            nodes: vec![SceneNode::Layer {
+                opacity: 1.0,
+                blend_mode: BlendMode::Normal,
+                clip: None,
+                mask: None,
+                mask_mode: MaskMode::Alpha,
+                filters: vec![filter],
+                shadow: None,
+                children: vec![SceneNode::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 640.0,
+                    h: 360.0,
+                    fill: Color::rgb(200, 120, 60),
+                    stroke: None,
+                    stroke_width: 0.0,
+                    corner_radius: 0.0,
+                }],
+            }],
+        };
+        group.bench_function(BenchmarkId::new("adjustment_360p", name), |b| {
+            b.iter(|| {
+                cpu.render_frame(black_box(&scene), &config)
+                    .expect("adjustment")
             })
         });
     }
@@ -629,6 +699,7 @@ criterion_group!(
     benches,
     bench_rasterizer,
     bench_images,
+    bench_adjustments,
     bench_gpu_vfx_vs_cpu
 );
 criterion_main!(benches);
