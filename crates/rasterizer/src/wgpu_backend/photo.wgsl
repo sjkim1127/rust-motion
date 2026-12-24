@@ -1001,6 +1001,133 @@ fn displace(p: vec2<i32>) -> vec4<f32> {
     return bilinear(at + shift, u32(values[4]));
 }
 
+// A bilinear sample with its position held inside the canvas, as premultiplied
+// sums: colour times alpha, and alpha.
+fn held_sample(at: vec2<f32>) -> vec4<f32> {
+    let limit = canvas() - 1;
+    let f = clamp(at - vec2<f32>(0.5), vec2<f32>(0.0), vec2<f32>(limit));
+    let origin = vec2<i32>(floor(f));
+    let t = f - vec2<f32>(origin);
+    var sum = vec4<f32>(0.0);
+    for (var i = 0u; i < 4u; i++) {
+        let step = vec2<i32>(i32(i & 1u), i32(i >> 1u));
+        let w = select(vec2<f32>(1.0) - t, t, step == vec2<i32>(1));
+        let weight = w.x * w.y;
+        if weight <= 0.0 {
+            continue;
+        }
+        let q = texel(min(origin + step, limit));
+        let a = q.a * weight;
+        sum += vec4<f32>(q.rgb * a, a);
+    }
+    return sum;
+}
+
+// Spin Blur: inside the first ellipse holding the pixel, the mean along an arc
+// about its centre, feathered at the rim.
+fn spin_blur(p: vec2<i32>) -> vec4<f32> {
+    var pixel = texel(p);
+    let extent = vec2<f32>(canvas());
+    let short_side = max(min(extent.x, extent.y), 1.0);
+    let at = vec2<f32>(p) + vec2<f32>(0.5);
+    let count = u32(values[1]);
+    for (var pin = 0u; pin < count; pin++) {
+        let base = 2u + pin * 7u;
+        let centre = vec2<f32>(values[base], values[base + 1u]) * extent;
+        let radius = vec2<f32>(values[base + 2u], values[base + 3u]);
+        let s = values[base + 4u];
+        let c = values[base + 5u];
+        let d = at - centre;
+        let turned = vec2<f32>(d.x * c + d.y * s, -d.x * s + d.y * c);
+        let uv = turned / (max(radius, vec2<f32>(1e-3)) * short_side);
+        let e = length(uv);
+        if e >= 1.0 {
+            continue;
+        }
+        let arc = values[base + 6u];
+        let travel = max(e * max(radius.x, radius.y) * short_side, 0.0);
+        let samples = u32(clamp(ceil(arc * travel / 2.0), 2.0, 64.0));
+        var sum = vec4<f32>(0.0);
+        for (var j = 0u; j < samples; j++) {
+            let phi = arc * (f32(j) / f32(samples - 1u) - 0.5);
+            let sp = sin(phi);
+            let cp = cos(phi);
+            let r = vec2<f32>(uv.x * cp - uv.y * sp, uv.x * sp + uv.y * cp);
+            let l = r * radius * short_side;
+            sum += held_sample(centre + vec2<f32>(l.x * c - l.y * s, l.x * s + l.y * c));
+        }
+        let mean = unpremultiplied(sum / f32(samples));
+        let t = clamp((e - 0.85) / (1.0 - 0.85), 0.0, 1.0);
+        let k = 1.0 - t * t * (3.0 - 2.0 * t);
+        pixel += (mean - pixel) * k;
+        break;
+    }
+    return pixel;
+}
+
+// Path Blur: motion blur along the nearest paths, weighted by inverse squared
+// distance.
+fn path_blur(p: vec2<i32>) -> vec4<f32> {
+    let extent = vec2<f32>(canvas());
+    let at = vec2<f32>(p) + vec2<f32>(0.5);
+    var direction = vec2<f32>(0.0);
+    var reach = 0.0;
+    var total = 0.0;
+    var next = 2u;
+    let count = u32(values[1]);
+    for (var path = 0u; path < count; path++) {
+        let speed = values[next];
+        let taper = values[next + 1u];
+        let points = u32(values[next + 2u]);
+        let first = next + 3u;
+        next = first + points * 2u;
+        var length_sum = 0.0;
+        for (var i = 1u; i < points; i++) {
+            let v = first + i * 2u;
+            let a = vec2<f32>(values[v - 2u], values[v - 1u]) * extent;
+            let b = vec2<f32>(values[v], values[v + 1u]) * extent;
+            length_sum += length(b - a);
+        }
+        length_sum = max(length_sum, 1e-3);
+        var run = 0.0;
+        for (var i = 1u; i < points; i++) {
+            let v = first + i * 2u;
+            let a = vec2<f32>(values[v - 2u], values[v - 1u]) * extent;
+            let b = vec2<f32>(values[v], values[v + 1u]) * extent;
+            let segment = b - a;
+            let l = length(segment);
+            let t0 = run / length_sum;
+            let t1 = (run + l) / length_sum;
+            run += l;
+            let squared = max(dot(segment, segment), 1e-6);
+            let t = clamp(dot(at - a, segment) / squared, 0.0, 1.0);
+            let off = at - a - segment * t;
+            let weight = 1.0 / (dot(off, off) + 1.0);
+            let along = t0 + (t1 - t0) * t;
+            direction += weight * segment / sqrt(squared);
+            reach += weight * speed * (1.0 - taper * along);
+            total += weight;
+        }
+    }
+    if total <= 0.0 {
+        return texel(p);
+    }
+    let size = length(direction);
+    let span = reach / total;
+    if size < 1e-6 || span < 0.5 {
+        return texel(p);
+    }
+    let unit = direction / size;
+    // The margin keeps a whole number of steps from rounding up, as on the CPU.
+    let samples = u32(clamp(ceil(span / 1.5 - 1e-3) + 1.0, 2.0, 64.0));
+    var sum = vec4<f32>(0.0);
+    for (var j = 0u; j < samples; j++) {
+        let o = span * (f32(j) / f32(samples - 1u) - 0.5);
+        sum += held_sample(at + unit * o);
+    }
+    return unpremultiplied(sum / f32(samples));
+}
+
 // Square tiles of the canvas, each shifted by a random offset; later tiles are
 // drawn on top.
 fn tiles(p: vec2<i32>) -> vec4<f32> {
@@ -1123,6 +1250,8 @@ fn filtered(p: vec2<i32>) -> vec4<f32> {
         case 35u: { return lens_flare(p); }
         case 36u: { return lighting(p); }
         case 37u: { return displace(p); }
+        case 38u: { return spin_blur(p); }
+        case 39u: { return path_blur(p); }
         default: { return texel(p); }
     }
 }

@@ -958,6 +958,43 @@ fn photo_filter_variants() -> Vec<FilterParams> {
             map,
         });
     }
+    let pin = |x, y, radius_x, radius_y, angle, blur_angle| SpinPin {
+        x,
+        y,
+        radius_x,
+        radius_y,
+        angle,
+        blur_angle,
+    };
+    // Overlapping ellipses (the first wins), turned ones and every arc length.
+    for pins in [
+        vec![
+            pin(0.4, 0.5, 0.4, 0.2, 30.0, 40.0),
+            pin(0.6, 0.5, 0.5, 0.5, 0.0, 360.0),
+        ],
+        vec![pin(0.5, 0.5, 2.0, 1.5, -70.0, 0.0)],
+        vec![pin(1.1, -0.1, 0.9, 1.2, 200.0, 150.0)],
+        Vec::new(),
+    ] {
+        variants.push(FilterParams::SpinBlur { pins });
+    }
+    let path = |points: &[[f32; 2]], speed, taper| BlurPath {
+        points: points.to_vec(),
+        speed,
+        taper,
+    };
+    for paths in [
+        vec![path(&[[0.0, 0.5], [1.0, 0.5]], 30.0, 0.0)],
+        vec![
+            path(&[[0.1, 0.1], [0.5, 0.9], [0.9, 0.2]], 200.0, 100.0),
+            path(&[[0.8, 0.8], [0.2, 0.7]], -12.0, 40.0),
+        ],
+        vec![path(&[[0.5, 0.5]], 20.0, 0.0)],
+        vec![path(&[[0.5, 0.5], [0.5, 0.5]], 20.0, 0.0)],
+        Vec::new(),
+    ] {
+        variants.push(FilterParams::PathBlur { paths });
+    }
     for method in [WindMethod::Wind, WindMethod::Blast, WindMethod::Stagger] {
         for from_right in [false, true] {
             variants.push(FilterParams::Wind {
@@ -1082,11 +1119,9 @@ fn photo_filters_that_still_use_the_cpu() {
             "Iris Blur",
             "Lens Blur",
             "Oil Paint",
-            "Path Blur",
             "Reduce Noise",
             "Relight",
             "Shape Blur",
-            "Spin Blur",
             "Tilt-Shift",
         ],
     );

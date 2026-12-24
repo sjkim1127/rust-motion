@@ -482,6 +482,38 @@ pub(crate) fn encode_photo_filter(params: &FilterParams) -> Option<Vec<f32>> {
         } if finite(&[horizontal, vertical]) => {
             displace(horizontal, vertical, stretch, undefined, map.as_deref())?
         }
+        // `[38, count, (x, y, radius x, radius y, sine, cosine, arc)...]`.
+        FilterParams::SpinBlur { ref pins } => {
+            let mut values = vec![38.0, pins.len() as f32];
+            for pin in pins {
+                let angle = if pin.angle.is_finite() {
+                    pin.angle
+                } else {
+                    0.0
+                };
+                let (s, c) = angle.to_radians().sin_cos();
+                let arc = pin.blur_angle.clamp(0.0, 360.0).to_radians();
+                let entry = [pin.x, pin.y, pin.radius_x, pin.radius_y, s, c, arc];
+                if !finite(&entry) {
+                    return None;
+                }
+                values.extend(entry);
+            }
+            values
+        }
+        // `[39, count, (speed, taper, points, (x, y)...)...]`.
+        FilterParams::PathBlur { ref paths } => {
+            let mut values = vec![39.0, paths.len() as f32];
+            for path in paths {
+                let taper = path.taper.clamp(0.0, 100.0) / 100.0;
+                if !finite(&[path.speed, taper]) || !path.points.iter().all(|p| finite(p)) {
+                    return None;
+                }
+                values.extend([path.speed.abs(), taper, path.points.len() as f32]);
+                values.extend(path.points.iter().flatten());
+            }
+            values
+        }
         FilterParams::SmartBlur {
             radius,
             threshold,
