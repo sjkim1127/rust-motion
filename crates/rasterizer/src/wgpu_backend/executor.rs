@@ -842,7 +842,7 @@ impl WgpuBackend {
                                 params.len() == CHANNEL_TABLE_LEN
                             } else {
                                 params.first().is_some_and(|count| {
-                                    params.len() == 1 + *count as usize * POINT_OP_STRIDE
+                                    params.len() > *count as usize * POINT_OP_STRIDE
                                 })
                             };
                             if !complete {

@@ -62,7 +62,7 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
   - `--backend gpu` never degrades silently: if no adapter works the command fails with the reason. A software adapter is accepted and a warning is logged.
   - `rust-motion doctor` and `rust-motion inspect --backends` show the adapter, graphics API, device type and driver.
 - **Per-frame CPU fallback**: scenes the GPU path does not implement are rendered by the CPU rasterizer on worker threads while later frames continue, and the frames reach the encoder in order. Every such frame is counted (`cpu_fallback_frames` in the render statistics) with the last reason available as `last_cpu_fallback_reason()`. A scene (or bounded halo-aware CPU island) uses the CPU when it contains any of:
-  - a layer filter outside the capability matrix (for example `PhotoFilter`, `WasmPlugin`, the colour adjustments that mix channels, `SurfaceBlur` radius > 16, or sharpen/high-pass radius > 24). The filters that still need the CPU are pinned in `wgpu_backend/coverage_tests.rs`;
+  - a layer filter outside the capability matrix (for example `PhotoFilter`, `WasmPlugin`, `Levels`/`Curves` in CMYK or Lab space, `SurfaceBlur` radius > 16, or sharpen/high-pass radius > 24). The filters that still need the CPU are pinned in `wgpu_backend/coverage_tests.rs`;
   - a blend mode outside the 25 W3C/PSD GPU modes (for example legacy custom modes);
   - a frame larger than the adapter's maximum texture size.
   A scene that falls back on every frame renders at CPU speed, and on the GPU path those frames use worker threads instead of the native backend's frame-parallel renderer, so `--backend native` can be faster for such compositions. Check `cpu_fallback_frames` before choosing.

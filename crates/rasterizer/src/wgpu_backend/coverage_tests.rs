@@ -191,6 +191,212 @@ fn adjustments() -> Vec<Adjustment> {
     ]
 }
 
+/// Solid tiles of many colours and alphas: they rasterize identically on both
+/// backends, so any difference after filtering comes from the filter.
+fn colour_tiles() -> Vec<SceneNode> {
+    let mut seed = 0x2545_f491_u32;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (seed >> 24) as u8
+    };
+    (0..256_u32)
+        .map(|i| {
+            let (r, g, b) = (next(), next(), next());
+            let alpha = match i % 4 {
+                0 => 96,
+                1 => 180,
+                _ => 255,
+            };
+            let fill = match i {
+                0 => Color::rgb(0, 0, 0),
+                1 => Color::rgb(255, 255, 255),
+                2 => Color::rgb(128, 128, 128),
+                _ => Color::rgba(r, g, b, alpha),
+            };
+            SceneNode::Rect {
+                x: (i % 16) as f32 * 4.0,
+                y: (i / 16) as f32 * 4.0,
+                w: 4.0,
+                h: 4.0,
+                fill,
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: 0.0,
+            }
+        })
+        .collect()
+}
+
+/// Settings that reach the branches the sample adjustments leave out.
+fn adjustment_variants() -> Vec<Adjustment> {
+    let lut = |size: u32| {
+        let step = |v: u32| v as f32 / (size - 1) as f32;
+        let entries = (0..size.pow(3)).flat_map(|i| {
+            let (r, g, b) = (i % size, i / size % size, i / size / size);
+            [step(g), step(b) * step(b), 1.0 - step(r)]
+        });
+        Some(std::sync::Arc::new(entries.collect::<Vec<f32>>()))
+    };
+    let mut ranges = HueRange::defaults();
+    ranges[3].saturation = 60.0;
+    ranges[5].lightness = -40.0;
+    vec![
+        Adjustment::HueSaturation {
+            hue: -80.0,
+            saturation: -30.0,
+            lightness: 25.0,
+            colorize: false,
+            ranges: HueRange::defaults(),
+        },
+        Adjustment::HueSaturation {
+            hue: 0.0,
+            saturation: 0.0,
+            lightness: -15.0,
+            colorize: false,
+            ranges,
+        },
+        Adjustment::HueSaturation {
+            hue: 210.0,
+            saturation: 45.0,
+            lightness: 10.0,
+            colorize: true,
+            ranges: HueRange::defaults(),
+        },
+        Adjustment::Vibrance {
+            vibrance: -70.0,
+            saturation: -20.0,
+        },
+        Adjustment::Vibrance {
+            vibrance: 100.0,
+            saturation: 0.0,
+        },
+        Adjustment::BlackWhite {
+            weights: [120.0, -20.0, 40.0, 60.0, 200.0, 80.0],
+            tint: Some([0.85, 0.7, 0.45]),
+        },
+        Adjustment::PhotoFilter {
+            color: [0.1, 0.4, 0.95],
+            density: 0.8,
+            preserve_luminosity: false,
+        },
+        Adjustment::ChannelMixer {
+            matrix: [[0.3, 0.59, 0.11, 0.05], [0.0; 4], [0.0; 4]],
+            monochrome: true,
+        },
+        Adjustment::SelectiveColor {
+            relative: false,
+            adjustments: std::array::from_fn(|i| {
+                let v = i as f32 * 9.0 - 36.0;
+                [v, -v, v / 2.0, -v / 3.0]
+            }),
+        },
+        Adjustment::GradientMap {
+            stops: vec![
+                (0.2, [0.9, 0.1, 0.1]),
+                (0.5, [0.1, 0.8, 0.2]),
+                (0.8, [0.2, 0.2, 0.9]),
+            ],
+            reverse: true,
+            dither: true,
+        },
+        Adjustment::ColorLookup {
+            name: "trilinear".into(),
+            lut: lut(5),
+            size: 5,
+            tetrahedral: false,
+            dither: true,
+        },
+        Adjustment::ColorLookup {
+            name: "tetrahedral".into(),
+            lut: lut(4),
+            size: 4,
+            tetrahedral: true,
+            dither: false,
+        },
+    ]
+}
+
+#[test]
+fn gpu_colour_adjustments_match_the_cpu_reference() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping adjustment parity test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let cpu = crate::tiny_skia_backend::TinySkiaBackend::headless();
+    let config = FrameConfig::new(SIZE, SIZE, 0, 30.0);
+    let mut failures = Vec::new();
+    for adjustment in adjustments().into_iter().chain(adjustment_variants()) {
+        let name = format!("{adjustment:?}");
+        let name = &name[..name.len().min(90)];
+        let mut scene = filtered(SceneFilter::Adjustment(Box::new(adjustment)));
+        if let Some(SceneNode::Layer { children, .. }) = scene.nodes.first_mut() {
+            *children = colour_tiles();
+        }
+        let expected = cpu.render_frame(&scene, &config).unwrap();
+        match gpu.render_frame(&scene, &config) {
+            Ok(actual) => {
+                let max = actual
+                    .as_raw()
+                    .iter()
+                    .zip(expected.as_raw())
+                    .map(|(a, b)| a.abs_diff(*b))
+                    .max()
+                    .unwrap_or(0);
+                if max > 1 {
+                    failures.push(format!("{name}: differs by {max}"));
+                }
+            }
+            Err(error) => failures.push(format!("{name}: {error}")),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// `Levels` and `Curves` of CMYK and Lab documents.
+fn converted_space_adjustments() -> Vec<(&'static str, Adjustment)> {
+    let levels = LevelsChannel {
+        gamma: 1.4,
+        ..LevelsChannel::default()
+    };
+    vec![
+        (
+            "Levels (CMYK)",
+            Adjustment::Levels {
+                master: levels,
+                per_channel: Default::default(),
+                space: ToneSpace::Cmyk,
+                black: LevelsChannel::default(),
+            },
+        ),
+        (
+            "Curves (Lab)",
+            Adjustment::Curves {
+                master: Vec::new(),
+                per_channel: [
+                    vec![
+                        CurvePoint {
+                            input: 0.0,
+                            output: 0.2,
+                        },
+                        CurvePoint {
+                            input: 1.0,
+                            output: 1.0,
+                        },
+                    ],
+                    Vec::new(),
+                    Vec::new(),
+                ],
+                space: ToneSpace::Lab,
+                black: Vec::new(),
+                pencil: false,
+            },
+        ),
+    ]
+}
+
 fn scene_filters() -> Vec<(&'static str, SceneFilter)> {
     use crate::motion_blur::TemporalFilterKernel;
     use crate::vfx::{
@@ -467,36 +673,28 @@ fn scene_filters_that_still_use_the_cpu() {
             "matte",
             "surface_blur_wide",
             "temporal_denoise",
-            "vibrance",
         ],
     );
 }
 
 #[test]
 fn adjustments_that_still_use_the_cpu() {
+    let named = |name: String, adjustment: Adjustment| {
+        (
+            name,
+            filtered(SceneFilter::Adjustment(Box::new(adjustment))),
+        )
+    };
     let cases = adjustments()
         .into_iter()
-        .map(|adjustment| {
-            (
-                adjustment.label().to_string(),
-                filtered(SceneFilter::Adjustment(Box::new(adjustment))),
-            )
-        })
+        .map(|adjustment| named(adjustment.label().to_string(), adjustment))
+        .chain(
+            converted_space_adjustments()
+                .into_iter()
+                .map(|(name, adjustment)| named(name.to_string(), adjustment)),
+        )
         .collect();
-    assert_cpu_list(
-        cases,
-        &[
-            "Black & White",
-            "Channel Mixer",
-            "Color Lookup",
-            "Gradient Map",
-            "Hue/Saturation",
-            "Photo Filter",
-            "Selective Color",
-            "Threshold",
-            "Vibrance",
-        ],
-    );
+    assert_cpu_list(cases, &["Curves (Lab)", "Levels (CMYK)"]);
 }
 
 #[test]

@@ -146,6 +146,434 @@ fn color_key(base: u32, pixel: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(round_half_up(u * new_alpha, new_alpha), new_alpha);
 }
 
+// Straight-colour adjustments, mirroring `rust_motion_color::adjust` on 0..1 values.
+
+fn luminosity(c: vec3<f32>) -> f32 {
+    return 0.3 * c.r + 0.59 * c.g + 0.11 * c.b;
+}
+
+fn max3(c: vec3<f32>) -> f32 {
+    return max(c.r, max(c.g, c.b));
+}
+
+fn min3(c: vec3<f32>) -> f32 {
+    return min(c.r, min(c.g, c.b));
+}
+
+fn set_lum(color: vec3<f32>, level: f32) -> vec3<f32> {
+    var c = color + vec3<f32>(level - luminosity(color));
+    let l = luminosity(c);
+    let low = min3(c);
+    let high = max3(c);
+    if low < 0.0 {
+        let d = l - low;
+        if l > 0.0 && d > 0.0 {
+            c = vec3<f32>(l) + (c - vec3<f32>(l)) * l / d;
+        } else {
+            c = vec3<f32>(l);
+        }
+    }
+    if high > 1.0 {
+        let d = high - l;
+        if l < 1.0 && d > 0.0 {
+            c = vec3<f32>(l) + (c - vec3<f32>(l)) * (1.0 - l) / d;
+        } else {
+            c = vec3<f32>(l);
+        }
+    }
+    return c;
+}
+
+// `pow` is undefined for a zero base in WGSL; every exponent used here is positive.
+fn power(base: f32, exponent: f32) -> f32 {
+    if base <= 0.0 {
+        return 0.0;
+    }
+    return pow(base, exponent);
+}
+
+fn srgb_decode(v: f32) -> f32 {
+    let x = max(v, 0.0);
+    if x <= 0.04045 {
+        return x / 12.92;
+    }
+    return pow((x + 0.055) / 1.055, 2.4);
+}
+
+fn srgb_encode(v: f32) -> f32 {
+    let x = max(v, 0.0);
+    if x <= 0.0031308 {
+        return x * 12.92;
+    }
+    return 1.055 * pow(x, 1.0 / 2.4) - 0.055;
+}
+
+fn decode3(c: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(srgb_decode(c.r), srgb_decode(c.g), srgb_decode(c.b));
+}
+
+fn encode3(c: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(srgb_encode(c.r), srgb_encode(c.g), srgb_encode(c.b));
+}
+
+fn value3(at: u32) -> vec3<f32> {
+    return vec3<f32>(values[at], values[at + 1u], values[at + 2u]);
+}
+
+fn rows(at: u32, c: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(dot(value3(at), c), dot(value3(at + 3u), c), dot(value3(at + 6u), c));
+}
+
+// Positive remainder, like Rust's `rem_euclid`.
+fn wrap(v: f32, period: f32) -> f32 {
+    return v - floor(v / period) * period;
+}
+
+fn rgb_to_hsl(c: vec3<f32>) -> vec3<f32> {
+    let high = max3(c);
+    let low = min3(c);
+    let l = (high + low) / 2.0;
+    if abs(high - low) < 1e-7 {
+        return vec3<f32>(0.0, 0.0, l);
+    }
+    let d = high - low;
+    var s = d / (high + low);
+    if l > 0.5 {
+        s = d / (2.0 - high - low);
+    }
+    var h: f32;
+    if high == c.r {
+        h = wrap((c.g - c.b) / d, 6.0);
+    } else if high == c.g {
+        h = (c.b - c.r) / d + 2.0;
+    } else {
+        h = (c.r - c.g) / d + 4.0;
+    }
+    return vec3<f32>(h / 6.0, s, l);
+}
+
+fn hue_channel(p: f32, q: f32, turn: f32) -> f32 {
+    let t = wrap(turn, 1.0);
+    if t < 1.0 / 6.0 {
+        return p + (q - p) * 6.0 * t;
+    }
+    if t < 0.5 {
+        return q;
+    }
+    if t < 2.0 / 3.0 {
+        return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
+    }
+    return p;
+}
+
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> vec3<f32> {
+    if s <= 0.0 {
+        return vec3<f32>(l);
+    }
+    var q = l + s - l * s;
+    if l < 0.5 {
+        q = l * (1.0 + s);
+    }
+    let p = 2.0 * l - q;
+    return vec3<f32>(hue_channel(p, q, h + 1.0 / 3.0), hue_channel(p, q, h),
+                     hue_channel(p, q, h - 1.0 / 3.0));
+}
+
+const HUE_TABLE_LEN: u32 = 4096u;
+
+fn hue_table(at: u32, v: f32) -> f32 {
+    let x = clamp(v, 0.0, 1.0) * f32(HUE_TABLE_LEN - 1u);
+    let i = u32(floor(x));
+    let j = min(i + 1u, HUE_TABLE_LEN - 1u);
+    let f = x - f32(i);
+    return values[at + i] * (1.0 - f) + values[at + j] * f;
+}
+
+fn lightened(v: vec3<f32>, l: f32) -> vec3<f32> {
+    if l > 0.0 {
+        return v + (vec3<f32>(1.0) - v) * l;
+    }
+    return v * (1.0 + l);
+}
+
+fn hue_saturation(base: u32, c: vec3<f32>) -> vec3<f32> {
+    var shift = vec3<f32>(0.0);
+    if values[base + 5u] > 0.5 {
+        let data = u32(values[base + 15u]);
+        let h = rgb_to_hsl(c).x;
+        shift = vec3<f32>(hue_table(data, h), hue_table(data + HUE_TABLE_LEN, h),
+                          hue_table(data + 2u * HUE_TABLE_LEN, h));
+    }
+    let hue = values[base + 1u] + shift.x;
+    let s = clamp(values[base + 2u] / 100.0 + shift.y, -1.0, 1.0);
+    let l = clamp(values[base + 3u] / 100.0, -1.0, 1.0);
+    var out: vec3<f32>;
+    if values[base + 4u] > 0.5 {
+        let lightness = rgb_to_hsl(c).z;
+        out = hsl_to_rgb(wrap(hue, 360.0) / 360.0, min(abs(s), 1.0),
+                         lightened(vec3<f32>(lightness), l).x);
+    } else {
+        let hsl = rgb_to_hsl(lightened(c, l));
+        var saturation = hsl.y * (1.0 + s);
+        if s > 0.0 {
+            saturation = hsl.y / max(1.0 - s, 1.0 / 512.0);
+        }
+        out = hsl_to_rgb(wrap(hsl.x + hue / 360.0, 1.0), clamp(saturation, 0.0, 1.0), hsl.z);
+    }
+    let range = clamp(shift.z, -1.0, 1.0);
+    var toward = min3(out);
+    if range > 0.0 {
+        toward = max3(out);
+    }
+    return out + (vec3<f32>(toward) - out) * abs(range);
+}
+
+fn vibrance_skin(h: f32) -> f32 {
+    if h <= 30.0 {
+        return 1.0;
+    }
+    if h < 45.0 {
+        return (45.0 - h) / 15.0;
+    }
+    if h < 300.0 {
+        return 0.0;
+    }
+    return (h - 300.0) / 60.0;
+}
+
+fn vibrance_linear(c: vec3<f32>, v: f32) -> vec3<f32> {
+    let high = max3(c);
+    let low = min3(c);
+    if high <= 0.0 || high - low <= 1e-9 {
+        return c;
+    }
+    let t = 1.0 - low / high;
+    let shape = t * (1.0 - t) * (2.0 - t + t * t) * high * max(1.0 - high, 0.0);
+    var t2: f32;
+    var v2: f32;
+    if v < 0.0 {
+        let a = -v;
+        t2 = t * (1.0 - a / 4.0) * (1.0 - a + a * t * (1.0 + t) / 2.0);
+        v2 = high - a * shape;
+    } else {
+        let d = high - low;
+        var h: f32;
+        if high == c.r {
+            h = wrap((c.g - c.b) / d, 6.0);
+        } else if high == c.g {
+            h = (c.b - c.r) / d + 2.0;
+        } else {
+            h = (c.r - c.g) / d + 4.0;
+        }
+        let w = vibrance_skin(h * 60.0);
+        let a = v * (1.0 - w) + 0.64 * power(v, 1.6) * w;
+        let boost = (0.5001 * a + 0.0887 * a * a) * power(t, 0.4374) * power(1.0 - t, 0.7573)
+            * exp((-0.8113 + 0.5154 * a + 2.8026 * (1.0 - t)) * max(1.0 - high, 0.0));
+        t2 = min(t * (1.0 + boost), 1.0);
+        v2 = high + v / 4.0 * shape;
+    }
+    let m2 = v2 * (1.0 - t2);
+    let k = (v2 - m2) / (high - low);
+    return vec3<f32>(m2) + (c - vec3<f32>(low)) * k;
+}
+
+fn vibrance(base: u32, c: vec3<f32>) -> vec3<f32> {
+    let v = values[base + 1u];
+    let s = values[base + 2u];
+    var l = decode3(c);
+    if v != 0.0 {
+        l = vibrance_linear(l, v);
+    }
+    if s != 0.0 {
+        let grey = 0.288 * l.r + 0.712 * l.g;
+        l = clamp(vec3<f32>(grey) + (1.0 + s) * (l - vec3<f32>(grey)),
+                  vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    return encode3(clamp(l, vec3<f32>(0.0), vec3<f32>(1.0)));
+}
+
+fn black_white(base: u32, c: vec3<f32>) -> vec3<f32> {
+    let high = max3(c);
+    let low = min3(c);
+    let mid = c.r + c.g + c.b - high - low;
+    var primary = 4u;
+    if c.r >= c.g && c.r >= c.b {
+        primary = 0u;
+    } else if c.g >= c.b {
+        primary = 2u;
+    }
+    var secondary = 5u;
+    if c.b <= c.r && c.b <= c.g {
+        secondary = 1u;
+    } else if c.r <= c.g {
+        secondary = 3u;
+    }
+    let weights = base + 2u;
+    let grey = clamp(low + (mid - low) * values[weights + secondary] / 100.0
+                     + (high - mid) * values[weights + primary] / 100.0, 0.0, 1.0);
+    if values[base + 1u] > 0.5 {
+        return clamp(set_lum(value3(base + 8u), grey), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    return vec3<f32>(grey);
+}
+
+fn selective_color(base: u32, c: vec3<f32>) -> vec3<f32> {
+    let data = u32(values[base + 15u]);
+    let relative = values[base + 1u] > 0.5;
+    let high = max3(c);
+    let low = min3(c);
+    let mid = c.r + c.g + c.b - high - low;
+    let top = vec3<f32>(high - mid) * step(vec3<f32>(high), c);
+    let bottom = vec3<f32>(mid - low) * step(c, vec3<f32>(low));
+    var weights = array<f32, 9>(
+        top.r, bottom.b, top.g, bottom.r, top.b, bottom.g,
+        max((low - 0.5) * 2.0, 0.0),
+        clamp(1.0 - abs(high - 0.5) - abs(low - 0.5), 0.0, 1.0),
+        max((0.5 - high) * 2.0, 0.0),
+    );
+    var delta = vec3<f32>(0.0);
+    for (var r = 0u; r < 9u; r++) {
+        let weight = weights[r];
+        if weight <= 0.0 {
+            continue;
+        }
+        let black = values[data + r * 4u + 3u] / 100.0;
+        let amount = value3(data + r * 4u) / 100.0 + vec3<f32>(black);
+        for (var i = 0u; i < 3u; i++) {
+            let ink = 1.0 - c[i];
+            var d = amount[i];
+            if relative {
+                d *= ink;
+            } else if d > 0.0 {
+                d *= min(2.0 * (1.0 - ink), 1.0);
+            } else {
+                d *= min(2.0 * ink, 1.0);
+            }
+            delta[i] += d * weight;
+        }
+    }
+    return clamp(c - delta, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn gradient_map(base: u32, c: vec3<f32>) -> vec3<f32> {
+    let data = u32(values[base + 15u]);
+    let count = u32(values[base + 3u]);
+    var t = luminosity(c);
+    if values[base + 1u] > 0.5 {
+        t = 1.0 - t;
+    }
+    var out = vec3<f32>(t);
+    if count == 1u {
+        out = value3(data + 1u);
+    } else if count > 1u {
+        if t <= values[data] {
+            out = value3(data + 1u);
+        } else {
+            out = value3(data + (count - 1u) * 4u + 1u);
+            for (var i = 1u; i < count; i++) {
+                let end = values[data + i * 4u];
+                if t <= end {
+                    let start = values[data + (i - 1u) * 4u];
+                    var k = 0.0;
+                    if end > start {
+                        k = (t - start) / (end - start);
+                    }
+                    let from_color = value3(data + (i - 1u) * 4u + 1u);
+                    out = from_color + (value3(data + i * 4u + 1u) - from_color) * k;
+                    break;
+                }
+            }
+        }
+    }
+    let dither = values[base + 2u];
+    if dither != 0.0 {
+        out = clamp(out + vec3<f32>(dither), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    return out;
+}
+
+fn lookup_at(data: u32, n: u32, i: vec3<u32>) -> vec3<f32> {
+    return value3(data + ((i.z * n + i.y) * n + i.x) * 3u);
+}
+
+fn color_lookup(base: u32, c: vec3<f32>) -> vec3<f32> {
+    let data = u32(values[base + 15u]);
+    let n = u32(values[base + 1u]);
+    let pos = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)) * f32(n - 1u);
+    let i0 = min(vec3<u32>(floor(pos)), vec3<u32>(n - 2u));
+    let f = pos - vec3<f32>(i0);
+    let c000 = lookup_at(data, n, i0);
+    let c100 = lookup_at(data, n, i0 + vec3<u32>(1u, 0u, 0u));
+    let c010 = lookup_at(data, n, i0 + vec3<u32>(0u, 1u, 0u));
+    let c001 = lookup_at(data, n, i0 + vec3<u32>(0u, 0u, 1u));
+    let c110 = lookup_at(data, n, i0 + vec3<u32>(1u, 1u, 0u));
+    let c101 = lookup_at(data, n, i0 + vec3<u32>(1u, 0u, 1u));
+    let c011 = lookup_at(data, n, i0 + vec3<u32>(0u, 1u, 1u));
+    let c111 = lookup_at(data, n, i0 + vec3<u32>(1u, 1u, 1u));
+    var out: vec3<f32>;
+    if values[base + 2u] > 0.5 {
+        if f.r > f.g {
+            if f.g > f.b {
+                out = (1.0 - f.r) * c000 + (f.r - f.g) * c100 + (f.g - f.b) * c110 + f.b * c111;
+            } else if f.r > f.b {
+                out = (1.0 - f.r) * c000 + (f.r - f.b) * c100 + (f.b - f.g) * c101 + f.g * c111;
+            } else {
+                out = (1.0 - f.b) * c000 + (f.b - f.r) * c001 + (f.r - f.g) * c101 + f.g * c111;
+            }
+        } else if f.b > f.g {
+            out = (1.0 - f.b) * c000 + (f.b - f.g) * c001 + (f.g - f.r) * c011 + f.r * c111;
+        } else if f.b > f.r {
+            out = (1.0 - f.g) * c000 + (f.g - f.b) * c010 + (f.b - f.r) * c011 + f.r * c111;
+        } else {
+            out = (1.0 - f.g) * c000 + (f.g - f.r) * c010 + (f.r - f.b) * c110 + f.b * c111;
+        }
+    } else {
+        let c00 = mix(c000, c100, f.r);
+        let c10 = mix(c010, c110, f.r);
+        let c01 = mix(c001, c101, f.r);
+        let c11 = mix(c011, c111, f.r);
+        out = mix(mix(c00, c10, f.g), mix(c01, c11, f.g), f.b);
+    }
+    let dither = values[base + 3u];
+    if dither != 0.0 {
+        out = clamp(out + vec3<f32>(dither), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    return out;
+}
+
+fn adjust(kind: u32, base: u32, c: vec3<f32>) -> vec3<f32> {
+    switch kind {
+        case 9u: {
+            let q = floor(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0 + 0.5);
+            let sum = 30.0 * q.r + 59.0 * q.g + 11.0 * q.b;
+            return vec3<f32>(select(0.0, 1.0, sum > 100.0 * values[base + 1u] - 50.0));
+        }
+        case 10u: {
+            let red = dot(value3(base + 2u), c) + values[base + 5u];
+            if values[base + 1u] > 0.5 {
+                return vec3<f32>(clamp(red, 0.0, 1.0));
+            }
+            let green = dot(value3(base + 6u), c) + values[base + 9u];
+            let blue = dot(value3(base + 10u), c) + values[base + 13u];
+            return clamp(vec3<f32>(red, green, blue), vec3<f32>(0.0), vec3<f32>(1.0));
+        }
+        case 11u: {
+            var out = encode3(rows(base + 2u, decode3(c)));
+            if values[base + 1u] > 0.5 {
+                out = set_lum(out, luminosity(c));
+            }
+            return clamp(out, vec3<f32>(0.0), vec3<f32>(1.0));
+        }
+        case 12u: { return black_white(base, c); }
+        case 13u: { return selective_color(base, c); }
+        case 14u: { return gradient_map(base, c); }
+        case 15u: { return color_lookup(base, c); }
+        case 16u: { return hue_saturation(base, c); }
+        case 17u: { return vibrance(base, c); }
+        default: { return c; }
+    }
+}
+
 fn point_op(base: u32, pixel: vec4<f32>, gid: vec2<u32>) -> vec4<f32> {
     let kind = u32(values[base]);
     let alpha = pixel.a;
@@ -167,6 +595,11 @@ fn point_op(base: u32, pixel: vec4<f32>, gid: vec2<u32>) -> vec4<f32> {
     }
     if alpha == 0.0 {
         return pixel;
+    }
+    if kind >= 9u {
+        let out = adjust(kind, base, pixel.rgb / alpha);
+        let bytes = floor(clamp(out, vec3<f32>(0.0), vec3<f32>(1.0)) * alpha + 0.5);
+        return vec4<f32>(bytes, alpha);
     }
     // The remaining operations work on straight colour in 0..255.
     var c = (pixel.rgb / alpha) * 255.0;
