@@ -78,7 +78,7 @@ Rust Motion は [SemVer 1.x](docs/specifications/stability.md) に従います�
 
 ## インストール
 
-FFmpeg や FFprobe は不要です。H.264 動画(AAC 音声を含む)は組み込みコードでエンコードされ、H.264 および HEVC の MP4 ファイルも組み込みコードでデコードされます(progressive 8-bit 4:2:0 H.264; 制限事項は[コーデックとコンテナのサポート](docs/user-guide/media-support.md)を参照)。ロスレス RGBA8 の RMLC 出力(`--codec lossless`、`.rmlc`)も組み込まれていますが、外部プレーヤーではまだ再生できません。再生は [RMLC v1 仕様](docs/specifications/rmlc-v1.md)に基づくアップストリームの FFmpeg デマルチプレクサ/デコーダーで計画しています。VP9、AV1、ProRes、GIF、WebM/MKV および macOS 以外での H.265 出力には、オプションの `ffmpeg-cli` 機能を有効にしたビルドと `PATH` 上の FFmpeg が必要で、無効な場合はその旨を示すエラーで失敗します。[コーデックとコンテナのサポート](docs/user-guide/media-support.md)を参照し、`rust-motion doctor` で環境を確認してください。
+FFmpeg や FFprobe は不要で、使用されません。H.264 動画(AAC 音声を含む)は組み込みコードでエンコードされ、H.264 および HEVC の MP4 ファイルも組み込みコードでデコードされます(progressive 8-bit 4:2:0 H.264; 制限事項は[コーデックとコンテナのサポート](docs/user-guide/media-support.md)を参照)。ロスレス RGBA8 の RMLC 出力(`--codec lossless`、`.rmlc`)も組み込まれていますが、外部プレーヤーではまだ再生できません。再生は [RMLC v1 仕様](docs/specifications/rmlc-v1.md)に基づくアップストリームの FFmpeg デマルチプレクサ/デコーダーで計画しています。オプションの `ffmpeg-cli` バックエンドは削除されました([ADR 0007](docs/adr/0007-remove-ffmpeg-cli.md))。VP9、AV1、ProRes、GIF 動画出力、WebM/MKV コンテナおよび macOS 以外での H.265 出力はサポートされていません。[コーデックとコンテナのサポート](docs/user-guide/media-support.md)を参照し、`rust-motion doctor` で環境を確認してください。
 
 ### CLI
 
@@ -315,7 +315,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
                                      ▼  ordered frames
  ┌────────────────────────────────────────────────────────────────────────┐
  │ Encoder: built-in pure-Rust H.264 + MP4 (VideoToolbox H.264/HEVC on    │
- │ macOS); optional `ffmpeg-cli` feature: FFmpeg for VP9/AV1/ProRes/GIF   │
+ │ macOS); FFmpeg subprocess backend removed (ADR 0007)                   │
  │ Stills: PNG, JPEG, WebP                                                │
  └────────────────────────────────────────────────────────────────────────┘
 ```

@@ -2,18 +2,16 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-#[cfg(feature = "ffmpeg-cli")]
-use std::process::Command;
 
 /// Error during media inspection or asset resolution.
 #[derive(Debug, thiserror::Error)]
 pub enum MediaMetadataError {
     #[error("File not found: {0}")]
     FileNotFound(String),
-    /// `ffprobe` could not be run (only produced with the `ffmpeg-cli` feature).
+    /// Unused since the `ffmpeg-cli` feature has been removed.
     #[error("Failed to execute ffprobe: {0}")]
     FfprobeExecution(String),
-    /// `ffprobe` output could not be understood (only produced with the `ffmpeg-cli` feature).
+    /// Unused since the `ffmpeg-cli` feature has been removed.
     #[error("Failed to parse ffprobe output: {0}")]
     FfprobeParse(String),
     /// The built-in probes do not understand this container or codec.
@@ -270,8 +268,7 @@ fn audio_metadata_from_container(
 }
 
 /// Probe container/stream metadata with the built-in ISO-BMFF parser. Other containers (e.g.
-/// WebM/MKV) are only supported with the optional `ffmpeg-cli` feature (via `ffprobe`) and are
-/// otherwise rejected with [`MediaMetadataError::UnsupportedFormat`].
+/// WebM/MKV) are rejected with [`MediaMetadataError::UnsupportedFormat`].
 pub fn get_video_metadata(path: impl AsRef<Path>) -> Result<VideoMetadata, MediaMetadataError> {
     let path_ref = path.as_ref();
     if !path_ref.exists() {
@@ -286,21 +283,14 @@ pub fn get_video_metadata(path: impl AsRef<Path>) -> Result<VideoMetadata, Media
         }
     }
 
-    #[cfg(feature = "ffmpeg-cli")]
-    {
-        ffprobe_video_metadata(path_ref)
-    }
-    #[cfg(not(feature = "ffmpeg-cli"))]
-    {
-        Err(MediaMetadataError::UnsupportedFormat(format!(
-            "{}: the built-in probe reads MP4/MOV (ISO-BMFF) video only; other containers need a build with the optional `ffmpeg-cli` feature and FFprobe on PATH",
-            path_ref.display()
-        )))
-    }
+    Err(MediaMetadataError::UnsupportedFormat(format!(
+        "{}: the built-in probe reads MP4/MOV (ISO-BMFF) video only; FFmpeg/FFprobe subprocess support has been removed",
+        path_ref.display()
+    )))
 }
 
-/// Probe an audio file natively (`hound`, ISO-BMFF container, or `symphonia`). With the optional
-/// `ffmpeg-cli` feature unknown formats fall back to `ffprobe`.
+/// Probe an audio file natively (`hound`, ISO-BMFF container, or `symphonia`). Other formats are
+/// rejected with [`MediaMetadataError::UnsupportedFormat`].
 pub fn get_audio_metadata(
     path: impl AsRef<Path>,
     fps: f64,
@@ -349,17 +339,10 @@ pub fn get_audio_metadata(
         });
     }
 
-    #[cfg(feature = "ffmpeg-cli")]
-    {
-        ffprobe_audio_metadata(path_ref, fps)
-    }
-    #[cfg(not(feature = "ffmpeg-cli"))]
-    {
-        Err(MediaMetadataError::UnsupportedFormat(format!(
-            "{}: the built-in probes read WAV, MP3, AAC and MP4/M4A/MOV audio only; other formats need a build with the optional `ffmpeg-cli` feature and FFprobe on PATH",
-            path_ref.display()
-        )))
-    }
+    Err(MediaMetadataError::UnsupportedFormat(format!(
+        "{}: the built-in probes read WAV, MP3, AAC and MP4/M4A/MOV audio only; FFmpeg/FFprobe subprocess support has been removed",
+        path_ref.display()
+    )))
 }
 
 fn probe_audio_with_symphonia(path: &Path) -> Option<(u16, u32, f64)> {
@@ -398,7 +381,7 @@ fn probe_audio_with_symphonia(path: &Path) -> Option<(u16, u32, f64)> {
     Some((channels, sample_rate, duration_secs))
 }
 
-#[cfg(any(feature = "ffmpeg-cli", test))]
+#[cfg(test)]
 fn parse_frame_rate(s: &str) -> Option<f64> {
     let rate = if let Some((num, den)) = s.split_once('/') {
         let n: f64 = num.parse().ok()?;
@@ -411,155 +394,6 @@ fn parse_frame_rate(s: &str) -> Option<f64> {
         s.parse().ok()?
     };
     (rate.is_finite() && rate > 0.0).then_some(rate)
-}
-
-/// Probe a video with `ffprobe` (`ffmpeg-cli` feature).
-#[cfg(feature = "ffmpeg-cli")]
-fn ffprobe_video_metadata(path_ref: &Path) -> Result<VideoMetadata, MediaMetadataError> {
-    let output = Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=width,height,avg_frame_rate,r_frame_rate,duration",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "json",
-        ])
-        .arg(path_ref)
-        .output()
-        .map_err(|e| MediaMetadataError::FfprobeExecution(e.to_string()))?;
-
-    if !output.status.success() {
-        return Err(MediaMetadataError::FfprobeExecution(
-            String::from_utf8_lossy(&output.stderr).to_string(),
-        ));
-    }
-
-    let json_val: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .map_err(|e| MediaMetadataError::FfprobeParse(e.to_string()))?;
-
-    let stream = json_val
-        .get("streams")
-        .and_then(|s| s.as_array())
-        .and_then(|arr| arr.first())
-        .ok_or_else(|| MediaMetadataError::FfprobeParse("No video stream found".into()))?;
-
-    let width = stream.get("width").and_then(|w| w.as_u64()).unwrap_or(1920) as u32;
-
-    let height = stream
-        .get("height")
-        .and_then(|h| h.as_u64())
-        .unwrap_or(1080) as u32;
-
-    let fps = stream
-        .get("avg_frame_rate")
-        .and_then(|r| r.as_str())
-        .and_then(parse_frame_rate)
-        .or_else(|| {
-            stream
-                .get("r_frame_rate")
-                .and_then(|r| r.as_str())
-                .and_then(parse_frame_rate)
-        })
-        .unwrap_or(30.0);
-
-    let duration_in_seconds = stream
-        .get("duration")
-        .and_then(|d| d.as_str())
-        .and_then(|s| s.parse::<f64>().ok())
-        .or_else(|| {
-            json_val
-                .get("format")
-                .and_then(|f| f.get("duration"))
-                .and_then(|d| d.as_str())
-                .and_then(|s| s.parse::<f64>().ok())
-        })
-        .unwrap_or(0.0);
-
-    let duration_in_frames = (duration_in_seconds * fps).round() as u32;
-    let aspect_ratio = if height > 0 {
-        width as f64 / height as f64
-    } else {
-        16.0 / 9.0
-    };
-
-    Ok(VideoMetadata {
-        width,
-        height,
-        fps,
-        duration_in_seconds,
-        duration_in_frames,
-        aspect_ratio,
-        is_landscape: width >= height,
-    })
-}
-
-/// Probe an audio file with `ffprobe` (`ffmpeg-cli` feature).
-#[cfg(feature = "ffmpeg-cli")]
-fn ffprobe_audio_metadata(path_ref: &Path, fps: f64) -> Result<AudioMetadata, MediaMetadataError> {
-    let output = Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "a:0",
-            "-show_entries",
-            "stream=channels,sample_rate,duration",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "json",
-        ])
-        .arg(path_ref)
-        .output()
-        .map_err(|e| MediaMetadataError::FfprobeExecution(e.to_string()))?;
-
-    if !output.status.success() {
-        return Err(MediaMetadataError::FfprobeExecution(
-            String::from_utf8_lossy(&output.stderr).to_string(),
-        ));
-    }
-
-    let json_val: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .map_err(|e| MediaMetadataError::FfprobeParse(e.to_string()))?;
-
-    let stream = json_val
-        .get("streams")
-        .and_then(|s| s.as_array())
-        .and_then(|arr| arr.first())
-        .ok_or_else(|| MediaMetadataError::FfprobeParse("No audio stream found".into()))?;
-
-    let channels = stream.get("channels").and_then(|c| c.as_u64()).unwrap_or(2) as u16;
-
-    let sample_rate = stream
-        .get("sample_rate")
-        .and_then(|s| s.as_str())
-        .and_then(|v| v.parse::<u32>().ok())
-        .unwrap_or(44100);
-
-    let duration_in_seconds = stream
-        .get("duration")
-        .and_then(|d| d.as_str())
-        .and_then(|s| s.parse::<f64>().ok())
-        .or_else(|| {
-            json_val
-                .get("format")
-                .and_then(|f| f.get("duration"))
-                .and_then(|d| d.as_str())
-                .and_then(|s| s.parse::<f64>().ok())
-        })
-        .unwrap_or(0.0);
-
-    Ok(AudioMetadata {
-        channels,
-        sample_rate,
-        duration_in_seconds,
-        duration_in_frames: (duration_in_seconds * fps).round() as u32,
-    })
 }
 
 #[cfg(test)]
@@ -635,79 +469,6 @@ mod tests {
             max_known_track_duration(Some(&video(f64::NAN)), Some(&audio(f64::INFINITY))),
             0.0
         );
-    }
-
-    #[cfg(feature = "ffmpeg-cli")]
-    #[test]
-    fn test_get_video_metadata_matches_rasterizer_for_vfr_input() {
-        if Command::new("ffmpeg").arg("-version").output().is_err()
-            || Command::new("ffprobe").arg("-version").output().is_err()
-        {
-            eprintln!("skipping VFR metadata test: FFmpeg or FFprobe is unavailable");
-            return;
-        }
-
-        let directory = std::env::temp_dir().join(format!(
-            "rust-motion-media-vfr-metadata-test-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&directory);
-        std::fs::create_dir_all(&directory).unwrap();
-        let source = directory.join("vfr.mp4");
-        let generated = Command::new("ffmpeg")
-            .args([
-                "-y",
-                "-loglevel",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc2=size=16x16:rate=10:duration=1",
-                "-vf",
-                "select=eq(n\\,0)+eq(n\\,1)+eq(n\\,4)+eq(n\\,9)",
-                "-fps_mode",
-                "vfr",
-                "-c:v",
-                "mpeg4",
-            ])
-            .arg(&source)
-            .status()
-            .unwrap();
-        assert!(generated.success());
-
-        let ffprobe = Command::new("ffprobe")
-            .args([
-                "-v",
-                "error",
-                "-select_streams",
-                "v:0",
-                "-show_entries",
-                "stream=avg_frame_rate,r_frame_rate",
-                "-of",
-                "json",
-            ])
-            .arg(&source)
-            .output()
-            .unwrap();
-        assert!(ffprobe.status.success());
-        let probe: serde_json::Value = serde_json::from_slice(&ffprobe.stdout).unwrap();
-        let stream = &probe["streams"][0];
-        let average_fps = parse_frame_rate(stream["avg_frame_rate"].as_str().unwrap()).unwrap();
-        let nominal_fps = parse_frame_rate(stream["r_frame_rate"].as_str().unwrap()).unwrap();
-        assert!((average_fps - nominal_fps).abs() > 0.01);
-
-        let media = get_video_metadata(&source).unwrap();
-        let rasterizer =
-            rust_motion_rasterizer::probe_video_metadata(source.to_str().unwrap()).unwrap();
-        let rasterizer_fps = rasterizer.fps.unwrap();
-        assert!((media.fps - average_fps).abs() < 1e-6);
-        assert!((media.fps - rasterizer_fps).abs() < 1e-6);
-        assert_eq!(
-            media.duration_in_frames,
-            (media.duration_in_seconds * average_fps).round() as u32
-        );
-
-        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

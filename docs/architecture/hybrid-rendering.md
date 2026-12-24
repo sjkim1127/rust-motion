@@ -19,10 +19,10 @@ flowchart TD
     Dispatcher -->|"Three.js / WebGL / DOM / TSX"| ChromiumWorker["Headless Chromium Worker\n(Node.js + Playwright / Chrome)"]
     Dispatcher -->|"Motion Graphics / Subtitles / Shapes / Rhai"| RustNative["Rust Native Engine\n(tiny-skia / wgpu, 10x Speed)"]
     
-    ChromiumWorker -->|"Raw RGBA Frame Pipe"| Encoder["Unified Rust Encoder Pipeline\n(built-in H.264; optional ffmpeg-cli: ProRes / VP9 / AV1)"]
+    ChromiumWorker -->|"Raw RGBA Frame Pipe"| Encoder["Unified Rust Encoder Pipeline\n(built-in H.264 / RMLC lossless / VideoToolbox)"]
     RustNative -->|"Direct In-Memory Buffer"| Encoder
     
-    Encoder --> Output["Final Video (MP4; MOV / WebM with ffmpeg-cli)"]
+    Encoder --> Output["Final Video (MP4 / RMLC)"]
 ```
 
 ---

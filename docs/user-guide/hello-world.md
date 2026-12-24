@@ -150,10 +150,5 @@ Render to video:
 rust-motion render --script my_video.rhai --props props.json -o out.mp4
 ```
 
-VP9 (WebM) and animated GIF output need a build with the optional `ffmpeg-cli` feature and FFmpeg on `PATH`:
-
-```bash
-cargo install --locked rust-motion-cli --features ffmpeg-cli
-rust-motion render --script my_video.rhai --props props.json --codec vp9 -o out.webm
-rust-motion render --script my_video.rhai --props props.json --codec gif -o out.gif
-```
+Only H.264 MP4, RMLC lossless (`.rmlc`) and macOS VideoToolbox H.265 output are supported; the
+optional `ffmpeg-cli` backend has been removed ([ADR 0007](../adr/0007-remove-ffmpeg-cli.md)).

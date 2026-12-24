@@ -24,7 +24,7 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
 | **Linear & Radial Gradients** | Supported | Supported | Supported | Normalized UV space |
 | **Text Layout & Shaping** | Supported | Via Glyph Atlas | Supported | Native uses Cosmyic/Fontdue; GPU uses texture atlas |
 | **Image Decoding (PNG, JPG, WebP)**| Supported | Supported | Supported | Native image cache; GPU texture cache |
-| **Video Decoding** | H.264 and HEVC in MP4/MOV | Same | Same | Built-in decoders; other codecs and containers (WebM, MKV, VP9, AV1) need the optional `ffmpeg-cli` feature, see [media support](../user-guide/media-support.md) |
+| **Video Decoding** | H.264 and HEVC in MP4/MOV | Same | Same | Built-in decoders; other codecs and containers are not supported, see [media support](../user-guide/media-support.md) |
 | **Lottie Vector Animations** | Supported | CPU Pre-raster | Supported | Headless vector rasterizer |
 | **GIF Animations** | Supported | Supported | Supported | Frame-indexed playback |
 | **Custom WGSL `Shader`** | Placeholder gradient; the source is not run | Runs the source | Not supported | See [ADR 0008](../adr/0008-shader-output-is-outside-the-cpu-oracle.md) |
@@ -41,7 +41,7 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
 
 - **Engine**: Pure Rust CPU rasterizer powered by `tiny-skia`, `cosmic-text`, and software encoders.
 - **Determinism**: Fully deterministic across sequential, reverse, random-seek, repeated, and concurrent rendering. The same logical frame index always produces identical pixel output.
-- **Dependencies**: None external for H.264 MP4 output with AAC audio; FFmpeg only in `ffmpeg-cli` builds for extra codecs. Zero GPU or display server required (runs seamlessly in headless Docker containers, GitHub Actions, AWS Lambda).
+- **Dependencies**: None external. Zero GPU or display server required (runs seamlessly in headless Docker containers, GitHub Actions, AWS Lambda).
 - **Concurrency**: Parallel worker pool with work-stealing frame dispatch.
 - **Recommended for**: All production programmatic video generation workflows.
 

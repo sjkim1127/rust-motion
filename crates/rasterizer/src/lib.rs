@@ -132,8 +132,6 @@ pub use frame_cache::{
     CacheMetrics, CachedFrame, FrameCacheConfig, FrameCacheKey, FrameCacheManager,
     DEFAULT_MAX_CACHE_BYTES,
 };
-#[cfg(feature = "ffmpeg-cli")]
-pub use render::build_pipe_ffmpeg_args;
 pub use render::{
     make_cancel_signal, render_all_frames, render_frame_timed, render_parallel,
     render_still_fallible, render_still_fallible_scaled, render_to_ffmpeg_pipe,

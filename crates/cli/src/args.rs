@@ -333,8 +333,8 @@ pub enum Commands {
         #[arg(long, value_enum, default_value_t = HwAccelArg::Auto)]
         hw_accel: HwAccelArg,
 
-        /// Video encoder backend. 'native' is the built-in encoder; 'ffmpeg' needs a build with the
-        /// `ffmpeg-cli` feature; 'auto' is 'native' unless that feature and FFmpeg are present.
+        /// Video encoder backend. 'native' is the built-in encoder; 'ffmpeg' has been removed
+        /// and returns an error.
         #[arg(long, value_enum, default_value_t = EncoderArg::Auto)]
         encoder: EncoderArg,
 
@@ -555,7 +555,7 @@ pub enum Commands {
         codecs: bool,
     },
 
-    /// Verify the local environment, optional tools (Node, FFmpeg in `ffmpeg-cli` builds), and hardware encoding capabilities.
+    /// Verify the local environment, optional Node.js runtime, and hardware encoding capabilities.
     Doctor,
 
     /// Launch the lightweight web studio in your default browser.

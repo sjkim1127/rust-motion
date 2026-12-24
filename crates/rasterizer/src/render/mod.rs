@@ -22,9 +22,8 @@
 //!
 //! Split by concern: [`types`] holds the configuration, progress and control types, [`frames`]
 //! and [`still`] the PNG/still modes, [`pipe`] and [`stream`] the video streaming mode,
-//! [`native_h264`] the built-in encoder sink and [`audio`] the native audio mixer. The optional
-//! FFmpeg subprocess backend (the `ffmpeg-cli` feature) lives in `ffmpeg_cli`. Everything public
-//! is re-exported here, so existing `render::Item` paths keep working.
+//! [`native_h264`] the built-in encoder sink and [`audio`] the native audio mixer. Everything
+//! public is re-exported here, so existing `render::Item` paths keep working.
 
 use crate::backend::{FrameConfig, FrameSink, RasterError, RasterizerBackend};
 use crate::scene::{AudioTrack, Scene};
@@ -38,8 +37,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod audio;
-#[cfg(feature = "ffmpeg-cli")]
-mod ffmpeg_cli;
 mod frames;
 mod native_h264;
 mod native_rmlc;
@@ -51,8 +48,6 @@ mod tests;
 mod types;
 
 use audio::*;
-#[cfg(feature = "ffmpeg-cli")]
-pub use ffmpeg_cli::*;
 pub use frames::*;
 use native_h264::NativeH264FrameSink;
 use native_rmlc::NativeLosslessFrameSink;

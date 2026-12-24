@@ -594,8 +594,6 @@ mod tests {
             VideoTrackConfig,
         };
         use std::io::Cursor;
-        #[cfg(feature = "ffmpeg-cli")]
-        use std::process::Command;
 
         fn synthetic_rgba_frames(width: u32, height: u32, count: usize) -> Vec<Vec<u8>> {
             (0..count)
@@ -692,32 +690,6 @@ mod tests {
                     .unwrap();
             }
             muxer.finish().unwrap();
-
-            #[cfg(feature = "ffmpeg-cli")]
-            if Command::new("ffprobe")
-                .arg("-version")
-                .output()
-                .is_ok_and(|o| o.status.success())
-            {
-                let probe = Command::new("ffprobe")
-                    .args([
-                        "-v",
-                        "error",
-                        "-show_entries",
-                        "stream=codec_name,width,height,nb_frames",
-                        "-of",
-                        "default=noprint_wrappers=1",
-                    ])
-                    .arg(&mp4_path)
-                    .output()
-                    .unwrap();
-                assert!(probe.status.success());
-                let txt = String::from_utf8_lossy(&probe.stdout);
-                assert!(txt.contains("codec_name=h264"), "{txt}");
-                assert!(txt.contains("width=128"), "{txt}");
-                assert!(txt.contains("height=96"), "{txt}");
-                assert!(txt.contains("nb_frames=8"), "{txt}");
-            }
 
             // Decode back with VideoToolbox HardwareVideoDecoder.
             let mut demuxer = Mp4Demuxer::open_path(&mp4_path).unwrap();
@@ -835,106 +807,6 @@ mod tests {
             assert_eq!(pics.len(), 8);
             for pic in &pics {
                 assert_eq!((pic.width, pic.height), (w, h));
-            }
-        }
-
-        #[cfg(feature = "ffmpeg-cli")]
-        #[test]
-        fn videotoolbox_h264_decoder_matches_ffmpeg_with_bframes() {
-            let ffmpeg_ok = Command::new("ffmpeg")
-                .arg("-version")
-                .output()
-                .is_ok_and(|o| o.status.success());
-            if !ffmpeg_ok {
-                return;
-            }
-            let encoders = Command::new("ffmpeg")
-                .args(["-hide_banner", "-encoders"])
-                .output()
-                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                .unwrap_or_default();
-            let h264_enc = if encoders.contains("libx264") {
-                "libx264"
-            } else if encoders.contains("h264_videotoolbox") {
-                "h264_videotoolbox"
-            } else {
-                return;
-            };
-
-            let dir = tempfile::tempdir().unwrap();
-            let mp4 = dir.path().join("testsrc2_h264.mp4");
-            let gen = Command::new("ffmpeg")
-                .args([
-                    "-y",
-                    "-loglevel",
-                    "error",
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    "testsrc2=size=64x48:rate=10:duration=1",
-                    "-c:v",
-                    h264_enc,
-                    "-pix_fmt",
-                    "yuv420p",
-                ])
-                .arg(&mp4)
-                .status()
-                .unwrap();
-            assert!(gen.success());
-
-            let mut demuxer = Mp4Demuxer::open_path(&mp4).unwrap();
-            let track = demuxer.video_tracks()[0].clone();
-            assert_eq!(track.codec, VideoCodecId::H264);
-            assert_eq!(track.samples.len(), 10);
-
-            let mut decoder = HardwareVideoDecoder::new(
-                track.codec,
-                track.width,
-                track.height,
-                track.timescale,
-                &track.codec_config,
-            )
-            .unwrap();
-            let mut sample_buf = Vec::new();
-            let mut decoded = Vec::new();
-            for i in 0..track.samples.len() {
-                let s = demuxer.read_sample(0, i, &mut sample_buf).unwrap();
-                decoded.extend(
-                    decoder
-                        .decode(&sample_buf, s.pts, s.dts, i64::from(s.duration))
-                        .unwrap(),
-                );
-            }
-            decoded.extend(decoder.flush().unwrap());
-            decoded.sort_by_key(|f| f.pts);
-            assert_eq!(decoded.len(), 10);
-
-            let ff = Command::new("ffmpeg")
-                .args(["-v", "error", "-i"])
-                .arg(&mp4)
-                .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
-                .output()
-                .unwrap();
-            assert!(ff.status.success());
-            let frame_len = 64 * 48 * 4;
-            assert!(ff.stdout.len() >= 6 * frame_len);
-
-            // Compare BT.601 / CoreVideo color conversion against FFmpeg on frames 0, 2, 5.
-            // (CoreVideo chroma upsampling smoothly filters 4:2:0 edges, so allow chroma-edge delta
-            // on 1px sharp transitions while verifying non-edge pixels & timing match closely.)
-            for idx in [0usize, 2usize, 5usize] {
-                let actual = &decoded[idx].rgba;
-                let expected = &ff.stdout[idx * frame_len..(idx + 1) * frame_len];
-                let mean_abs: f64 = actual
-                    .iter()
-                    .zip(expected.iter())
-                    .map(|(a, b)| f64::from(a.abs_diff(*b)))
-                    .sum::<f64>()
-                    / (frame_len as f64);
-                assert!(
-                    mean_abs < 8.0,
-                    "VideoToolbox H.264 vs FFmpeg mean abs channel diff too large at frame {idx}: {mean_abs}"
-                );
             }
         }
 
@@ -1143,68 +1015,6 @@ mod tests {
             assert_eq!(meta.audio_streams[0].codec, AudioCodecId::Aac);
             assert_eq!(meta.audio_streams[0].sample_rate, 48_000);
             assert_eq!(meta.audio_streams[0].channels, 2);
-
-            #[cfg(feature = "ffmpeg-cli")]
-            if Command::new("ffprobe")
-                .arg("-version")
-                .output()
-                .is_ok_and(|o| o.status.success())
-            {
-                let probe = Command::new("ffprobe")
-                    .args([
-                        "-v",
-                        "error",
-                        "-select_streams",
-                        "a:0",
-                        "-show_entries",
-                        "stream=codec_name,sample_rate,channels",
-                        "-of",
-                        "default=noprint_wrappers=1",
-                    ])
-                    .arg(&mp4_path)
-                    .output()
-                    .unwrap();
-                assert!(probe.status.success());
-                let txt = String::from_utf8_lossy(&probe.stdout);
-                assert!(txt.contains("codec_name=aac"), "{txt}");
-                assert!(txt.contains("sample_rate=48000"), "{txt}");
-                assert!(txt.contains("channels=2"), "{txt}");
-            }
-
-            #[cfg(feature = "ffmpeg-cli")]
-            if Command::new("ffmpeg")
-                .arg("-version")
-                .output()
-                .is_ok_and(|o| o.status.success())
-            {
-                let dec = Command::new("ffmpeg")
-                    .args(["-v", "error", "-i"])
-                    .arg(&mp4_path)
-                    .args(["-vn", "-f", "f32le", "-acodec", "pcm_f32le", "-"])
-                    .output()
-                    .unwrap();
-                assert!(
-                    dec.status.success(),
-                    "ffmpeg AAC decode failed: {}",
-                    String::from_utf8_lossy(&dec.stderr)
-                );
-                let rms: f64 = dec
-                    .stdout
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|b| {
-                        let v = f64::from(f32::from_le_bytes(*b));
-                        v * v
-                    })
-                    .sum::<f64>()
-                    / ((dec.stdout.len() / 4).max(1) as f64);
-                assert!(
-                    rms.sqrt() > 0.1,
-                    "expected audible decoded sine wave RMS > 0.1, got {}",
-                    rms.sqrt()
-                );
-            }
         }
     }
 }

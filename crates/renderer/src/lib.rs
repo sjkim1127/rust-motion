@@ -15,8 +15,6 @@ pub mod mp4;
 pub mod render_frames;
 pub mod server;
 
-#[cfg(feature = "ffmpeg-cli")]
-pub use encode::build_ffmpeg_args;
 pub use encode::{cleanup_frames, encode_frames, encode_mp4, EncodeConfig};
 pub use render_frames::{RenderConfig, RenderError};
 pub use server::{

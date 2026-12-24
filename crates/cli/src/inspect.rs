@@ -3,9 +3,6 @@
 use serde::{Deserialize, Serialize};
 
 use crate::composition::built_in_registry;
-#[cfg(feature = "ffmpeg-cli")]
-use crate::doctor::check_ffmpeg_encoder_supported;
-use crate::doctor::ffmpeg_cli_tool;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BackendCapability {
@@ -69,17 +66,11 @@ pub fn run_inspect_backends() -> Vec<BackendCapability> {
     ]
 }
 
-/// Inspect supported codecs and system encoder availability.
+/// Inspect supported codecs and encoder availability.
 ///
-/// H.264, lossless RMLC and the still formats are built in. HEVC needs macOS VideoToolbox. VP9,
-/// AV1, ProRes and GIF output exist only in builds with the optional `ffmpeg-cli` feature and
-/// FFmpeg on `PATH`.
+/// H.264, lossless RMLC and the still formats are built in. HEVC requires macOS VideoToolbox.
+/// VP9, AV1, ProRes and GIF output are unavailable because FFmpeg subprocess support has been removed.
 pub fn run_inspect_codecs() -> Vec<CodecCapability> {
-    let (ffmpeg_avail, _) = ffmpeg_cli_tool("ffmpeg");
-    #[cfg(not(feature = "ffmpeg-cli"))]
-    let ffmpeg_encoder = |_name: &str| false;
-    #[cfg(feature = "ffmpeg-cli")]
-    let ffmpeg_encoder = check_ffmpeg_encoder_supported;
     vec![
         CodecCapability {
             codec: "h264".into(),
@@ -91,32 +82,31 @@ pub fn run_inspect_codecs() -> Vec<CodecCapability> {
             codec: "hevc".into(),
             extensions: vec!["mp4".into(), "mov".into()],
             is_video: true,
-            available: rust_motion_media_hwaccel::is_videotoolbox_available()
-                || (ffmpeg_avail && (ffmpeg_encoder("libx265") || ffmpeg_encoder("hevc"))),
+            available: rust_motion_media_hwaccel::is_videotoolbox_available(),
         },
         CodecCapability {
             codec: "vp9".into(),
             extensions: vec!["webm".into()],
             is_video: true,
-            available: ffmpeg_avail && ffmpeg_encoder("libvpx-vp9"),
+            available: false,
         },
         CodecCapability {
             codec: "av1".into(),
             extensions: vec!["webm".into(), "mp4".into()],
             is_video: true,
-            available: ffmpeg_avail && ffmpeg_encoder("libsvtav1"),
+            available: false,
         },
         CodecCapability {
             codec: "prores".into(),
             extensions: vec!["mov".into()],
             is_video: true,
-            available: ffmpeg_avail && ffmpeg_encoder("prores"),
+            available: false,
         },
         CodecCapability {
             codec: "gif".into(),
             extensions: vec!["gif".into()],
             is_video: true,
-            available: ffmpeg_avail,
+            available: false,
         },
         CodecCapability {
             codec: "lossless".into(),

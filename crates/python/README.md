@@ -9,7 +9,7 @@ Zero Chromium. Zero Puppeteer. Zero Node.js. 100% Pure Rust Native Speed.
 pip install rust-motion
 ```
 
-*(No FFmpeg needed for H.264 MP4 output. VP9, AV1, ProRes and GIF need a build with the optional `ffmpeg-cli` feature; the PyPI wheels are built without it.)*
+*(No FFmpeg needed or used. Built-in codecs cover H.264 MP4, RMLC lossless, and macOS VideoToolbox H.265.)*
 
 ## Quick Start
 

@@ -752,8 +752,6 @@ mod tests {
     use crate::{Mp4Muxer, Mp4MuxerOptions};
     use rust_motion_media_core::{ContainerMuxer, EncodedPacket, TrackConfig, VideoTrackConfig};
     use std::io::Cursor;
-    #[cfg(feature = "ffmpeg-cli")]
-    use std::process::Command;
 
     #[test]
     fn roundtrip_mux_demux_preserves_bframe_pts_dts_co64_and_sample_bytes() {
@@ -851,71 +849,5 @@ mod tests {
         oversized_stsz[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
         assert!(parse_stsz(&oversized_stsz).is_err());
         assert!(expand_chunk_offsets(&[0; 4], &[10], &[5]).is_err());
-    }
-
-    #[cfg(feature = "ffmpeg-cli")]
-    #[test]
-    fn demuxes_and_decodes_real_hevc_mp4_via_pure_rust_decoder() {
-        let encoders = Command::new("ffmpeg")
-            .args(["-hide_banner", "-encoders"])
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .unwrap_or_default();
-        let hevc_enc = if encoders.contains("libx265") {
-            "libx265"
-        } else if encoders.contains("hevc_videotoolbox") {
-            "hevc_videotoolbox"
-        } else {
-            return;
-        };
-
-        let dir = tempfile::tempdir().unwrap();
-        let mp4_path = dir.path().join("hevc_test.mp4");
-        let gen = Command::new("ffmpeg")
-            .args([
-                "-y",
-                "-loglevel",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc2=size=96x64:rate=10:duration=1",
-                "-c:v",
-                hevc_enc,
-                "-tag:v",
-                "hvc1",
-                "-pix_fmt",
-                "yuv420p",
-            ])
-            .arg(&mp4_path)
-            .status()
-            .unwrap();
-        assert!(gen.success());
-
-        let mut demuxer = Mp4Demuxer::open_path(&mp4_path).unwrap();
-        let track = demuxer.video_tracks()[0].clone();
-        assert_eq!(track.codec, VideoCodecId::Hevc);
-        assert_eq!((track.width, track.height), (96, 64));
-        assert!(!track.codec_config.is_empty());
-        assert_eq!(track.samples.len(), 10);
-        assert_eq!(
-            track.samples.iter().map(|s| s.pts).min(),
-            Some(0),
-            "expected elst-rebased presentation timeline to start at 0"
-        );
-
-        let mut dec = rust_motion_hevc::Decoder::from_hvcc(&track.codec_config).unwrap();
-        let mut buf = Vec::new();
-        let mut decoded = Vec::new();
-        for i in 0..track.samples.len() {
-            let entry = demuxer.read_sample(0, i, &mut buf).unwrap();
-            decoded.extend(dec.decode(&buf, entry.pts).unwrap());
-        }
-        decoded.extend(dec.flush());
-
-        assert_eq!(decoded.len(), 10);
-        for pic in &decoded {
-            assert_eq!((pic.width, pic.height), (96, 64));
-        }
     }
 }

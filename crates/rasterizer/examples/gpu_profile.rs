@@ -849,9 +849,6 @@ mod bench {
         if cfg!(feature = "metal") {
             features.push("metal");
         }
-        if cfg!(feature = "ffmpeg-cli") {
-            features.push("ffmpeg-cli");
-        }
         let metadata = Metadata {
             schema: SCHEMA,
             created_unix: std::time::SystemTime::now()
