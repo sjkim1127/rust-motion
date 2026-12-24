@@ -10,6 +10,7 @@ pub(crate) mod executor;
 pub(crate) mod metrics;
 pub(crate) mod noise;
 pub(crate) mod pipeline;
+mod reduce_noise;
 pub(crate) mod resources;
 pub(crate) mod submit;
 pub(crate) mod types;

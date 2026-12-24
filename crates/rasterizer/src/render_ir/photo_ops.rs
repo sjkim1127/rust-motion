@@ -248,6 +248,48 @@ pub(crate) fn relight_values(values: &[f32], width: u32, height: u32) -> Vec<f32
     all
 }
 
+/// The kind of Reduce Noise (`reduce_noise.wgsl`): `[kind, luminance blend,
+/// luminance regulariser, luminance radius, colour blend, colour regulariser,
+/// colour radius, sharpening, deblock]`.
+pub(crate) const REDUCE_NOISE_KIND: f32 = 46.0;
+
+/// How far Reduce Noise reads beyond a pixel, as `rust_motion_algo` pads it.
+pub(crate) const REDUCE_NOISE_REACH: u32 = 34;
+
+fn reduce_noise(
+    strength: f32,
+    preserve: f32,
+    colour: f32,
+    sharpen: f32,
+    jpeg: bool,
+) -> Option<Vec<f32>> {
+    if ![strength, preserve, colour, sharpen]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return None;
+    }
+    let blend = strength.clamp(0.0, 10.0) / 10.0;
+    let col = colour.clamp(0.0, 100.0) / 100.0;
+    let sh = sharpen.clamp(0.0, 100.0) / 100.0;
+    if blend <= 0.0 && col <= 0.0 && sh <= 0.0 && !jpeg {
+        return Some(vec![COPY_KIND]);
+    }
+    let keep = preserve.clamp(0.0, 100.0) / 100.0;
+    let radius = (1.0 + strength.clamp(0.0, 10.0) * 0.4).round().min(5.0);
+    Some(vec![
+        REDUCE_NOISE_KIND,
+        blend,
+        (0.004 + 0.05 * blend).powi(2) * (1.05 - keep),
+        radius,
+        col,
+        (0.01 + 0.05 * col).powi(2),
+        (1.0 + col * 8.0).round().min(9.0),
+        sh,
+        f32::from(u8::from(jpeg)),
+    ])
+}
+
 /// The widest histogram window; Photoshop's dialogs stop at 500.
 const MAX_WINDOW_REACH: f32 = 1000.0;
 
@@ -381,6 +423,19 @@ pub(crate) fn encode_photo_filter(params: &FilterParams) -> Option<Vec<f32>> {
         }
         FilterParams::FindEdges => vec![4.0],
         FilterParams::Facet => facet(),
+        FilterParams::ReduceNoise {
+            strength,
+            preserve_details,
+            reduce_color_noise,
+            sharpen_details,
+            remove_jpeg_artifact,
+        } => reduce_noise(
+            strength,
+            preserve_details,
+            reduce_color_noise,
+            sharpen_details,
+            remove_jpeg_artifact,
+        )?,
         FilterParams::Relight {
             angle,
             elevation,

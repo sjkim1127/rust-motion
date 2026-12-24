@@ -1091,6 +1091,21 @@ fn photo_filter_variants() -> Vec<FilterParams> {
             softness,
         });
     }
+    for (strength, preserve_details, reduce_color_noise, sharpen_details, jpeg) in [
+        (0.0, 60.0, 0.0, 0.0, false),
+        (0.0, 60.0, 0.0, 0.0, true),
+        (10.0, 0.0, 0.0, 0.0, false),
+        (2.0, 100.0, 100.0, 0.0, false),
+        (0.0, 50.0, 70.0, 100.0, true),
+    ] {
+        variants.push(FilterParams::ReduceNoise {
+            strength,
+            preserve_details,
+            reduce_color_noise,
+            sharpen_details,
+            remove_jpeg_artifact: jpeg,
+        });
+    }
     variants
 }
 
@@ -1300,16 +1315,7 @@ fn photo_filters_that_still_use_the_cpu() {
             )
         })
         .collect();
-    assert_cpu_list(
-        cases,
-        &[
-            "Crystallize",
-            "Extrude",
-            "Lens Blur",
-            "Oil Paint",
-            "Reduce Noise",
-        ],
-    );
+    assert_cpu_list(cases, &["Crystallize", "Extrude", "Lens Blur", "Oil Paint"]);
 }
 
 // Sample parameters, as in the filter tests of `rust-motion-algo`.

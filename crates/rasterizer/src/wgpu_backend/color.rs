@@ -1,6 +1,7 @@
 //! The compute kernels of the colour and photo filters (see `render_ir::color_ops`
 //! and `render_ir::photo_ops`).
 
+use super::reduce_noise::{self, ReduceNoisePipelines};
 use super::types::bytemuck_cast;
 use super::{WgpuBackend, RENDER_FORMAT};
 use wgpu::util::DeviceExt;
@@ -787,6 +788,8 @@ pub(crate) enum ColorKernel {
     VariableBlur,
     /// Relight (`relight.wgsl`).
     Relight,
+    /// Reduce Noise (`reduce_noise.wgsl`).
+    ReduceNoise,
 }
 
 /// The settings and the blur of each level in the values of a variable blur,
@@ -827,7 +830,7 @@ pub(crate) struct ColorPipelines {
     widen: wgpu::ComputePipeline,
     extreme: wgpu::ComputePipeline,
     /// The layout of the sharpening pass, which also reads the layer.
-    sharpen_bind_group_layout: wgpu::BindGroupLayout,
+    pub(crate) sharpen_bind_group_layout: wgpu::BindGroupLayout,
     sharpen: wgpu::ComputePipeline,
     histogram: wgpu::ComputePipeline,
     /// The layouts of the two passes of Shape Blur, whose row sums are integers.
@@ -836,13 +839,14 @@ pub(crate) struct ColorPipelines {
     shape_sums: wgpu::ComputePipeline,
     shape_gather: wgpu::ComputePipeline,
     /// The layout of the pass that adds one level of a variable blur.
-    level_bind_group_layout: wgpu::BindGroupLayout,
+    pub(crate) level_bind_group_layout: wgpu::BindGroupLayout,
     variable_sharp: wgpu::ComputePipeline,
     variable_level: wgpu::ComputePipeline,
     variable_finish: wgpu::ComputePipeline,
     relight_rows: wgpu::ComputePipeline,
     relight_columns: wgpu::ComputePipeline,
     relight_shade: wgpu::ComputePipeline,
+    reduce_noise: ReduceNoisePipelines,
 }
 
 impl ColorPipelines {
@@ -994,6 +998,7 @@ impl ColorPipelines {
         let relight_rows = pipeline_with(&rows_layout, &relight_shader, "cs_rows");
         let relight_columns = pipeline_with(&rows_layout, &relight_shader, "cs_columns");
         let relight_shade = pipeline_with(&sharpen_layout, &relight_shader, "cs_shade");
+        let reduce_noise = ReduceNoisePipelines::new(device, cache, &level_layout, &sharpen_layout);
         let channel_table = pipeline(&shader, "cs_channel_table");
         let point_color = pipeline(&shader, "cs_point_color");
         let photo_layout = pipeline_layout(&bind_group_layout);
@@ -1027,6 +1032,7 @@ impl ColorPipelines {
             relight_rows,
             relight_columns,
             relight_shade,
+            reduce_noise,
         }
     }
 }
@@ -1255,6 +1261,19 @@ impl WgpuBackend {
                 );
                 return;
             }
+            ColorKernel::ReduceNoise => {
+                reduce_noise::encode(
+                    device,
+                    encoder,
+                    pipelines,
+                    &pipelines.reduce_noise,
+                    src_view,
+                    dst_view,
+                    [width, height],
+                    values,
+                );
+                return;
+            }
             ColorKernel::Relight => {
                 let values = relight_values(values, width, height);
                 let step = values
@@ -1452,7 +1471,7 @@ impl WgpuBackend {
 
 /// The bindings of a colour or filter kernel: four, and a second texture for
 /// the sharpening pass.
-fn bind_group_for(
+pub(crate) fn bind_group_for(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     src: &wgpu::TextureView,
