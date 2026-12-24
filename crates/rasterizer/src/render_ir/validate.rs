@@ -604,6 +604,8 @@ pub(crate) fn layer_has_only_gpu_basic_effects(node: &SceneNode) -> bool {
         matches!(
             f,
             crate::scene::SceneFilter::Opacity { .. }
+                // The CPU leaves a single frame as it is.
+                | crate::scene::SceneFilter::TemporalDenoise { .. }
                 | crate::scene::SceneFilter::Brightness { .. }
                 | crate::scene::SceneFilter::Grayscale { .. }
                 | crate::scene::SceneFilter::Contrast { .. }

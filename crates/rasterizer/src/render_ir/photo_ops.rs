@@ -4,11 +4,11 @@
 //! the formulas of `rust_motion_algo`, which measures everything against the canvas.
 
 use rust_motion_algo::{
-    blur_weights, gauss_box_weights, motion_blur_taps, shape_blur_spans, BlurQuality, BlurShape,
-    DiffuseMode, Distribution, FieldPin, FilterParams, HsbModel, Image, IrisPin, LensType, Light,
-    LightKind, MezzotintType, PolarMode, Preserve, RadialMethod, RadialQuality, RippleSize,
-    SmartBlurMode, SpherizeMode, TextureChannel, TileFill, UndefinedAreas, WaveType, WindMethod,
-    ZigZagStyle,
+    blur_weights, gauss_box_weights, lens_blur_spans, motion_blur_taps, shape_blur_spans,
+    BlurQuality, BlurShape, DepthSource, DiffuseMode, Distribution, ExtrudeType, FieldPin,
+    FilterParams, HsbModel, Image, IrisPin, LensType, Light, LightKind, MezzotintType, PolarMode,
+    Preserve, RadialMethod, RadialQuality, RippleSize, SmartBlurMode, SpherizeMode, TextureChannel,
+    TileFill, UndefinedAreas, WaveType, WindMethod, ZigZagStyle,
 };
 
 fn edge_code(undefined: UndefinedAreas) -> f32 {
@@ -183,6 +183,339 @@ fn field_blur(pins: &[FieldPin]) -> Option<Vec<f32>> {
     variable_blur(2.0, largest, pins.len(), &values)
 }
 
+/// The kind of Relight (`relight.wgsl`): `[kind, softness, light direction x,
+/// y, z, light colour r, g, b, ambient, intensity]`.
+pub(crate) const RELIGHT_KIND: f32 = 45.0;
+
+#[allow(clippy::too_many_arguments)]
+fn relight(
+    angle: f32,
+    elevation: f32,
+    intensity: f32,
+    ambient: f32,
+    warmth: f32,
+    softness: f32,
+) -> Option<Vec<f32>> {
+    if !intensity.is_finite() || intensity == 0.0 {
+        return Some(vec![COPY_KIND]);
+    }
+    if !(angle.is_finite() && elevation.is_finite() && warmth.is_finite() && softness.is_finite()) {
+        return None;
+    }
+    let (s, c) = angle.to_radians().sin_cos();
+    let up = elevation.clamp(0.0, 90.0).to_radians();
+    let direction = [c * up.cos(), -s * up.cos(), up.sin()];
+    let length = direction.iter().map(|v| v * v).sum::<f32>().sqrt();
+    let direction = if length >= 1e-9 {
+        direction.map(|v| v / length)
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+    let warmth = warmth.clamp(-100.0, 100.0) / 100.0;
+    let colour = if warmth >= 0.0 {
+        [
+            1.0 + 0.15 * warmth,
+            1.0 - 0.05 * warmth,
+            1.0 - 0.25 * warmth,
+        ]
+    } else {
+        let cool = -warmth;
+        [1.0 - 0.20 * cool, 1.0 - 0.10 * cool, 1.0 + 0.15 * cool]
+    };
+    let ambient = if ambient.is_finite() { ambient } else { 0.0 };
+    let mut values = vec![RELIGHT_KIND, softness];
+    values.extend(direction);
+    values.extend(colour);
+    values.push(ambient.clamp(0.0, 100.0) / 100.0);
+    values.push(intensity.clamp(0.0, 100.0) / 100.0);
+    Some(values)
+}
+
+/// What `relight.wgsl` reads for a `width` × `height` canvas, on which the blur
+/// of the shading and the distance between height samples depend: `[reach,
+/// weights..., step, settings...]`.
+pub(crate) fn relight_values(values: &[f32], width: u32, height: u32) -> Vec<f32> {
+    let softness = values.get(1).copied().unwrap_or(1.0);
+    let side = width.min(height).max(1) as f32;
+    // As `rust_motion_algo` sizes them.
+    let sigma = ((softness.clamp(1.0, 100.0) / 100.0) * 0.08 * side).clamp(2.0, 96.0);
+    let step = sigma.round().clamp(1.0, 32.0);
+    let weights = gauss_box_weights(sigma);
+    let mut all = vec![(weights.len() / 2) as f32];
+    all.extend(weights);
+    all.push(step);
+    all.extend(values.iter().skip(2));
+    all
+}
+
+/// The kind of Reduce Noise (`reduce_noise.wgsl`): `[kind, luminance blend,
+/// luminance regulariser, luminance radius, colour blend, colour regulariser,
+/// colour radius, sharpening, deblock]`.
+pub(crate) const REDUCE_NOISE_KIND: f32 = 46.0;
+
+/// How far Reduce Noise reads beyond a pixel, as `rust_motion_algo` pads it.
+pub(crate) const REDUCE_NOISE_REACH: u32 = 34;
+
+fn reduce_noise(
+    strength: f32,
+    preserve: f32,
+    colour: f32,
+    sharpen: f32,
+    jpeg: bool,
+) -> Option<Vec<f32>> {
+    if ![strength, preserve, colour, sharpen]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return None;
+    }
+    let blend = strength.clamp(0.0, 10.0) / 10.0;
+    let col = colour.clamp(0.0, 100.0) / 100.0;
+    let sh = sharpen.clamp(0.0, 100.0) / 100.0;
+    if blend <= 0.0 && col <= 0.0 && sh <= 0.0 && !jpeg {
+        return Some(vec![COPY_KIND]);
+    }
+    let keep = preserve.clamp(0.0, 100.0) / 100.0;
+    let radius = (1.0 + strength.clamp(0.0, 10.0) * 0.4).round().min(5.0);
+    Some(vec![
+        REDUCE_NOISE_KIND,
+        blend,
+        (0.004 + 0.05 * blend).powi(2) * (1.05 - keep),
+        radius,
+        col,
+        (0.01 + 0.05 * col).powi(2),
+        (1.0 + col * 8.0).round().min(9.0),
+        sh,
+        f32::from(u8::from(jpeg)),
+    ])
+}
+
+/// The kind of Crystallize (`crystallize.wgsl`): `[kind, cell, seed halves]`.
+pub(crate) const CRYSTALLIZE_KIND: f32 = 47.0;
+
+fn crystallize(cell_size: f32, seed: u32) -> Option<Vec<f32>> {
+    let cell = cell_size.max(2.0);
+    if cell > MAX_BLUR_REACH as f32 {
+        return None;
+    }
+    let mut values = vec![CRYSTALLIZE_KIND, cell];
+    values.extend(seed_halves(seed));
+    Some(values)
+}
+
+/// What `crystallize.wgsl` reads for a `width` × `height` canvas: `[0, cell,
+/// seed halves, columns, rows, cell of every column of pixels, cell of every
+/// row]`, and the number of cells whose sums it needs.
+pub(crate) fn crystallize_values(values: &[f32], width: u32, height: u32) -> (Vec<f32>, u32) {
+    let cell = values.get(1).copied().unwrap_or(2.0);
+    // The cell a pixel's centre lies in, divided as the CPU divides.
+    let home = |x: u32| ((x as f32 + 0.5) / cell).floor();
+    let columns = (width as f32 / cell).floor();
+    let rows = (height as f32 / cell).floor();
+    // The zero is read at run time to keep the shader compiler from fusing
+    // the CPU's `f32` operations.
+    let mut all = vec![0.0, cell];
+    all.extend(values.iter().skip(2).take(2));
+    all.extend([columns, rows]);
+    all.extend((0..width).map(home));
+    all.extend((0..height).map(home));
+    let cells = 4 * (columns as u32 + 3 + rows as u32 + 3);
+    (all, cells)
+}
+
+/// The kind of Extrude (`extrude.wgsl`): `[kind, cell, reach, depth, flags,
+/// seed halves]`, with the flags of pyramids (1), heights from brightness (2),
+/// solid front faces (4) and masked incomplete blocks (8).
+pub(crate) const EXTRUDE_KIND: f32 = 48.0;
+
+#[allow(clippy::too_many_arguments)]
+fn extrude(
+    kind: ExtrudeType,
+    size: f32,
+    depth: f32,
+    level_based: bool,
+    solid_front: bool,
+    mask_incomplete: bool,
+    seed: u32,
+) -> Vec<f32> {
+    let flags = u32::from(kind == ExtrudeType::Pyramids)
+        + 2 * u32::from(level_based)
+        + 4 * u32::from(solid_front)
+        + 8 * u32::from(mask_incomplete);
+    let mut values = vec![
+        EXTRUDE_KIND,
+        size.clamp(2.0, 255.0).round(),
+        depth.clamp(0.0, 255.0) * 0.25,
+        depth.clamp(1.0, 255.0),
+        flags as f32,
+    ];
+    values.extend(seed_halves(seed));
+    values
+}
+
+/// What `extrude.wgsl` reads for a `width` × `height` canvas: the parameters,
+/// half the diagonal, `0` and every byte as the `f32` the CPU reads it as.
+pub(crate) fn extrude_values(values: &[f32], width: u32, height: u32) -> Vec<f32> {
+    let mut all = values.to_vec();
+    let half_diagonal = ((width as f32).hypot(height as f32) / 2.0).max(1.0);
+    // The zero is read at run time to keep the shader compiler from fusing
+    // the CPU's `f32` operations.
+    all.extend([half_diagonal, 0.0]);
+    all.extend((0..=255_u8).map(|byte| f32::from(byte) / 255.0));
+    all
+}
+
+/// The kind of Lens Blur (`lens_blur.wgsl`): `[kind, flags, focal distance,
+/// highlight boost, threshold, noise amount, seed halves]`, then for each of
+/// the nine radius levels the first of its spans, their number and their sample
+/// count, then every span as `(dy, first dx, last dx)`. The flags are depth
+/// from transparency (1), inverted depth (2), Gaussian noise (4) and
+/// monochromatic noise (8).
+pub(crate) const LENS_BLUR_KIND: f32 = 49.0;
+
+fn lens_blur(params: &FilterParams) -> Option<Vec<f32>> {
+    let FilterParams::LensBlur {
+        radius,
+        blades,
+        curvature,
+        rotation,
+        depth,
+        focal_distance,
+        invert_depth,
+        brightness,
+        threshold,
+        noise,
+        distribution,
+        monochromatic,
+        seed,
+        ref depth_map,
+    } = *params
+    else {
+        return None;
+    };
+    // A depth map is an image of its own, which only the CPU filter reads.
+    if depth_map.is_some() && depth == DepthSource::LayerMask {
+        return None;
+    }
+    if [radius, curvature, rotation, focal_distance]
+        .iter()
+        .chain([&brightness, &threshold, &noise])
+        .any(|v| !v.is_finite())
+    {
+        return None;
+    }
+    let flags = u32::from(depth == DepthSource::Transparency)
+        + 2 * u32::from(invert_depth)
+        + 4 * u32::from(distribution == Distribution::Gaussian)
+        + 8 * u32::from(monochromatic);
+    let mut values = vec![
+        LENS_BLUR_KIND,
+        flags as f32,
+        focal_distance.clamp(0.0, 255.0) / 255.0,
+        brightness.clamp(0.0, 100.0) / 100.0 * 4.0,
+        threshold.clamp(0.0, 255.0) / 255.0,
+        noise.clamp(0.0, 100.0) / 100.0 * 0.25,
+    ];
+    values.extend(seed_halves(seed));
+    let levels = lens_blur_spans(radius, blades, curvature, rotation);
+    let mut first = values.len() + 3 * levels.len();
+    for spans in &levels {
+        let samples: i64 = spans.iter().map(|&(_, a, b)| i64::from(b - a) + 1).sum();
+        values.extend([first as f32, spans.len() as f32, samples as f32]);
+        first += 3 * spans.len();
+    }
+    values.extend(
+        levels
+            .into_iter()
+            .flatten()
+            .flat_map(|(dy, a, b)| [dy as f32, a as f32, b as f32]),
+    );
+    Some(values)
+}
+
+/// The kind of Oil Paint (`oil_paint.wgsl`): `[kind, clean sigma, tensor
+/// sigma, step length, steps, lighting, light x, y, z, half x, y, z, bristle
+/// height, shine, highlight of a flat, halo, tile, 0]`.
+pub(crate) const OIL_PAINT_KIND: f32 = 50.0;
+
+/// How far Oil Paint reads beyond a pixel at its widest, as
+/// `rust_motion_algo` pads it.
+pub(crate) const OIL_PAINT_REACH: u32 = 56;
+
+/// The side of the tiles that `rust_motion_algo` filters one by one.
+const TILE: f32 = 256.0;
+
+#[allow(clippy::too_many_arguments)]
+fn oil_paint(
+    stylization: f32,
+    cleanliness: f32,
+    scale: f32,
+    bristle_detail: f32,
+    lighting: bool,
+    angle: f32,
+    shine: f32,
+) -> Option<Vec<f32>> {
+    if ![
+        stylization,
+        cleanliness,
+        scale,
+        bristle_detail,
+        angle,
+        shine,
+    ]
+    .iter()
+    .all(|v| v.is_finite())
+    {
+        return None;
+    }
+    let length = 1.5 + stylization.clamp(0.1, 10.0) * 2.0;
+    let step = (length / 10.0).max(1.0);
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let elevation = 45f32.to_radians();
+    let light = [
+        cos * elevation.cos(),
+        -sin * elevation.cos(),
+        elevation.sin(),
+    ];
+    let towards = [light[0], light[1], light[2] + 1.0];
+    let size = towards.iter().map(|v| v * v).sum::<f32>().sqrt();
+    let half = towards.map(|v| v / size);
+    let mut values = vec![
+        OIL_PAINT_KIND,
+        cleanliness.clamp(0.0, 10.0) * 0.25,
+        0.8 + scale.clamp(0.1, 10.0) * 0.6,
+        step,
+        (length / step).ceil(),
+        f32::from(u8::from(lighting)),
+    ];
+    values.extend(light);
+    values.extend(half);
+    values.extend([
+        bristle_detail.clamp(0.0, 10.0) / 10.0,
+        shine.clamp(0.0, 10.0) / 10.0,
+        half[2].powf(40.0),
+    ]);
+    // The CPU walks the strokes in the coordinates of the window it reads for
+    // each tile, on which the rounding of the positions depends.
+    let tensor = 0.8 + scale.clamp(0.1, 10.0) * 0.6;
+    let reach = length + 3.0 * tensor + 3.0 * 2.5 + 4.0;
+    // The zero is read at run time to keep the shader compiler from fusing
+    // the CPU's `f32` operations.
+    values.extend([reach.ceil() + 1.0, TILE, 0.0]);
+    Some(values)
+}
+
+/// The kind of the scene's Matte filter (`matte.wgsl`): `[kind, threshold
+/// distance]`.
+pub(crate) const MATTE_KIND: f32 = 51.0;
+
+/// What `matte.wgsl` reads for a matte of `threshold`.
+pub(crate) fn matte_values(threshold: f32) -> Option<Vec<f32>> {
+    threshold
+        .is_finite()
+        .then(|| vec![MATTE_KIND, threshold.clamp(0.0, 1.0) * 150.0])
+}
+
 /// The widest histogram window; Photoshop's dialogs stop at 500.
 const MAX_WINDOW_REACH: f32 = 1000.0;
 
@@ -316,6 +649,63 @@ pub(crate) fn encode_photo_filter(params: &FilterParams) -> Option<Vec<f32>> {
         }
         FilterParams::FindEdges => vec![4.0],
         FilterParams::Facet => facet(),
+        FilterParams::OilPaint {
+            stylization,
+            cleanliness,
+            scale,
+            bristle_detail,
+            lighting,
+            angle,
+            shine,
+        } => oil_paint(
+            stylization,
+            cleanliness,
+            scale,
+            bristle_detail,
+            lighting,
+            angle,
+            shine,
+        )?,
+        ref lens @ FilterParams::LensBlur { .. } => lens_blur(lens)?,
+        FilterParams::Extrude {
+            kind,
+            size,
+            depth,
+            level_based,
+            solid_front,
+            mask_incomplete,
+            seed,
+        } => extrude(
+            kind,
+            size,
+            depth,
+            level_based,
+            solid_front,
+            mask_incomplete,
+            seed,
+        ),
+        FilterParams::Crystallize { cell_size, seed } => crystallize(cell_size, seed)?,
+        FilterParams::ReduceNoise {
+            strength,
+            preserve_details,
+            reduce_color_noise,
+            sharpen_details,
+            remove_jpeg_artifact,
+        } => reduce_noise(
+            strength,
+            preserve_details,
+            reduce_color_noise,
+            sharpen_details,
+            remove_jpeg_artifact,
+        )?,
+        FilterParams::Relight {
+            angle,
+            elevation,
+            intensity,
+            ambient,
+            warmth,
+            softness,
+        } => relight(angle, elevation, intensity, ambient, warmth, softness)?,
         FilterParams::TiltShift {
             blur,
             center_x,

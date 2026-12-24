@@ -1,13 +1,18 @@
 //! The compute kernels of the colour and photo filters (see `render_ir::color_ops`
 //! and `render_ir::photo_ops`).
 
+use super::oil_paint;
+use super::planes::PlanePipelines;
+use super::reduce_noise;
 use super::types::bytemuck_cast;
 use super::{WgpuBackend, RENDER_FORMAT};
 use wgpu::util::DeviceExt;
 
 /// Every formula mirrors `tiny_skia_backend::filters`, which works on 8-bit
 /// premultiplied pixels and rounds after each filter.
-use crate::render_ir::photo_ops::{SEPARABLE_BLUR_KIND, VARIABLE_BLUR_LEVELS};
+use crate::render_ir::photo_ops::{
+    crystallize_values, extrude_values, relight_values, SEPARABLE_BLUR_KIND, VARIABLE_BLUR_LEVELS,
+};
 
 const COLOR_WGSL: &str = r#"
 struct Size {
@@ -785,6 +790,20 @@ pub(crate) enum ColorKernel {
     ShapeBlur,
     /// Tilt-Shift, Iris Blur and Field Blur (`variable.wgsl`).
     VariableBlur,
+    /// Relight (`relight.wgsl`).
+    Relight,
+    /// Reduce Noise (`reduce_noise.wgsl`).
+    ReduceNoise,
+    /// Crystallize (`crystallize.wgsl`).
+    Crystallize,
+    /// Extrude (`extrude.wgsl`).
+    Extrude,
+    /// Lens Blur (`lens_blur.wgsl`).
+    LensBlur,
+    /// Oil Paint (`oil_paint.wgsl`).
+    OilPaint,
+    /// The scene's Matte filter (`matte.wgsl`).
+    Matte,
 }
 
 /// The settings and the blur of each level in the values of a variable blur,
@@ -825,7 +844,7 @@ pub(crate) struct ColorPipelines {
     widen: wgpu::ComputePipeline,
     extreme: wgpu::ComputePipeline,
     /// The layout of the sharpening pass, which also reads the layer.
-    sharpen_bind_group_layout: wgpu::BindGroupLayout,
+    pub(crate) sharpen_bind_group_layout: wgpu::BindGroupLayout,
     sharpen: wgpu::ComputePipeline,
     histogram: wgpu::ComputePipeline,
     /// The layouts of the two passes of Shape Blur, whose row sums are integers.
@@ -834,10 +853,26 @@ pub(crate) struct ColorPipelines {
     shape_sums: wgpu::ComputePipeline,
     shape_gather: wgpu::ComputePipeline,
     /// The layout of the pass that adds one level of a variable blur.
-    level_bind_group_layout: wgpu::BindGroupLayout,
+    pub(crate) level_bind_group_layout: wgpu::BindGroupLayout,
     variable_sharp: wgpu::ComputePipeline,
     variable_level: wgpu::ComputePipeline,
     variable_finish: wgpu::ComputePipeline,
+    relight_rows: wgpu::ComputePipeline,
+    relight_columns: wgpu::ComputePipeline,
+    relight_shade: wgpu::ComputePipeline,
+    reduce_noise: PlanePipelines,
+    oil_paint: PlanePipelines,
+    /// The layout of Crystallize, which sums into a buffer.
+    crystallize_bind_group_layout: wgpu::BindGroupLayout,
+    crystallize_sum: wgpu::ComputePipeline,
+    crystallize_fill: wgpu::ComputePipeline,
+    extrude_cells: wgpu::ComputePipeline,
+    extrude_draw: wgpu::ComputePipeline,
+    lens_sums: wgpu::ComputePipeline,
+    lens_gather: wgpu::ComputePipeline,
+    /// The passes of Matte, which share the layout of Crystallize.
+    matte_border: wgpu::ComputePipeline,
+    matte_apply: wgpu::ComputePipeline,
 }
 
 impl ColorPipelines {
@@ -982,6 +1017,64 @@ impl ColorPipelines {
         let level_layout = pipeline_layout(&level_bind_group_layout);
         let variable_level = pipeline_with(&level_layout, &variable_shader, "cs_level");
         let variable_finish = pipeline(&variable_shader, "cs_finish");
+        let relight_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rust_motion_relight_shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("relight.wgsl").into()),
+        });
+        let relight_rows = pipeline_with(&rows_layout, &relight_shader, "cs_rows");
+        let relight_columns = pipeline_with(&rows_layout, &relight_shader, "cs_columns");
+        let relight_shade = pipeline_with(&sharpen_layout, &relight_shader, "cs_shade");
+        let reduce_noise = reduce_noise::pipelines(device, cache, &level_layout, &sharpen_layout);
+        let oil_paint = oil_paint::pipelines(device, cache, &level_layout, &sharpen_layout);
+        let crystallize_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("compute_crystallize_bgl"),
+                entries: &[
+                    entry(0, texture(flat)),
+                    entry(
+                        1,
+                        wgpu::BindingType::StorageTexture {
+                            access: wgpu::StorageTextureAccess::WriteOnly,
+                            format: RENDER_FORMAT,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                        },
+                    ),
+                    entry(2, buffer(wgpu::BufferBindingType::Uniform)),
+                    entry(
+                        3,
+                        buffer(wgpu::BufferBindingType::Storage { read_only: true }),
+                    ),
+                    entry(
+                        4,
+                        buffer(wgpu::BufferBindingType::Storage { read_only: false }),
+                    ),
+                ],
+            });
+        let crystallize_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rust_motion_crystallize_shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("crystallize.wgsl").into()),
+        });
+        let crystallize_layout = pipeline_layout(&crystallize_bind_group_layout);
+        let crystallize_sum = pipeline_with(&crystallize_layout, &crystallize_shader, "cs_sum");
+        let crystallize_fill = pipeline_with(&crystallize_layout, &crystallize_shader, "cs_fill");
+        let extrude_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rust_motion_extrude_shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("extrude.wgsl").into()),
+        });
+        let extrude_cells = pipeline_with(&rows_layout, &extrude_shader, "cs_cells");
+        let extrude_draw = pipeline_with(&sharpen_layout, &extrude_shader, "cs_draw");
+        let lens_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rust_motion_lens_blur_shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("lens_blur.wgsl").into()),
+        });
+        let lens_sums = pipeline_with(&sums_layout, &lens_shader, "cs_sums");
+        let lens_gather = pipeline_with(&gather_layout, &lens_shader, "cs_gather");
+        let matte_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rust_motion_matte_shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("matte.wgsl").into()),
+        });
+        let matte_border = pipeline_with(&crystallize_layout, &matte_shader, "cs_border");
+        let matte_apply = pipeline_with(&crystallize_layout, &matte_shader, "cs_apply");
         let channel_table = pipeline(&shader, "cs_channel_table");
         let point_color = pipeline(&shader, "cs_point_color");
         let photo_layout = pipeline_layout(&bind_group_layout);
@@ -1012,6 +1105,20 @@ impl ColorPipelines {
             variable_sharp,
             variable_level,
             variable_finish,
+            relight_rows,
+            relight_columns,
+            relight_shade,
+            reduce_noise,
+            oil_paint,
+            crystallize_bind_group_layout,
+            crystallize_sum,
+            crystallize_fill,
+            matte_border,
+            matte_apply,
+            extrude_cells,
+            extrude_draw,
+            lens_sums,
+            lens_gather,
         }
     }
 }
@@ -1240,7 +1347,217 @@ impl WgpuBackend {
                 );
                 return;
             }
-            ColorKernel::ShapeBlur => {
+            ColorKernel::Extrude => {
+                let side = values.get(1).copied().unwrap_or(2.0).max(1.0) as u32;
+                let [columns, rows] = [width.div_ceil(side), height.div_ceil(side)];
+                let storage = buffer(
+                    "compute_extrude_values",
+                    bytemuck_cast(&extrude_values(values, width, height)),
+                    wgpu::BufferUsages::STORAGE,
+                );
+                let cells = self
+                    .ctx
+                    .device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some("compute_extrude_cells"),
+                        size: wgpu::Extent3d {
+                            width: columns,
+                            // The colours of the cells, then their blocks.
+                            height: 2 * rows,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: ROWS_FORMAT,
+                        usage: wgpu::TextureUsages::STORAGE_BINDING
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    })
+                    .create_view(&wgpu::TextureViewDescriptor::default());
+                dispatch_groups(
+                    &pipelines.extrude_cells,
+                    bind_group_for(
+                        device,
+                        &pipelines.rows_bind_group_layout,
+                        src_view,
+                        &cells,
+                        &uniforms,
+                        &storage,
+                        None,
+                    ),
+                    [columns.div_ceil(8), rows.div_ceil(8)],
+                );
+                dispatch_groups(
+                    &pipelines.extrude_draw,
+                    bind_group_for(
+                        device,
+                        &pipelines.sharpen_bind_group_layout,
+                        src_view,
+                        dst_view,
+                        &uniforms,
+                        &storage,
+                        Some(&cells),
+                    ),
+                    squares,
+                );
+                return;
+            }
+            ColorKernel::Crystallize | ColorKernel::Matte => {
+                let matte = matches!(kernel, ColorKernel::Matte);
+                // Matte sums three channels of the border; Crystallize nine
+                // words for each cell at the edges.
+                let (values, words) = if matte {
+                    (values.to_vec(), 3)
+                } else {
+                    let (values, cells) = crystallize_values(values, width, height);
+                    (values, u64::from(cells) * 9)
+                };
+                let storage = buffer(
+                    "compute_crystallize_values",
+                    bytemuck_cast(&values),
+                    wgpu::BufferUsages::STORAGE,
+                );
+                // The sums start at zero.
+                let sums = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("compute_crystallize_sums"),
+                    size: words * 4,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                });
+                let bind_group = || {
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("compute_crystallize_bg"),
+                        layout: &pipelines.crystallize_bind_group_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(src_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(dst_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: uniforms.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: storage.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 4,
+                                resource: sums.as_entire_binding(),
+                            },
+                        ],
+                    })
+                };
+                if matte {
+                    let longest = width.max(height).div_ceil(64);
+                    dispatch_groups(&pipelines.matte_border, bind_group(), [longest, 1]);
+                    dispatch_groups(&pipelines.matte_apply, bind_group(), squares);
+                } else {
+                    for pipeline in [&pipelines.crystallize_sum, &pipelines.crystallize_fill] {
+                        dispatch_groups(pipeline, bind_group(), squares);
+                    }
+                }
+                return;
+            }
+            ColorKernel::OilPaint => {
+                oil_paint::encode(
+                    device,
+                    encoder,
+                    pipelines,
+                    &pipelines.oil_paint,
+                    src_view,
+                    dst_view,
+                    [width, height],
+                    values,
+                );
+                return;
+            }
+            ColorKernel::ReduceNoise => {
+                reduce_noise::encode(
+                    device,
+                    encoder,
+                    pipelines,
+                    &pipelines.reduce_noise,
+                    src_view,
+                    dst_view,
+                    [width, height],
+                    values,
+                );
+                return;
+            }
+            ColorKernel::Relight => {
+                let values = relight_values(values, width, height);
+                let step = values
+                    .get(values.len().saturating_sub(9))
+                    .copied()
+                    .unwrap_or(0.0) as u32;
+                // A canvas at the limit of texture sizes gets a narrower margin.
+                let limit = device.limits().max_texture_dimension_2d;
+                let margin = step.min(limit.saturating_sub(width.max(height)) / 2);
+                let [wide, tall] = [width + 2 * margin, height + 2 * margin];
+                let float_texture = |label, height| {
+                    self.ctx
+                        .device
+                        .create_texture(&wgpu::TextureDescriptor {
+                            label: Some(label),
+                            size: wgpu::Extent3d {
+                                width: wide,
+                                height,
+                                depth_or_array_layers: 1,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: ROWS_FORMAT,
+                            usage: wgpu::TextureUsages::STORAGE_BINDING
+                                | wgpu::TextureUsages::TEXTURE_BINDING,
+                            view_formats: &[],
+                        })
+                        .create_view(&wgpu::TextureViewDescriptor::default())
+                };
+                let rows = float_texture("compute_relight_rows", height);
+                let field = float_texture("compute_relight_field", tall);
+                let storage = buffer(
+                    "compute_relight_values",
+                    bytemuck_cast(&values),
+                    wgpu::BufferUsages::STORAGE,
+                );
+                let bind = |layout, src, dst, extra| {
+                    bind_group_for(device, layout, src, dst, &uniforms, &storage, extra)
+                };
+                dispatch_groups(
+                    &pipelines.relight_rows,
+                    bind(&pipelines.rows_bind_group_layout, src_view, &rows, None),
+                    [wide.div_ceil(8), height.div_ceil(8)],
+                );
+                dispatch_groups(
+                    &pipelines.relight_columns,
+                    bind(&pipelines.rows_bind_group_layout, &rows, &field, None),
+                    [wide.div_ceil(8), tall.div_ceil(8)],
+                );
+                dispatch_groups(
+                    &pipelines.relight_shade,
+                    bind(
+                        &pipelines.sharpen_bind_group_layout,
+                        &field,
+                        dst_view,
+                        Some(src_view),
+                    ),
+                    squares,
+                );
+                return;
+            }
+            // Both sum the rows first, then gather the rows of a kernel.
+            ColorKernel::ShapeBlur | ColorKernel::LensBlur => {
+                let (first, second) = match kernel {
+                    ColorKernel::LensBlur => (&pipelines.lens_sums, &pipelines.lens_gather),
+                    _ => (&pipelines.shape_sums, &pipelines.shape_gather),
+                };
                 let sums = self.ctx.device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("compute_shape_sums"),
                     size: wgpu::Extent3d {
@@ -1262,12 +1579,12 @@ impl WgpuBackend {
                 };
                 // One invocation per row.
                 dispatch_groups(
-                    &pipelines.shape_sums,
+                    first,
                     bind(&pipelines.sums_bind_group_layout, src_view, &sums),
                     [height.div_ceil(16), 1],
                 );
                 dispatch_groups(
-                    &pipelines.shape_gather,
+                    second,
                     bind(&pipelines.gather_bind_group_layout, &sums, dst_view),
                     squares,
                 );
@@ -1375,7 +1692,7 @@ impl WgpuBackend {
 
 /// The bindings of a colour or filter kernel: four, and a second texture for
 /// the sharpening pass.
-fn bind_group_for(
+pub(crate) fn bind_group_for(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     src: &wgpu::TextureView,

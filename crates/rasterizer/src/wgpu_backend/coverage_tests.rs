@@ -1076,6 +1076,106 @@ fn photo_filter_variants() -> Vec<FilterParams> {
             transition,
         });
     }
+    for (angle, elevation, intensity, ambient, warmth, softness) in [
+        (45.0, 40.0, 0.0, 55.0, 0.0, 25.0),
+        (180.0, 10.0, 90.0, 12.0, 80.0, 1.0),
+        (-90.0, 75.0, 100.0, 0.0, -80.0, 100.0),
+        (0.0, 0.0, 60.0, 100.0, 10.0, 60.0),
+    ] {
+        variants.push(FilterParams::Relight {
+            angle,
+            elevation,
+            intensity,
+            ambient,
+            warmth,
+            softness,
+        });
+    }
+    for (strength, preserve_details, reduce_color_noise, sharpen_details, jpeg) in [
+        (0.0, 60.0, 0.0, 0.0, false),
+        (0.0, 60.0, 0.0, 0.0, true),
+        (10.0, 0.0, 0.0, 0.0, false),
+        (2.0, 100.0, 100.0, 0.0, false),
+        (0.0, 50.0, 70.0, 100.0, true),
+    ] {
+        variants.push(FilterParams::ReduceNoise {
+            strength,
+            preserve_details,
+            reduce_color_noise,
+            sharpen_details,
+            remove_jpeg_artifact: jpeg,
+        });
+    }
+    for (cell_size, seed) in [
+        (0.0, 0),
+        (2.0, 7),
+        (5.3, 0x8000_0001),
+        (17.0, 3),
+        (90.0, 11),
+    ] {
+        variants.push(FilterParams::Crystallize { cell_size, seed });
+    }
+    for kind in [ExtrudeType::Blocks, ExtrudeType::Pyramids] {
+        for (size, depth, level_based, solid_front, mask_incomplete) in [
+            (2.0, 30.0, false, false, false),
+            (7.0, 255.0, true, false, true),
+            (16.0, 60.0, false, true, false),
+            (255.0, 1.0, true, false, false),
+        ] {
+            variants.push(FilterParams::Extrude {
+                kind,
+                size,
+                depth,
+                level_based,
+                solid_front,
+                mask_incomplete,
+                seed: 5,
+            });
+        }
+    }
+    for (radius, blades, curvature, depth, invert_depth, brightness, noise) in [
+        (0.0, 6, 0.0, DepthSource::None, false, 0.0, 0.0),
+        (1.5, 3, 0.0, DepthSource::Transparency, false, 100.0, 100.0),
+        (9.0, 5, 100.0, DepthSource::Transparency, true, 40.0, 0.0),
+        (37.0, 8, 50.0, DepthSource::LayerMask, false, 100.0, 30.0),
+    ] {
+        for (distribution, monochromatic) in [
+            (Distribution::Uniform, false),
+            (Distribution::Gaussian, true),
+        ] {
+            variants.push(FilterParams::LensBlur {
+                radius,
+                blades,
+                curvature,
+                rotation: 25.0,
+                depth,
+                focal_distance: 140.0,
+                invert_depth,
+                brightness,
+                threshold: 120.0,
+                noise,
+                distribution,
+                monochromatic,
+                seed: 3,
+                depth_map: None,
+            });
+        }
+    }
+    for (stylization, cleanliness, scale, bristle_detail, lighting, angle, shine) in [
+        (0.1, 0.0, 0.1, 0.0, false, 0.0, 0.0),
+        (10.0, 10.0, 10.0, 10.0, true, 135.0, 10.0),
+        (6.7, 1.0, 2.0, 7.0, true, 20.0, 5.0),
+    ] {
+        variants.push(FilterParams::OilPaint {
+            stylization,
+            cleanliness,
+            scale,
+            bristle_detail,
+            lighting,
+            angle,
+            shine,
+        });
+    }
     variants
 }
 
@@ -1131,6 +1231,33 @@ fn gpu_photo_filters_match_the_cpu_reference() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A Surface Blur filter of the scene wider than the small kernel reaches.
+#[test]
+fn gpu_wide_surface_blur_matches_the_cpu() {
+    assert_full_canvas_filter_parity(
+        [(17.0, 30.0), (40.0, 0.0), (100.0, 120.0)]
+            .map(|(radius, threshold)| SceneFilter::SurfaceBlur { radius, threshold })
+            .to_vec(),
+    );
+}
+
+/// The matte keys out the mean colour of the border of the canvas, and the
+/// temporal denoiser of the scene leaves a single frame as it is.
+#[test]
+fn gpu_matte_and_temporal_denoise_match_the_cpu() {
+    let mut filters = [0.0, 0.2, 0.5, 1.0]
+        .map(|threshold| SceneFilter::Matte {
+            threshold,
+            temporal_smooth: 0.5,
+        })
+        .to_vec();
+    filters.push(SceneFilter::TemporalDenoise {
+        strength: 0.5,
+        motion_threshold: 0.1,
+    });
+    assert_full_canvas_filter_parity(filters);
+}
+
 /// Windows that hold five pixels of one colour and four of another vary as
 /// much as windows that hold them the other way round, so Facet's choice rests
 /// on how each variance rounds.
@@ -1183,22 +1310,201 @@ fn gpu_facet_breaks_variance_ties_like_the_cpu() {
     }
 }
 
+/// Compares a photo filter over content that covers the whole canvas.
+fn assert_full_canvas_parity(params: Vec<FilterParams>) {
+    assert_full_canvas_filter_parity(
+        params
+            .into_iter()
+            .map(|params| SceneFilter::PhotoFilter(Box::new(params)))
+            .collect(),
+    );
+}
+
+/// Compares a filter over content that covers the whole canvas, where
+/// the filters that work in cells read up to and beyond its edges.
+fn assert_full_canvas_filter_parity(filters: Vec<SceneFilter>) {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping full canvas parity test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let cpu = crate::tiny_skia_backend::TinySkiaBackend::headless();
+    let config = FrameConfig::new(163, 107, 0, 30.0);
+    for filter in filters {
+        let label = format!("{filter:?}");
+        let mut scene = filtered(filter);
+        if let Some(SceneNode::Layer { children, .. }) = scene.nodes.first_mut() {
+            // The tiles stretched over the whole canvas.
+            *children = colour_tiles()
+                .into_iter()
+                .map(|node| match node {
+                    SceneNode::Rect {
+                        x, y, w, h, fill, ..
+                    } => SceneNode::Rect {
+                        x: x * 3.0,
+                        y: y * 2.0,
+                        w: w * 3.0,
+                        h: h * 2.0,
+                        fill,
+                        stroke: None,
+                        stroke_width: 0.0,
+                        corner_radius: 0.0,
+                    },
+                    other => other,
+                })
+                .collect();
+        }
+        let actual = gpu.render_frame(&scene, &config).unwrap();
+        let expected = cpu.render_frame(&scene, &config).unwrap();
+        let off = actual
+            .as_raw()
+            .iter()
+            .zip(expected.as_raw())
+            .filter(|(a, b)| a.abs_diff(**b) > 1)
+            .count();
+        assert_eq!(off, 0, "{label}: {off} bytes differ");
+    }
+}
+
+/// Lens Blur repeats the edges of the canvas, and its widest iris spans more
+/// of it than the content of the other tests covers.
+#[test]
+fn gpu_lens_blur_matches_the_cpu_up_to_the_edges() {
+    assert_full_canvas_parity(
+        [
+            (12.0, DepthSource::None),
+            (100.0, DepthSource::Transparency),
+        ]
+        .map(|(radius, depth)| FilterParams::LensBlur {
+            radius,
+            blades: 6,
+            curvature: 10.0,
+            rotation: 0.0,
+            depth,
+            focal_distance: 255.0,
+            invert_depth: false,
+            brightness: 100.0,
+            threshold: 180.0,
+            noise: 0.0,
+            distribution: Distribution::Uniform,
+            monochromatic: false,
+            seed: 0,
+            depth_map: None,
+        })
+        .to_vec(),
+    );
+}
+
+/// Oil Paint's strokes follow edges beyond the canvas, where its edge repeats.
+#[test]
+fn gpu_oil_paint_matches_the_cpu_up_to_the_edges() {
+    assert_full_canvas_parity(
+        [(10.0, 0.0, 10.0), (4.0, 3.0, 1.0)]
+            .map(|(stylization, cleanliness, scale)| FilterParams::OilPaint {
+                stylization,
+                cleanliness,
+                scale,
+                bristle_detail: 8.0,
+                lighting: true,
+                angle: 45.0,
+                shine: 6.0,
+            })
+            .to_vec(),
+    );
+}
+
+/// A Crystallize cell whose point is off the canvas takes the mean of its
+/// pixels, which only shows where the content reaches the edges.
+#[test]
+fn gpu_crystallize_averages_cells_whose_point_is_off_the_canvas() {
+    assert_full_canvas_parity(
+        [(9.0, 1), (23.0, 5), (64.5, 2), (80.0, 9), (400.0, 4)]
+            .map(|(cell_size, seed)| FilterParams::Crystallize { cell_size, seed })
+            .to_vec(),
+    );
+}
+
+/// Blocks hide each other and lean over the edges of the canvas, where the
+/// cells are cut short.
+#[test]
+fn gpu_extrude_matches_the_cpu_up_to_the_edges() {
+    let block = |size, depth, level_based, mask_incomplete| FilterParams::Extrude {
+        kind: ExtrudeType::Blocks,
+        size,
+        depth,
+        level_based,
+        solid_front: false,
+        mask_incomplete,
+        seed: 11,
+    };
+    assert_full_canvas_parity(vec![
+        block(2.0, 255.0, false, false),
+        block(9.0, 255.0, true, false),
+        block(23.0, 200.0, false, true),
+        block(64.0, 255.0, false, false),
+    ]);
+}
+
+/// Relight's blur and the distance between its height samples grow with the
+/// canvas, and it samples the lighting beyond the edges of it.
+#[test]
+fn gpu_relight_matches_the_cpu_on_a_large_canvas() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping Relight parity test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let cpu = crate::tiny_skia_backend::TinySkiaBackend::headless();
+    let config = FrameConfig::new(640, 360, 0, 30.0);
+    for softness in [25.0, 100.0] {
+        let mut scene = filtered(SceneFilter::PhotoFilter(Box::new(FilterParams::Relight {
+            angle: 135.0,
+            elevation: 30.0,
+            intensity: 90.0,
+            ambient: 20.0,
+            warmth: 30.0,
+            softness,
+        })));
+        if let Some(SceneNode::Layer { children, .. }) = scene.nodes.first_mut() {
+            // Tiles against two edges of the canvas and clear of the others.
+            *children = colour_tiles()
+                .into_iter()
+                .map(|node| match node {
+                    SceneNode::Rect {
+                        x, y, w, h, fill, ..
+                    } => SceneNode::Rect {
+                        x: x * 7.0,
+                        y: y * 5.0,
+                        w: w * 7.0,
+                        h: h * 5.0,
+                        fill,
+                        stroke: None,
+                        stroke_width: 0.0,
+                        corner_radius: 0.0,
+                    },
+                    other => other,
+                })
+                .collect();
+        }
+        let actual = gpu.render_frame(&scene, &config).unwrap();
+        let expected = cpu.render_frame(&scene, &config).unwrap();
+        let off = actual
+            .as_raw()
+            .iter()
+            .zip(expected.as_raw())
+            .filter(|(a, b)| a.abs_diff(**b) > 1)
+            .count();
+        assert_eq!(off, 0, "softness {softness}: {off} bytes differ");
+    }
+}
+
 #[test]
 fn scene_filters_that_still_use_the_cpu() {
     let cases = scene_filters()
         .into_iter()
         .map(|(name, filter)| (name.to_string(), filtered(filter)))
         .collect();
-    assert_cpu_list(
-        cases,
-        &[
-            "fractal_noise",
-            "inpaint",
-            "matte",
-            "surface_blur_wide",
-            "temporal_denoise",
-        ],
-    );
+    assert_cpu_list(cases, &["fractal_noise", "inpaint"]);
 }
 
 #[test]
@@ -1222,7 +1528,7 @@ fn adjustments_that_still_use_the_cpu() {
 }
 
 #[test]
-fn photo_filters_that_still_use_the_cpu() {
+fn every_photo_filter_runs_on_the_gpu() {
     let cases = photo_filters()
         .into_iter()
         .map(|params| {
@@ -1232,17 +1538,7 @@ fn photo_filters_that_still_use_the_cpu() {
             )
         })
         .collect();
-    assert_cpu_list(
-        cases,
-        &[
-            "Crystallize",
-            "Extrude",
-            "Lens Blur",
-            "Oil Paint",
-            "Reduce Noise",
-            "Relight",
-        ],
-    );
+    assert_cpu_list(cases, &[]);
 }
 
 // Sample parameters, as in the filter tests of `rust-motion-algo`.

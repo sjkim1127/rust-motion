@@ -104,6 +104,8 @@ pub use artistic::{
     GalleryEffect, GalleryFilter, GalleryParam, GalleryParamKind, GALLERY_CATEGORIES,
 };
 pub use blur::{blur_weights, gauss_box_weights, motion_blur_taps};
+pub use blur2::lens_blur_spans;
+pub use fxutil::gauss_box_radii;
 pub use image::{Edge, Image};
 pub use params_ext::*;
 pub use shape_blur::shape_blur_spans;

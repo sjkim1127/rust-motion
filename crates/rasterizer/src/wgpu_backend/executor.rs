@@ -4,8 +4,9 @@ use super::color::{has_photo_entry, variable_blur_levels, ColorKernel};
 use super::*;
 use crate::render_ir::color_ops::{CHANNEL_TABLE_LEN, POINT_OP_STRIDE};
 use crate::render_ir::photo_ops::{
-    HISTOGRAM_KIND, MORPHOLOGY_KIND, MOSAIC_KIND, SEPARABLE_BLUR_KIND, SHAPE_BLUR_KIND,
-    SHARPEN_KIND, VARIABLE_BLUR_KIND,
+    CRYSTALLIZE_KIND, EXTRUDE_KIND, HISTOGRAM_KIND, LENS_BLUR_KIND, MATTE_KIND, MORPHOLOGY_KIND,
+    MOSAIC_KIND, OIL_PAINT_KIND, REDUCE_NOISE_KIND, RELIGHT_KIND, SEPARABLE_BLUR_KIND,
+    SHAPE_BLUR_KIND, SHARPEN_KIND, VARIABLE_BLUR_KIND,
 };
 use crate::render_ir::{
     decode_lut3d_params, lower_scene_to_plan, shader_inline_opacity_supported, CapabilityFlags,
@@ -893,6 +894,27 @@ impl WgpuBackend {
                                     ColorKernel::VariableBlur,
                                     variable_blur_levels(params).is_some(),
                                 ),
+                                _ if params.first() == Some(&RELIGHT_KIND) => {
+                                    (ColorKernel::Relight, params.len() == 10)
+                                }
+                                _ if params.first() == Some(&REDUCE_NOISE_KIND) => {
+                                    (ColorKernel::ReduceNoise, params.len() == 9)
+                                }
+                                _ if params.first() == Some(&MATTE_KIND) => {
+                                    (ColorKernel::Matte, params.len() == 2)
+                                }
+                                _ if params.first() == Some(&OIL_PAINT_KIND) => {
+                                    (ColorKernel::OilPaint, params.len() == 18)
+                                }
+                                _ if params.first() == Some(&LENS_BLUR_KIND) => {
+                                    (ColorKernel::LensBlur, params.len() > 35)
+                                }
+                                _ if params.first() == Some(&EXTRUDE_KIND) => {
+                                    (ColorKernel::Extrude, params.len() == 7)
+                                }
+                                _ if params.first() == Some(&CRYSTALLIZE_KIND) => {
+                                    (ColorKernel::Crystallize, params.len() == 4)
+                                }
                                 _ => (
                                     ColorKernel::PhotoFilter,
                                     params.first().is_some_and(|kind| has_photo_entry(*kind)),

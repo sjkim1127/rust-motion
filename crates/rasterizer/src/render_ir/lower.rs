@@ -5,7 +5,7 @@
 //! any graphics-API types.
 
 use super::color_ops::{bake_channel_table, color_class, encode_point_ops, ColorClass};
-use super::photo_ops::encode_photo_filter;
+use super::photo_ops::{encode_photo_filter, matte_values};
 use super::types::*;
 use super::validate::{ExecutionPlan, GraphValidationError};
 use crate::backend::FrameConfig;
@@ -235,9 +235,12 @@ pub(crate) fn trailing_overlap_texture_layer(scene: &Scene) -> Option<(Scene, Sc
 /// order to each primitive, so only a single colour filter qualifies, and only if it
 /// is linear in premultiplied colour or the layer holds a single flat primitive.
 pub(crate) fn inline_effects_exact(filters: &[SceneFilter], children: &[SceneNode]) -> bool {
-    let mut colour = filters
-        .iter()
-        .filter(|f| !matches!(f, SceneFilter::Opacity { .. }));
+    let mut colour = filters.iter().filter(|f| {
+        !matches!(
+            f,
+            SceneFilter::Opacity { .. } | SceneFilter::TemporalDenoise { .. }
+        )
+    });
     let Some(filter) = colour.next() else {
         return true;
     };
@@ -476,6 +479,8 @@ fn parse_gpu_layer_filters(
             }
         }
         match filter {
+            // The CPU keeps no earlier frame here, so it leaves the layer as it is.
+            SceneFilter::TemporalDenoise { .. } => {}
             SceneFilter::Opacity { amount }
                 if amount.is_finite() && (0.0..=1.0).contains(amount) =>
             {
@@ -1402,6 +1407,13 @@ fn gpu_offscreen_layer_parts<'a>(
                 ColorClass::Point => encode_point_ops(filters),
                 ColorClass::Photo => match filters.first()? {
                     SceneFilter::PhotoFilter(params) => encode_photo_filter(params)?,
+                    &SceneFilter::Matte { threshold, .. } => matte_values(threshold)?,
+                    &SceneFilter::SurfaceBlur { radius, threshold } => {
+                        encode_photo_filter(&rust_motion_algo::FilterParams::SurfaceBlur {
+                            radius,
+                            threshold,
+                        })?
+                    }
                     _ => return None,
                 },
             };
@@ -2121,6 +2133,7 @@ fn clip_aabb_to_canvas(box_xyxy: [f32; 4], canvas_w: u32, canvas_h: u32) -> Opti
 fn filter_halo_px(filter: &SceneFilter) -> Option<[f32; 2]> {
     match filter {
         SceneFilter::Opacity { .. }
+        | SceneFilter::TemporalDenoise { .. }
         | SceneFilter::Brightness { .. }
         | SceneFilter::Grayscale { .. }
         | SceneFilter::Contrast { .. }

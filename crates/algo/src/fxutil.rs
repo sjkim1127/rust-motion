@@ -166,7 +166,7 @@ pub(crate) fn box_blur_n(buf: &mut [f32], w: usize, h: usize, n: usize, r: usize
 
 /// Odd box widths whose 3-fold convolution approximates a Gaussian of `sigma`
 /// (Kovesi 2010), returned as radii.
-pub(crate) fn gauss_box_radii(sigma: f32) -> [usize; 3] {
+pub fn gauss_box_radii(sigma: f32) -> [usize; 3] {
     let n = 3.0f32;
     let w_ideal = (12.0 * sigma * sigma / n + 1.0).sqrt();
     let mut wl = w_ideal.floor() as i32;
