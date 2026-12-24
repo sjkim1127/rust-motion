@@ -885,6 +885,50 @@ fn photo_filter_variants() -> Vec<FilterParams> {
             });
         }
     }
+    let lit =
+        |lights: Vec<Light>, gloss, texture, height, white_is_high| FilterParams::LightingEffects {
+            lights,
+            gloss,
+            metallic: -40.0,
+            exposure: 25.0,
+            ambience: 30.0,
+            texture,
+            height,
+            white_is_high,
+        };
+    let light = |kind, color, intensity| Light {
+        kind,
+        x: 0.2,
+        y: 0.3,
+        z: 0.4,
+        target_x: 0.7,
+        target_y: 0.6,
+        angle: 135.0,
+        elevation: 35.0,
+        color,
+        intensity,
+        cone: 40.0,
+        hotspot: 60.0,
+        radius: 0.9,
+    };
+    let rig = vec![
+        light(LightKind::Spot, [1.0, 0.8, 0.6], 70.0),
+        light(LightKind::Point, [0.3, 0.5, 1.0], 55.0),
+        light(LightKind::Infinite, [0.6, 1.0, 0.4], -30.0),
+    ];
+    // Every bump source, with no, flat and strong relief.
+    for (gloss, texture, height, white_is_high) in [
+        (0.0, TextureChannel::None, 50.0, true),
+        (100.0, TextureChannel::Red, 100.0, true),
+        (-100.0, TextureChannel::Green, 40.0, false),
+        (40.0, TextureChannel::Blue, 100.0, false),
+        (60.0, TextureChannel::Alpha, 80.0, true),
+        (20.0, TextureChannel::Luminance, 0.0, true),
+        (75.0, TextureChannel::Luminance, 90.0, true),
+    ] {
+        variants.push(lit(rig.clone(), gloss, texture, height, white_is_high));
+    }
+    variants.push(lit(Vec::new(), 0.0, TextureChannel::None, 0.0, true));
     for method in [WindMethod::Wind, WindMethod::Blast, WindMethod::Stagger] {
         for from_right in [false, true] {
             variants.push(FilterParams::Wind {
@@ -1009,7 +1053,6 @@ fn photo_filters_that_still_use_the_cpu() {
             "Field Blur",
             "Iris Blur",
             "Lens Blur",
-            "Lighting Effects",
             "Oil Paint",
             "Path Blur",
             "Reduce Noise",

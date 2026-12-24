@@ -877,6 +877,94 @@ fn lens_flare(p: vec2<i32>) -> vec4<f32> {
     return vec4<f32>(vec3<f32>(1.0) - (vec3<f32>(1.0) - pixel.rgb) * (vec3<f32>(1.0) - a), pixel.a);
 }
 
+// The surface height Lighting Effects reads at `p`.
+fn relief(p: vec2<i32>) -> f32 {
+    let pixel = clamped(p);
+    var v = 0.0;
+    switch u32(values[7]) {
+        case 1u: { v = pixel.r; }
+        case 2u: { v = pixel.g; }
+        case 3u: { v = pixel.b; }
+        case 4u: { v = pixel.a; }
+        case 5u: { v = luma(pixel.rgb); }
+        default: {}
+    }
+    if values[8] > 0.5 {
+        return v;
+    }
+    return 1.0 - v;
+}
+
+fn normalised(v: vec3<f32>) -> vec3<f32> {
+    return v / max(length(v), 1e-9);
+}
+
+// Lighting Effects: Blinn-Phong shading of the image as a surface under spot,
+// point and infinite lights.
+fn lighting(p: vec2<i32>) -> vec4<f32> {
+    let pixel = texel(p);
+    let extent = vec2<f32>(canvas());
+    let short_side = max(min(extent.x, extent.y), 1.0);
+    let height = values[1] * short_side;
+    let at = vec2<f32>(p) + vec2<f32>(0.5);
+    var normal = vec3<f32>(0.0, 0.0, 1.0);
+    if u32(values[7]) != 0u && height > 0.0 {
+        let hx = (relief(p + vec2<i32>(1, 0)) - relief(p - vec2<i32>(1, 0))) * 0.5 * height;
+        let hy = (relief(p + vec2<i32>(0, 1)) - relief(p - vec2<i32>(0, 1))) * 0.5 * height;
+        normal = normalised(vec3<f32>(-hx, -hy, 1.0));
+    }
+    let base = pixel.rgb;
+    var lit = vec3<f32>(values[6]);
+    var shine = vec3<f32>(0.0);
+    let count = u32(values[9]);
+    for (var i = 0u; i < count; i++) {
+        let l = 10u + i * 16u;
+        let kind = u32(values[l]);
+        let position = vec3<f32>(
+            values[l + 1u] * extent.x,
+            values[l + 2u] * extent.y,
+            values[l + 3u] * short_side,
+        );
+        let towards = vec3<f32>(position.xy - at, position.z);
+        var direction = vec3<f32>(values[l + 11u], values[l + 12u], values[l + 13u]);
+        var attenuation = 1.0;
+        if kind == 1u {
+            direction = normalised(towards);
+            let reach = max(values[l + 10u] * short_side, 1.0);
+            let fall = clamp(1.0 - length(towards.xy) / reach, 0.0, 1.0);
+            attenuation = fall * fall;
+        } else if kind == 2u {
+            direction = normalised(towards);
+            let target_point = vec3<f32>(
+                values[l + 4u] * extent.x,
+                values[l + 5u] * extent.y,
+                0.0,
+            );
+            let axis = normalised(target_point - position);
+            let outer = values[l + 14u];
+            let t = clamp((-dot(direction, axis) - outer) / (values[l + 15u] - outer), 0.0, 1.0);
+            attenuation = t * t * (3.0 - 2.0 * t);
+        }
+        if attenuation <= 0.0 {
+            continue;
+        }
+        let strength = values[l + 6u] * attenuation;
+        let colour = vec3<f32>(values[l + 7u], values[l + 8u], values[l + 9u]);
+        let facing = max(dot(normal, direction), 0.0);
+        let halfway = normalised(direction + vec3<f32>(0.0, 0.0, 1.0));
+        let cosine = max(dot(normal, halfway), 0.0);
+        var highlight = 0.0;
+        if cosine > 0.0 {
+            highlight = pow(cosine, values[2]) * values[3];
+        }
+        lit += facing * strength * colour;
+        // Metallic highlights take the surface colour; plastic ones the light's.
+        let metal = values[4];
+        shine += highlight * max(strength, 0.0) * (colour * (1.0 - metal) + base * metal);
+    }
+    return vec4<f32>(max((base * lit + shine) * values[5], vec3<f32>(0.0)), pixel.a);
+}
+
 // Square tiles of the canvas, each shifted by a random offset; later tiles are
 // drawn on top.
 fn tiles(p: vec2<i32>) -> vec4<f32> {
@@ -997,6 +1085,7 @@ fn filtered(p: vec2<i32>) -> vec4<f32> {
         case 33u: { return radial_blur(centre); }
         case 34u: { return fibers(p); }
         case 35u: { return lens_flare(p); }
+        case 36u: { return lighting(p); }
         default: { return texel(p); }
     }
 }

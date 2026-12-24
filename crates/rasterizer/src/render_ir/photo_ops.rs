@@ -5,8 +5,9 @@
 
 use rust_motion_algo::{
     blur_weights, motion_blur_taps, BlurQuality, DiffuseMode, Distribution, FilterParams, HsbModel,
-    LensType, MezzotintType, PolarMode, Preserve, RadialMethod, RadialQuality, RippleSize,
-    SmartBlurMode, SpherizeMode, TileFill, UndefinedAreas, WaveType, WindMethod, ZigZagStyle,
+    LensType, Light, LightKind, MezzotintType, PolarMode, Preserve, RadialMethod, RadialQuality,
+    RippleSize, SmartBlurMode, SpherizeMode, TextureChannel, TileFill, UndefinedAreas, WaveType,
+    WindMethod, ZigZagStyle,
 };
 
 fn edge_code(undefined: UndefinedAreas) -> f32 {
@@ -436,6 +437,42 @@ pub(crate) fn encode_photo_filter(params: &FilterParams) -> Option<Vec<f32>> {
         } if finite(&[brightness, center_x, center_y]) => {
             lens_flare(brightness, center_x, center_y, lens)
         }
+        FilterParams::LightingEffects {
+            ref lights,
+            gloss,
+            metallic,
+            exposure,
+            ambience,
+            texture,
+            height,
+            white_is_high,
+        } if finite(&[gloss, metallic, exposure, ambience, height]) => {
+            let level = |v: f32| v.clamp(-100.0, 100.0);
+            let shine = (level(gloss) + 100.0) / 200.0;
+            let mut values = vec![
+                36.0,
+                height.clamp(0.0, 100.0) / 100.0 * 0.06,
+                2f32.powf(1.0 + shine * 7.0),
+                shine * 0.7,
+                (level(metallic) + 100.0) / 200.0,
+                2f32.powf(level(exposure) / 50.0),
+                level(ambience) / 100.0 * 0.5,
+                match texture {
+                    TextureChannel::None => 0.0,
+                    TextureChannel::Red => 1.0,
+                    TextureChannel::Green => 2.0,
+                    TextureChannel::Blue => 3.0,
+                    TextureChannel::Alpha => 4.0,
+                    TextureChannel::Luminance => 5.0,
+                },
+                f32::from(u8::from(white_is_high)),
+                lights.len() as f32,
+            ];
+            for light in lights {
+                values.extend(encode_light(light)?);
+            }
+            values
+        }
         FilterParams::SmartBlur {
             radius,
             threshold,
@@ -566,6 +603,49 @@ fn lens_flare(brightness: f32, center_x: f32, center_y: f32, lens: LensType) -> 
     values.push(ghosts.len() as f32);
     values.extend(ghosts.iter().flatten());
     values
+}
+
+/// `[kind, x, y, z, target x, target y, intensity, red, green, blue, radius,
+/// direction x, y, z (infinite lights), outer cosine, inner cosine]`.
+fn encode_light(light: &Light) -> Option<[f32; 16]> {
+    let (s, c) = light.angle.to_radians().sin_cos();
+    let elevation = light.elevation.clamp(0.0, 90.0).to_radians();
+    let direction = [c * elevation.cos(), -s * elevation.cos(), elevation.sin()];
+    let length = direction
+        .iter()
+        .map(|v| v * v)
+        .sum::<f32>()
+        .sqrt()
+        .max(1e-9);
+    let cone = light.cone.clamp(1.0, 89.0);
+    let outer = cone.to_radians().cos();
+    let inner = (cone * (light.hotspot.clamp(0.0, 100.0) / 100.0))
+        .to_radians()
+        .cos()
+        .max(outer + 1e-4);
+    let values = [
+        match light.kind {
+            LightKind::Infinite => 0.0,
+            LightKind::Point => 1.0,
+            LightKind::Spot => 2.0,
+        },
+        light.x,
+        light.y,
+        light.z,
+        light.target_x,
+        light.target_y,
+        light.intensity.clamp(-100.0, 100.0) / 50.0,
+        light.color[0],
+        light.color[1],
+        light.color[2],
+        light.radius,
+        direction[0] / length,
+        direction[1] / length,
+        direction[2] / length,
+        outer,
+        inner,
+    ];
+    values.iter().all(|v| v.is_finite()).then_some(values)
 }
 
 /// The per-lattice-point random number of `rust_motion_algo`'s noise filters.
