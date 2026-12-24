@@ -306,28 +306,5 @@ fn unified_3d_procedural_sim_compositing_audio_mp4_e2e() {
 
         let metal_demux = Mp4Demuxer::open(std::fs::File::open(&metal_mp4_path).unwrap()).unwrap();
         assert_eq!(metal_demux.video_tracks()[0].samples.len(), FRAMES as usize);
-
-        #[cfg(feature = "ffmpeg-cli")]
-        if std::process::Command::new("ffprobe")
-            .arg("-version")
-            .output()
-            .is_ok_and(|o| o.status.success())
-        {
-            let out = std::process::Command::new("ffprobe")
-                .args([
-                    "-v",
-                    "error",
-                    "-show_entries",
-                    "stream=codec_type",
-                    "-of",
-                    "csv=p=0",
-                ])
-                .arg(&metal_mp4_path)
-                .output()
-                .unwrap();
-            let s = String::from_utf8_lossy(&out.stdout);
-            assert!(s.lines().any(|l| l == "video"));
-            assert!(s.lines().any(|l| l == "audio"));
-        }
     }
 }

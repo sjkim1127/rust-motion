@@ -803,8 +803,6 @@ mod tests {
     use super::*;
     use rust_motion_media_core::Rational;
     use std::io::Cursor;
-    #[cfg(feature = "ffmpeg-cli")]
-    use std::process::Command;
 
     fn find_box_offset(buf: &[u8], kind: &[u8; 4]) -> Option<usize> {
         buf.windows(4).position(|w| w == kind)
@@ -979,124 +977,6 @@ mod tests {
             as usize;
         assert_eq!(&file[a0..a0 + 4], &[0xBB; 4]);
         assert_eq!(&file[a1..a1 + 5], &[0xEE; 5]);
-    }
-
-    #[cfg(feature = "ffmpeg-cli")]
-    #[test]
-    fn differential_conformance_with_h264enc_and_ffprobe() {
-        let ffprobe_ok = Command::new("ffprobe")
-            .arg("-version")
-            .output()
-            .is_ok_and(|o| o.status.success());
-        let ffmpeg_ok = Command::new("ffmpeg")
-            .arg("-version")
-            .output()
-            .is_ok_and(|o| o.status.success());
-        if !ffprobe_ok || !ffmpeg_ok {
-            return;
-        }
-
-        use rust_motion_h264enc::{Encoder, EncoderConfig, PacketFormat, RateControl, YuvFrame};
-        let (w, h) = (96u32, 64u32);
-        let mut cfg = EncoderConfig::new(w, h, 24, 1);
-        cfg.rate = RateControl::Crf(22.0);
-        cfg.bframes = 2;
-        cfg.format = PacketFormat::LengthPrefixed;
-        let mut encoder = Encoder::new(cfg).unwrap();
-
-        let dir = tempfile::tempdir().unwrap();
-        let mp4_path = dir.path().join("conformance.mp4");
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&mp4_path)
-            .unwrap();
-        let track = TrackConfig::Video(VideoTrackConfig {
-            width: w,
-            height: h,
-            timescale: 24,
-            fps: Rational::new(24, 1),
-            codec: VideoCodecId::H264,
-            codec_config: encoder.avcc(),
-            color: ColorDescription::bt709_limited(),
-        });
-        let mut muxer = Mp4Muxer::new(file, &[track], Mp4MuxerOptions::default()).unwrap();
-
-        let y_len = (w * h) as usize;
-        let uv_len = y_len / 4;
-        for f in 0..8i64 {
-            let y = vec![(32 + f * 18) as u8; y_len];
-            let u = vec![100u8; uv_len];
-            let v = vec![(140 - f * 8) as u8; uv_len];
-            let frame = YuvFrame {
-                y: &y,
-                u: &u,
-                v: &v,
-                y_stride: w as usize,
-                uv_stride: (w / 2) as usize,
-            };
-            for pkt in encoder.encode(&frame, f).unwrap() {
-                muxer
-                    .write_packet(&EncodedPacket {
-                        stream_index: 0,
-                        data: pkt.data,
-                        pts: pkt.pts,
-                        dts: pkt.dts,
-                        duration: 1,
-                        is_keyframe: pkt.keyframe,
-                    })
-                    .unwrap();
-            }
-        }
-        for pkt in encoder.flush() {
-            muxer
-                .write_packet(&EncodedPacket {
-                    stream_index: 0,
-                    data: pkt.data,
-                    pts: pkt.pts,
-                    dts: pkt.dts,
-                    duration: 1,
-                    is_keyframe: pkt.keyframe,
-                })
-                .unwrap();
-        }
-        muxer.finish().unwrap();
-
-        let probe = Command::new("ffprobe")
-            .args([
-                "-v",
-                "error",
-                "-show_entries",
-                "stream=codec_name,width,height,nb_frames,color_primaries",
-                "-of",
-                "default=noprint_wrappers=1",
-            ])
-            .arg(&mp4_path)
-            .output()
-            .unwrap();
-        assert!(probe.status.success(), "ffprobe failed");
-        let stdout = String::from_utf8_lossy(&probe.stdout);
-        assert!(stdout.contains("codec_name=h264"), "stdout={stdout}");
-        assert!(stdout.contains("width=96"), "stdout={stdout}");
-        assert!(stdout.contains("height=64"), "stdout={stdout}");
-        assert!(stdout.contains("nb_frames=8"), "stdout={stdout}");
-        assert!(stdout.contains("color_primaries=bt709"), "stdout={stdout}");
-
-        // Decode every frame through FFmpeg to verify bitstream + ctts conformance end-to-end.
-        let decode = Command::new("ffmpeg")
-            .args(["-v", "error", "-i"])
-            .arg(&mp4_path)
-            .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
-            .output()
-            .unwrap();
-        assert!(
-            decode.status.success(),
-            "ffmpeg decode failed: {}",
-            String::from_utf8_lossy(&decode.stderr)
-        );
-        assert_eq!(decode.stdout.len(), 8 * (w as usize) * (h as usize) * 3);
     }
 
     #[test]

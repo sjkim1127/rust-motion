@@ -8,15 +8,12 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-#[cfg(feature = "ffmpeg-cli")]
-mod ffmpeg_cli;
-
 const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
 const MAX_DECODER_SOURCES: usize = 4;
 const MAX_FORWARD_DECODE_SECONDS: f64 = 5.0;
 const MAX_DECODED_VIDEO_PIXELS: u64 = 64 * 1024 * 1024;
 
-/// Video stream information from the built-in MP4 probe (or FFprobe with the `ffmpeg-cli` feature).
+/// Video stream information from the built-in MP4 probe.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VideoMetadata {
     pub width: u32,
@@ -34,28 +31,15 @@ pub struct VideoMetadata {
     pub pixel_format: Option<String>,
 }
 
-/// Identity of a probed or decoded source. With the `ffmpeg-cli` feature a sandboxed FFmpeg reads
-/// a file differently (see `MediaSecurityPolicy::ffmpeg_input_options`), so results obtained
-/// under one policy are never served to the other.
+/// Identity of a probed or decoded source.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct SourceKey {
     path: PathBuf,
-    /// FFmpeg options preceding the input; empty when permissive.
-    #[cfg(feature = "ffmpeg-cli")]
-    input_options: Vec<&'static str>,
 }
 
 impl SourceKey {
-    fn new(path: PathBuf, policy: &MediaSecurityPolicy) -> Self {
-        #[cfg(not(feature = "ffmpeg-cli"))]
-        let _ = policy;
-        #[cfg(feature = "ffmpeg-cli")]
-        let input_options = policy.ffmpeg_input_options(&path);
-        Self {
-            path,
-            #[cfg(feature = "ffmpeg-cli")]
-            input_options,
-        }
+    fn new(path: PathBuf, _policy: &MediaSecurityPolicy) -> Self {
+        Self { path }
     }
 }
 
@@ -334,20 +318,6 @@ impl VideoFrameCache {
             .clear();
     }
 
-    #[cfg(all(test, feature = "ffmpeg-cli"))]
-    pub(crate) fn bytes(&self) -> usize {
-        self.state.lock().expect("video cache lock poisoned").bytes
-    }
-
-    #[cfg(all(test, feature = "ffmpeg-cli"))]
-    pub(crate) fn decoder_count(&self) -> usize {
-        self.decoders
-            .lock()
-            .expect("video decoder pool poisoned")
-            .sessions
-            .len()
-    }
-
     #[cfg(test)]
     pub(crate) fn spawn_count(&self) -> usize {
         self.spawn_count.load(std::sync::atomic::Ordering::Relaxed)
@@ -362,8 +332,6 @@ struct DecoderSession {
 enum DecoderImpl {
     NativeHevc(Box<NativeHevcDecoder>),
     Hardware(Box<HardwareMp4Decoder>),
-    #[cfg(feature = "ffmpeg-cli")]
-    Ffmpeg(Box<ffmpeg_cli::FfmpegDecoderSession>),
 }
 
 struct NativeHevcDecoder {
@@ -835,14 +803,7 @@ impl DecoderSession {
             }
         }
 
-        #[cfg(feature = "ffmpeg-cli")]
-        {
-            ffmpeg_cli::spawn(source, metadata, sampling_fps, first_frame)
-        }
-        #[cfg(not(feature = "ffmpeg-cli"))]
-        {
-            Err(unsupported_decode_error(path, metadata))
-        }
+        Err(unsupported_decode_error(path, metadata))
     }
 
     fn read_frame(&mut self) -> Result<RgbaImage, RasterError> {
@@ -850,8 +811,6 @@ impl DecoderSession {
         match &mut self.inner {
             DecoderImpl::NativeHevc(native) => native.read_frame(frame_idx),
             DecoderImpl::Hardware(hw) => hw.read_frame(frame_idx),
-            #[cfg(feature = "ffmpeg-cli")]
-            DecoderImpl::Ffmpeg(ff) => ff.read_frame(frame_idx),
         }
     }
 }
@@ -954,8 +913,8 @@ fn hevc_picture_to_rgba(
 
 /// Probe a local video.
 ///
-/// MP4/MOV (ISO-BMFF) files are probed by the built-in parser. Other containers need the
-/// optional `ffmpeg-cli` feature (FFprobe) and are otherwise rejected with an explanatory error.
+/// MP4/MOV (ISO-BMFF) files are probed by the built-in parser; other containers are rejected with
+/// an explanatory error.
 pub fn probe_video_metadata(src: &str) -> Result<VideoMetadata, RasterError> {
     let path = canonical_local_path(src)?;
     probe_source(&SourceKey::new(path, &MediaSecurityPolicy::default()))
@@ -1030,18 +989,10 @@ fn probe_source(source: &SourceKey) -> Result<VideoMetadata, RasterError> {
         }
     }
 
-    #[cfg(feature = "ffmpeg-cli")]
-    {
-        ffmpeg_cli::probe(source)
-    }
-    #[cfg(not(feature = "ffmpeg-cli"))]
-    {
-        Err(media_error(
-            path.display().to_string(),
-            "unsupported video file: the built-in probe reads MP4/MOV (ISO-BMFF) only. Other containers \
-             such as WebM, MKV, AVI or GIF need a build with the optional `ffmpeg-cli` feature and FFmpeg on PATH",
-        ))
-    }
+    Err(media_error(
+        path.display().to_string(),
+        "unsupported video file: the built-in probe reads MP4/MOV (ISO-BMFF) only; FFmpeg subprocess support has been removed",
+    ))
 }
 
 fn normalize_frame_index(time: f64, sampling_fps: f64, duration: Option<f64>, looped: bool) -> u64 {
@@ -1066,8 +1017,7 @@ fn fps_key(fps: f64) -> u64 {
     (fps * 1_000_000.0).round().clamp(1.0, u64::MAX as f64) as u64
 }
 
-/// Error for a stream the built-in decoders cannot decode (no `ffmpeg-cli` feature).
-#[cfg(not(feature = "ffmpeg-cli"))]
+/// Error for a stream the built-in decoders cannot decode.
 fn unsupported_decode_error(path: &Path, metadata: &VideoMetadata) -> RasterError {
     let codec = metadata.codec_name.as_deref().unwrap_or("unknown");
     let supported = if cfg!(target_os = "macos") {
@@ -1079,8 +1029,7 @@ fn unsupported_decode_error(path: &Path, metadata: &VideoMetadata) -> RasterErro
         path.display().to_string(),
         format!(
             "no built-in decoder for the `{codec}` video stream on this platform; the built-in \
-             decoders support {supported}. Other codecs need a build with the optional \
-             `ffmpeg-cli` feature and FFmpeg on PATH"
+             decoders support {supported}. FFmpeg subprocess support has been removed"
         ),
     )
 }
@@ -1318,14 +1267,9 @@ mod tests {
         .unwrap();
 
         let error = probe_video_metadata(webm.to_str().unwrap()).unwrap_err();
-        #[cfg(not(feature = "ffmpeg-cli"))]
-        {
-            let message = error.to_string();
-            assert!(message.contains("ffmpeg-cli"), "{message}");
-            assert!(message.contains("MP4"), "{message}");
-        }
-        #[cfg(feature = "ffmpeg-cli")]
-        let _ = error;
+        let message = error.to_string();
+        assert!(message.contains("MP4"), "{message}");
+        assert!(message.contains("removed"), "{message}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -74,7 +74,7 @@ Rust Motion follows [SemVer 1.x](docs/specifications/stability.md).
 
 ## Installation
 
-No FFmpeg or FFprobe is needed. H.264 video (with AAC audio) is encoded by built-in code, and H.264 and HEVC MP4 files are decoded by built-in code (progressive 8-bit 4:2:0 H.264; see the limits in [Codec and container support](docs/user-guide/media-support.md)). Lossless RGBA8 RMLC output (`--codec lossless`, `.rmlc`) is also built in; external players cannot read it yet, and playback is planned through an upstream FFmpeg demuxer/decoder built from the [RMLC v1 specification](docs/specifications/rmlc-v1.md). VP9, AV1, ProRes, GIF, WebM/MKV and H.265 output outside macOS need a build with the optional `ffmpeg-cli` feature and FFmpeg on `PATH`; without it they fail with an error that says so. See [Codec and container support](docs/user-guide/media-support.md). Run `rust-motion doctor` to check your setup.
+No FFmpeg or FFprobe is needed or used. H.264 video (with AAC audio) is encoded by built-in code, and H.264 and HEVC MP4 files are decoded by built-in code (progressive 8-bit 4:2:0 H.264; see the limits in [Codec and container support](docs/user-guide/media-support.md)). Lossless RGBA8 RMLC output (`--codec lossless`, `.rmlc`) is also built in; external players cannot read it yet, and playback is planned through an upstream FFmpeg demuxer/decoder built from the [RMLC v1 specification](docs/specifications/rmlc-v1.md). The optional `ffmpeg-cli` backend has been removed ([ADR 0007](docs/adr/0007-remove-ffmpeg-cli.md)), so VP9, AV1, ProRes, GIF video output, WebM/MKV containers and H.265 output outside macOS are not supported. See [Codec and container support](docs/user-guide/media-support.md). Run `rust-motion doctor` to check your setup.
 
 ### CLI
 
@@ -313,7 +313,7 @@ See [`crates/wasm/README.md`](crates/wasm/README.md) for the full `WasmPlayer` A
                                      ▼  ordered frames
  ┌────────────────────────────────────────────────────────────────────────┐
  │ Encoder: built-in pure-Rust H.264 + MP4 (VideoToolbox H.264/HEVC on    │
- │ macOS); optional `ffmpeg-cli` feature: FFmpeg for VP9/AV1/ProRes/GIF   │
+ │ macOS); FFmpeg subprocess backend removed (ADR 0007)                   │
  │ Stills: PNG, JPEG, WebP                                                │
  └────────────────────────────────────────────────────────────────────────┘
 ```

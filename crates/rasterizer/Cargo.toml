@@ -67,10 +67,6 @@ default = []
 gpu = ["wgpu", "pollster", "lyon_tessellation", "dep:bytemuck"]
 # Enable direct Apple Silicon Metal compute RenderExecutor & zero-copy IOSurface VideoToolbox encode
 metal = ["dep:metal"]
-# Optional FFmpeg/FFprobe subprocess backend: extra codecs (VP9, AV1, ProRes, GIF, H.265 outside
-# macOS), WebM/MKV/GIF containers and decoding of codecs without a built-in decoder. Off by
-# default; the default build never starts an external media program.
-ffmpeg-cli = []
 
 [dev-dependencies]
 criterion = { workspace = true, features = ["html_reports"] }

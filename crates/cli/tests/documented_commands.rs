@@ -147,8 +147,6 @@ fn hello_world_tutorial_script_renders() {
     let steps: Vec<_> = code_blocks(&tutorial, "bash")
         .iter()
         .flat_map(|b| commands(b))
-        // These need the optional `ffmpeg-cli` feature, as the tutorial says.
-        .filter(|words| words[0] != "cargo" && !words.contains(&"--codec".to_string()))
         .collect();
     assert_eq!(steps.len(), 2, "{steps:?}");
     for step in &steps {

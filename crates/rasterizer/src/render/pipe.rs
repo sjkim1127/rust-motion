@@ -1,14 +1,12 @@
 //! Video streaming coordinator: dispatches ordered RGBA frames to the built-in native encoder
-//! (pure-Rust H.264/MP4, VideoToolbox H.264/HEVC on macOS) or, with the optional `ffmpeg-cli`
-//! feature, to an external FFmpeg process.
+//! (pure-Rust H.264/MP4, VideoToolbox H.264/HEVC on macOS, or RMLC lossless).
 
 use super::*;
 
 /// Render a bounded window of parallel frames and stream them into the selected video encoder.
 ///
-/// Uses the built-in encoder. Builds with the optional `ffmpeg-cli` feature may instead use an
-/// external FFmpeg process, see [`EncoderBackend`]. Codecs the selected backend cannot produce are
-/// rejected with an error rather than substituted.
+/// Uses the built-in encoder. Codecs the backend cannot produce are rejected with an error rather
+/// than substituted.
 pub fn render_to_video<F, B>(
     backend: &B,
     config: &PipeConfig,
@@ -54,7 +52,7 @@ where
 ///
 /// # Pipeline
 /// ```text
-/// bounded render window → ordered RGBA frames → FrameSink (native encoder, or FFmpeg stdin with `ffmpeg-cli`)
+/// bounded render window → ordered RGBA frames → FrameSink (built-in encoder)
 /// ```
 ///
 /// Scene generation errors are annotated with the frame number and propagated
@@ -192,74 +190,13 @@ where
         )?;
     } else {
         match config.encoder_backend {
-            EncoderBackend::Native => render_native()?,
+            EncoderBackend::Native | EncoderBackend::Auto => render_native()?,
             EncoderBackend::Ffmpeg => {
-                #[cfg(feature = "ffmpeg-cli")]
-                {
-                    let ffmpeg = spawn_ffmpeg(config).map_err(|e| {
-                        RasterError::Init(format!(
-                            "Failed to spawn FFmpeg: {e}\nIs ffmpeg installed?"
-                        ))
-                    })?;
-                    render_with_ffmpeg(
-                        ffmpeg,
-                        backend,
-                        config,
-                        &scene_fn,
-                        concurrency,
-                        width,
-                        height,
-                        output_width,
-                        output_height,
-                        fps,
-                        total,
-                        started,
-                        output_preexisted,
-                    )?;
-                }
-                #[cfg(not(feature = "ffmpeg-cli"))]
                 return Err(RasterError::Init(
-                    "the FFmpeg encoder backend is not available: this build of rust-motion was \
-                 compiled without the optional `ffmpeg-cli` feature. Use the built-in encoder \
-                 (`--encoder native`) or rebuild with `--features ffmpeg-cli`."
+                    "the FFmpeg encoder backend has been removed; use the built-in encoder \
+                     (`--encoder native`)."
                         .into(),
                 ));
-            }
-            EncoderBackend::Auto => {
-                #[cfg(feature = "ffmpeg-cli")]
-                match spawn_ffmpeg(config) {
-                    Ok(ffmpeg) => {
-                        render_with_ffmpeg(
-                            ffmpeg,
-                            backend,
-                            config,
-                            &scene_fn,
-                            concurrency,
-                            width,
-                            height,
-                            output_width,
-                            output_height,
-                            fps,
-                            total,
-                            started,
-                            output_preexisted,
-                        )?;
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        tracing::info!(
-                            codec = ?config.codec,
-                            "FFmpeg not found; using the built-in native encoder"
-                        );
-                        render_native()?;
-                    }
-                    Err(e) => {
-                        return Err(RasterError::Init(format!(
-                            "Failed to spawn FFmpeg: {e}\nIs ffmpeg installed?"
-                        )));
-                    }
-                }
-                #[cfg(not(feature = "ffmpeg-cli"))]
-                render_native()?;
             }
         }
     }

@@ -47,20 +47,6 @@ fn gpu() -> Option<WgpuBackend> {
     }
 }
 
-#[cfg(feature = "ffmpeg-cli")]
-fn ffmpeg_available() -> bool {
-    let available = ["ffmpeg", "ffprobe"].iter().all(|tool| {
-        std::process::Command::new(tool)
-            .arg("-version")
-            .output()
-            .is_ok()
-    });
-    if !available {
-        println!("FFmpeg unavailable; skipping GPU sandbox video test");
-    }
-    available
-}
-
 fn render(backend: &WgpuBackend, node: SceneNode) -> Result<RgbaImage, RasterError> {
     backend.render_frame(
         &Scene { nodes: vec![node] },
@@ -124,27 +110,6 @@ fn write_wav(path: &Path) {
     std::fs::write(path, wav).unwrap();
 }
 
-#[cfg(feature = "ffmpeg-cli")]
-fn write_video(path: &Path) {
-    let status = std::process::Command::new("ffmpeg")
-        .args([
-            "-y",
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "color=c=red:size=16x16:rate=2:duration=1",
-            "-an",
-            "-c:v",
-            "ffv1",
-        ])
-        .arg(path)
-        .status()
-        .unwrap();
-    assert!(status.success());
-}
-
 fn write_font(path: &Path) {
     std::fs::copy(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fonts/latin.ttf"),
@@ -156,23 +121,6 @@ fn write_font(path: &Path) {
 fn image_node(src: &Path) -> SceneNode {
     SceneNode::Image {
         src: src.display().to_string(),
-        x: 0.0,
-        y: 0.0,
-        w: SIZE as f32,
-        h: SIZE as f32,
-        fit: ImageFit::Fill,
-        opacity: 1.0,
-    }
-}
-
-#[cfg(feature = "ffmpeg-cli")]
-fn video_node(src: &Path) -> SceneNode {
-    SceneNode::Video {
-        src: src.display().to_string(),
-        time: 0.0,
-        looped: false,
-        interpolation: crate::FrameInterpolationMode::FrameRepeat,
-        time_remap: None,
         x: 0.0,
         y: 0.0,
         w: SIZE as f32,
@@ -299,15 +247,6 @@ fn gpu_sandbox_blocks_svg_reference_outside_root() {
     assert_blocked(render(&gpu, image_node(&scene_svg)));
 }
 
-#[cfg(feature = "ffmpeg-cli")]
-#[test]
-fn gpu_sandbox_blocks_video_outside_root() {
-    if !ffmpeg_available() {
-        return;
-    }
-    check_outside_file("secret.mkv", write_video, video_node);
-}
-
 #[test]
 fn gpu_sandbox_blocks_gif_outside_root() {
     check_outside_file("secret.gif", write_gif, gif_node);
@@ -399,7 +338,6 @@ fn gpu_sandbox_blocks_image_outside_root_in_stream() {
     assert_eq!(delivered, 0);
 }
 
-#[cfg(feature = "ffmpeg-cli")]
 #[test]
 fn gpu_sandbox_allows_files_inside_root() {
     let Some(gpu) = gpu() else { return };
@@ -414,7 +352,7 @@ fn gpu_sandbox_allows_files_inside_root() {
     std::fs::write(&lottie, LOTTIE).unwrap();
     write_wav(&wav);
     write_font(&font);
-    let mut nodes = vec![
+    let nodes = vec![
         image_node(&png),
         gif_node(&gif),
         lottie_node(&lottie),
@@ -423,11 +361,6 @@ fn gpu_sandbox_allows_files_inside_root() {
         text_node("Hi 🔥", &font),
         fallback_layer(Vec::new(), image_node(&png)),
     ];
-    if ffmpeg_available() {
-        let video = sandbox.root.join("inner.mkv");
-        write_video(&video);
-        nodes.push(video_node(&video));
-    }
     let gpu = gpu.with_security_policy(sandbox.policy());
     for node in nodes {
         let image = render(&gpu, node.clone())

@@ -5,15 +5,14 @@ FROM rust:1.97-alpine AS builder
 WORKDIR /src
 RUN apk add --no-cache build-base pkgconf openssl-dev openssl-libs-static
 COPY . .
-# `ffmpeg-cli` keeps the benchmark image encoding through FFmpeg, like the Remotion image.
-RUN cargo build --locked --release -p rust-motion-cli --bin rust-motion --features ffmpeg-cli
+RUN cargo build --locked --release -p rust-motion-cli --bin rust-motion
 
 FROM alpine:3.20
 
 WORKDIR /app
 
-# FFmpeg (used by the `ffmpeg-cli` build) and CA certificates are the only runtime packages required.
-RUN apk add --no-cache ffmpeg ca-certificates libgcc libstdc++
+# Only CA certificates and libgcc/libstdc++ are required; codecs are built in.
+RUN apk add --no-cache ca-certificates libgcc libstdc++
 
 COPY --from=builder /src/target/release/rust-motion /usr/local/bin/rust-motion
 

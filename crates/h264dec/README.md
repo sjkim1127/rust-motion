@@ -58,7 +58,8 @@ Other behaviour to know about:
   `unsupported_*` streams that must be rejected.
 - `tests/robustness.rs`: truncation, bit flips and random bytes (no panic, no hang), a hand-built CAVLC I_PCM
   picture (also verified against FFmpeg once).
-- `tests/differential.rs` (feature `ffmpeg-cli`, needs `ffmpeg` with libx264 on `PATH`): 16 x264
+- `tests/fixtures.rs` exercises the committed H.264 fixtures without FFmpeg (the `ffmpeg-cli`
+  differential test was removed with ADR 0007).
   configurations (sizes, profiles, partitions, B-pyramid, direct modes, weighted prediction, scaling
   matrices, deblocking settings, slices) compared byte for byte with FFmpeg.
 - Not verified against an encoder: explicit weighted bi-prediction (`weighted_bipred_idc` = 1) and CABAC

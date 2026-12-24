@@ -820,31 +820,7 @@ async fn main() -> anyhow::Result<()> {
                     "Native:      AVAILABLE ({})",
                     report.native_encoders.join(", ")
                 );
-                if report.ffmpeg_cli {
-                    println!(
-                        "FFmpeg:      {} ({})",
-                        if report.ffmpeg.available {
-                            "AVAILABLE"
-                        } else {
-                            "OPTIONAL (not found; using the built-in encoder)"
-                        },
-                        report.ffmpeg.version.as_deref().unwrap_or("not found")
-                    );
-                    if let Some(ref encoders) = report.ffmpeg.encoders {
-                        println!("             Encoders: {}", encoders.join(", "));
-                    }
-                    println!(
-                        "FFprobe:     {} ({})",
-                        if report.ffprobe.available {
-                            "AVAILABLE"
-                        } else {
-                            "OPTIONAL"
-                        },
-                        report.ffprobe.version.as_deref().unwrap_or("not found")
-                    );
-                } else {
-                    println!("FFmpeg:      not used (build without the `ffmpeg-cli` feature)");
-                }
+                println!("FFmpeg:      removed (built-in codecs only)");
                 println!(
                     "Node.js:     {} ({})",
                     if report.node.available {
