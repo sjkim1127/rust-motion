@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 mod raster2d;
@@ -420,17 +420,21 @@ struct MetalSurface {
 
 /// Native Apple Silicon Metal [`RenderExecutor`] operating on shared unified memory
 /// with zero-copy `CVMetalTextureCache` output into `IOSurface` VideoToolbox pixel buffers.
+///
+/// Embedded MSL shader libraries and pipeline states are compiled lazily on first
+/// use so `MetalComputeExecutor::new()` does not pay for unused kernels.
 pub struct MetalComputeExecutor {
     device: Device,
     queue: CommandQueue,
-    raster2d_pipeline: raster2d::MetalRaster2dPipeline,
-    box_blur_pipeline: ComputePipelineState,
-    color_matrix_pipeline: ComputePipelineState,
-    lut3d_pipeline: ComputePipelineState,
-    composite_over_pipeline: ComputePipelineState,
-    surface_out_pipeline: ComputePipelineState,
-    nv12_pipeline: ComputePipelineState,
-    p010_pipeline: ComputePipelineState,
+    raster2d_pipeline: OnceLock<Result<raster2d::MetalRaster2dPipeline, String>>,
+    compute_lib: OnceLock<Result<metal::Library, String>>,
+    box_blur_pipeline: OnceLock<Result<ComputePipelineState, String>>,
+    color_matrix_pipeline: OnceLock<Result<ComputePipelineState, String>>,
+    lut3d_pipeline: OnceLock<Result<ComputePipelineState, String>>,
+    composite_over_pipeline: OnceLock<Result<ComputePipelineState, String>>,
+    surface_out_pipeline: OnceLock<Result<ComputePipelineState, String>>,
+    nv12_pipeline: OnceLock<Result<ComputePipelineState, String>>,
+    p010_pipeline: OnceLock<Result<ComputePipelineState, String>>,
     texture_pool: Mutex<HashMap<(u32, u32, u64), Vec<Texture>>>,
     texture_cache: Mutex<MetalTextureCache>,
     cpu_ref: TinySkiaBackend,
@@ -443,38 +447,14 @@ pub struct MetalComputeExecutor {
 }
 
 impl MetalComputeExecutor {
-    /// Initialize the default system Metal device, compile embedded MSL compute kernels,
-    /// and bind a `CVMetalTextureCache` for zero-copy `IOSurface` VideoToolbox output.
+    /// Initialize the default system Metal device and bind a `CVMetalTextureCache`
+    /// for zero-copy `IOSurface` VideoToolbox output. Embedded MSL libraries and
+    /// pipeline states compile lazily on first use.
     pub fn new() -> Result<Self, RasterError> {
         let device = Device::system_default().ok_or_else(|| {
             RasterError::Init("No Metal GPU device available on this macOS host".into())
         })?;
         let queue = device.new_command_queue();
-
-        let opts = CompileOptions::new();
-        let lib = device
-            .new_library_with_source(METAL_COMPUTE_MSL, &opts)
-            .map_err(|e| RasterError::Init(format!("Metal MSL compile error: {e}")))?;
-
-        let make_pso = |name: &str| -> Result<ComputePipelineState, RasterError> {
-            let func = lib.get_function(name, None).map_err(|e| {
-                RasterError::Init(format!("Missing Metal compute function '{name}': {e}"))
-            })?;
-            device
-                .new_compute_pipeline_state_with_function(&func)
-                .map_err(|e| {
-                    RasterError::Init(format!("Metal compute pipeline '{name}' failed: {e}"))
-                })
-        };
-
-        let raster2d_pipeline = raster2d::MetalRaster2dPipeline::new(&device)?;
-        let box_blur_pipeline = make_pso("cs_box_blur")?;
-        let color_matrix_pipeline = make_pso("cs_color_matrix")?;
-        let lut3d_pipeline = make_pso("cs_lut_3d")?;
-        let composite_over_pipeline = make_pso("cs_composite_over")?;
-        let surface_out_pipeline = make_pso("cs_rgba_to_bgra_surface")?;
-        let nv12_pipeline = make_pso("cs_rgba_to_nv12")?;
-        let p010_pipeline = make_pso("cs_rgba_to_p010")?;
 
         let device_ptr: *mut c_void = device.as_ptr().cast();
         let texture_cache = MetalTextureCache::new(device_ptr).map_err(|e| {
@@ -484,14 +464,15 @@ impl MetalComputeExecutor {
         Ok(Self {
             device,
             queue,
-            raster2d_pipeline,
-            box_blur_pipeline,
-            color_matrix_pipeline,
-            lut3d_pipeline,
-            composite_over_pipeline,
-            surface_out_pipeline,
-            nv12_pipeline,
-            p010_pipeline,
+            raster2d_pipeline: OnceLock::new(),
+            compute_lib: OnceLock::new(),
+            box_blur_pipeline: OnceLock::new(),
+            color_matrix_pipeline: OnceLock::new(),
+            lut3d_pipeline: OnceLock::new(),
+            composite_over_pipeline: OnceLock::new(),
+            surface_out_pipeline: OnceLock::new(),
+            nv12_pipeline: OnceLock::new(),
+            p010_pipeline: OnceLock::new(),
             texture_pool: Mutex::new(HashMap::new()),
             texture_cache: Mutex::new(texture_cache),
             // Raster passes draw text, so this needs the bundled default font.
@@ -503,6 +484,71 @@ impl MetalComputeExecutor {
             cpu_raster2d_passes: AtomicU64::new(0),
             gpu_submit_readback_ns: AtomicU64::new(0),
         })
+    }
+
+    fn compute_lib(&self) -> Result<&metal::Library, ExecutionError> {
+        self.compute_lib
+            .get_or_init(|| {
+                let opts = CompileOptions::new();
+                self.device
+                    .new_library_with_source(METAL_COMPUTE_MSL, &opts)
+                    .map_err(|e| format!("Metal MSL compile error: {e}"))
+            })
+            .as_ref()
+            .map_err(|msg| ExecutionError::SubmissionFailed {
+                pass: crate::render_ir::PassId(0),
+                reason: msg.clone(),
+            })
+    }
+
+    fn lazy_pso<'a>(
+        &'a self,
+        cell: &'a OnceLock<Result<ComputePipelineState, String>>,
+        name: &str,
+    ) -> Result<&'a ComputePipelineState, ExecutionError> {
+        if let Some(res) = cell.get() {
+            return res
+                .as_ref()
+                .map_err(|msg| ExecutionError::SubmissionFailed {
+                    pass: crate::render_ir::PassId(0),
+                    reason: msg.clone(),
+                });
+        }
+        let lib = self.compute_lib()?;
+        cell.get_or_init(|| {
+            let func = lib
+                .get_function(name, None)
+                .map_err(|e| format!("Missing Metal compute function '{name}': {e}"))?;
+            self.device
+                .new_compute_pipeline_state_with_function(&func)
+                .map_err(|e| format!("Metal compute pipeline '{name}' failed: {e}"))
+        })
+        .as_ref()
+        .map_err(|msg| ExecutionError::SubmissionFailed {
+            pass: crate::render_ir::PassId(0),
+            reason: msg.clone(),
+        })
+    }
+
+    fn raster2d_pipeline(&self) -> Result<&raster2d::MetalRaster2dPipeline, ExecutionError> {
+        self.raster2d_pipeline
+            .get_or_init(|| {
+                raster2d::MetalRaster2dPipeline::new(&self.device).map_err(|e| e.to_string())
+            })
+            .as_ref()
+            .map_err(|msg| ExecutionError::SubmissionFailed {
+                pass: crate::render_ir::PassId(0),
+                reason: msg.clone(),
+            })
+    }
+
+    fn release_instance_buffers(&self, buffers: Vec<metal::Buffer>) {
+        if buffers.is_empty() {
+            return;
+        }
+        if let Some(Ok(pipe)) = self.raster2d_pipeline.get() {
+            pipe.release_instance_buffers(buffers);
+        }
     }
 
     pub fn with_image_cache_bytes(mut self, max_bytes: usize) -> Self {
@@ -820,7 +866,7 @@ impl MetalComputeExecutor {
                         if let Some(instances) = raster2d::try_compile_nodes(&scene.nodes) {
                             let cmd = pending_cmd
                                 .get_or_insert_with(|| self.queue.new_command_buffer().to_owned());
-                            if let Some(buf) = self.raster2d_pipeline.encode(
+                            if let Some(buf) = self.raster2d_pipeline()?.encode(
                                 &self.device,
                                 cmd,
                                 dst.texture.as_ref(),
@@ -1034,9 +1080,10 @@ impl MetalComputeExecutor {
                             } else {
                                 (dst.width, dst.height.div_ceil(BLUR_SEGMENT))
                             };
+                            let pso = self.lazy_pso(&self.box_blur_pipeline, "cs_box_blur")?;
                             self.dispatch_2d(
                                 cmd,
-                                &self.box_blur_pipeline,
+                                pso,
                                 &[src.texture.as_ref(), dst.texture.as_ref()],
                                 u_bytes,
                                 dispatch_w,
@@ -1066,9 +1113,11 @@ impl MetalComputeExecutor {
                                     std::mem::size_of::<ColorMatrixUniforms>(),
                                 )
                             };
+                            let pso =
+                                self.lazy_pso(&self.color_matrix_pipeline, "cs_color_matrix")?;
                             self.dispatch_2d(
                                 cmd,
-                                &self.color_matrix_pipeline,
+                                pso,
                                 &[src.texture.as_ref(), dst.texture.as_ref()],
                                 u_bytes,
                                 dst.width,
@@ -1120,8 +1169,9 @@ impl MetalComputeExecutor {
                                     std::mem::size_of::<Lut3dUniforms>(),
                                 )
                             };
+                            let pso = self.lazy_pso(&self.lut3d_pipeline, "cs_lut_3d")?;
                             let enc = cmd.new_compute_command_encoder();
-                            enc.set_compute_pipeline_state(&self.lut3d_pipeline);
+                            enc.set_compute_pipeline_state(pso);
                             enc.set_texture(0, Some(src.texture.as_ref()));
                             enc.set_texture(1, Some(dst.texture.as_ref()));
                             enc.set_bytes(0, u_bytes.len() as u64, u_bytes.as_ptr().cast());
@@ -1215,9 +1265,11 @@ impl MetalComputeExecutor {
                                 std::mem::size_of::<CompositeUniforms>(),
                             )
                         };
+                        let pso =
+                            self.lazy_pso(&self.composite_over_pipeline, "cs_composite_over")?;
                         self.dispatch_2d(
                             cmd,
-                            &self.composite_over_pipeline,
+                            pso,
                             &[
                                 src.texture.as_ref(),
                                 dst_snap.as_ref(),
@@ -1362,8 +1414,7 @@ impl MetalComputeExecutor {
                     cmd.commit();
                     cmd.wait_until_completed();
                 }
-                self.raster2d_pipeline
-                    .release_instance_buffers(used_buffers);
+                self.release_instance_buffers(used_buffers);
                 self.release_surfaces(surfaces, scratch_surfaces);
                 return Err(ExecutionError::ResourceAllocation {
                     resource: out_id,
@@ -1383,8 +1434,7 @@ impl MetalComputeExecutor {
                 cmd.commit();
                 cmd.wait_until_completed();
             }
-            self.raster2d_pipeline
-                .release_instance_buffers(used_buffers);
+            self.release_instance_buffers(used_buffers);
             self.release_surfaces(surfaces, scratch_surfaces);
             return Err(ExecutionError::SubmissionFailed {
                 pass: crate::render_ir::PassId(0),
@@ -1421,9 +1471,11 @@ impl MetalComputeExecutor {
             )
         };
         let cmd = pending_cmd.unwrap_or_else(|| self.queue.new_command_buffer().to_owned());
+        let surface_out_pso =
+            self.lazy_pso(&self.surface_out_pipeline, "cs_rgba_to_bgra_surface")?;
         self.dispatch_2d(
             &cmd,
-            &self.surface_out_pipeline,
+            surface_out_pso,
             &[out_surf.texture.as_ref(), dst_tex_ref],
             sp_bytes,
             out_surf.width,
@@ -1433,8 +1485,7 @@ impl MetalComputeExecutor {
         cmd.wait_until_completed();
         drop(bound);
         cache.flush();
-        self.raster2d_pipeline
-            .release_instance_buffers(used_buffers);
+        self.release_instance_buffers(used_buffers);
         self.release_surfaces(surfaces, scratch_surfaces);
 
         Ok(report)
@@ -1475,9 +1526,15 @@ impl MetalComputeExecutor {
         pb: &HardwarePixelBuffer,
     ) -> Result<ExecutionReport, ExecutionError> {
         let (pipe, full_range) = match pb.pixel_format() {
-            HardwarePixelFormat::Nv12VideoRange => (&self.nv12_pipeline, 0u32),
-            HardwarePixelFormat::Nv12FullRange => (&self.nv12_pipeline, 1u32),
-            HardwarePixelFormat::P010VideoRange => (&self.p010_pipeline, 0u32),
+            HardwarePixelFormat::Nv12VideoRange => {
+                (self.lazy_pso(&self.nv12_pipeline, "cs_rgba_to_nv12")?, 0u32)
+            }
+            HardwarePixelFormat::Nv12FullRange => {
+                (self.lazy_pso(&self.nv12_pipeline, "cs_rgba_to_nv12")?, 1u32)
+            }
+            HardwarePixelFormat::P010VideoRange => {
+                (self.lazy_pso(&self.p010_pipeline, "cs_rgba_to_p010")?, 0u32)
+            }
             HardwarePixelFormat::Bgra8 => {
                 return Err(ExecutionError::SubmissionFailed {
                     pass: crate::render_ir::PassId(0),
@@ -1494,8 +1551,7 @@ impl MetalComputeExecutor {
                     cmd.commit();
                     cmd.wait_until_completed();
                 }
-                self.raster2d_pipeline
-                    .release_instance_buffers(used_buffers);
+                self.release_instance_buffers(used_buffers);
                 self.release_surfaces(surfaces, scratch_surfaces);
                 return Err(ExecutionError::ResourceAllocation {
                     resource: out_id,
@@ -1515,8 +1571,7 @@ impl MetalComputeExecutor {
                 cmd.commit();
                 cmd.wait_until_completed();
             }
-            self.raster2d_pipeline
-                .release_instance_buffers(used_buffers);
+            self.release_instance_buffers(used_buffers);
             self.release_surfaces(surfaces, scratch_surfaces);
             return Err(ExecutionError::SubmissionFailed {
                 pass: crate::render_ir::PassId(0),
@@ -1532,8 +1587,7 @@ impl MetalComputeExecutor {
                 cmd.commit();
                 cmd.wait_until_completed();
             }
-            self.raster2d_pipeline
-                .release_instance_buffers(used_buffers);
+            self.release_instance_buffers(used_buffers);
             self.release_surfaces(surfaces, scratch_surfaces);
             return Err(ExecutionError::SubmissionFailed {
                 pass: crate::render_ir::PassId(0),
@@ -1587,8 +1641,7 @@ impl MetalComputeExecutor {
         drop(bound_uv);
         drop(bound_y);
         cache.flush();
-        self.raster2d_pipeline
-            .release_instance_buffers(used_buffers);
+        self.release_instance_buffers(used_buffers);
         self.release_surfaces(surfaces, scratch_surfaces);
 
         Ok(report)
@@ -1633,8 +1686,7 @@ impl RenderExecutor for MetalComputeExecutor {
             cmd.commit();
             cmd.wait_until_completed();
         }
-        self.raster2d_pipeline
-            .release_instance_buffers(used_buffers);
+        self.release_instance_buffers(used_buffers);
         let out = match surfaces.get(&out_id) {
             Some(s) => s,
             None => {
@@ -3349,5 +3401,42 @@ mod tests {
             mean_diff < 1.0,
             "nested Group transform order diverged from CPU oracle (mean_diff={mean_diff:.3})"
         );
+    }
+
+    #[test]
+    fn metal_pipelines_compile_lazily_on_first_use() {
+        let started = Instant::now();
+        let exec = MetalComputeExecutor::new().unwrap();
+        let init_ms = started.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("MetalComputeExecutor::new() lazy init: {init_ms:.2} ms");
+        assert!(exec.raster2d_pipeline.get().is_none());
+        assert!(exec.compute_lib.get().is_none());
+        assert!(exec.box_blur_pipeline.get().is_none());
+        assert!(exec.color_matrix_pipeline.get().is_none());
+        assert!(exec.lut3d_pipeline.get().is_none());
+        assert!(exec.composite_over_pipeline.get().is_none());
+        assert!(exec.surface_out_pipeline.get().is_none());
+        assert!(exec.nv12_pipeline.get().is_none());
+        assert!(exec.p010_pipeline.get().is_none());
+
+        let scene = Scene {
+            nodes: vec![SceneNode::Rect {
+                x: 8.0,
+                y: 8.0,
+                w: 32.0,
+                h: 32.0,
+                fill: Color::rgb(255, 80, 40),
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: 0.0,
+            }],
+        };
+        let cfg = FrameConfig::new(64, 64, 0, 30.0);
+        exec.render_frame(&scene, &cfg).unwrap();
+        assert!(exec.raster2d_pipeline.get().is_some());
+        assert!(exec.compute_lib.get().is_none());
+        assert!(exec.lut3d_pipeline.get().is_none());
+        assert!(exec.nv12_pipeline.get().is_none());
+        assert!(exec.p010_pipeline.get().is_none());
     }
 }

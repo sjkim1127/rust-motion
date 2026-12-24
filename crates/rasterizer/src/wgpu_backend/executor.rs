@@ -114,9 +114,6 @@ impl WgpuBackend {
 
         let Some((commands, path_mask, asset_decode_ns)) = compiled else {
             let reason = gpu_fallback_reason(scene);
-            if reason == "overlapping texture layer requires offscreen compositing" {
-                let _ = self.offscreen_layer_slot(config.width, config.height);
-            }
             self.record_cpu_fallback(config.frame, reason)?;
             let fb_start = if is_profiling {
                 Some(Instant::now())
@@ -184,6 +181,7 @@ impl WgpuBackend {
             slot: res.slot(&self.ctx.device, slot_idx),
             readback: true,
             base: None,
+            resolve_override: None,
         })?;
         let submission_index = submitted.submission_index;
         let rx = submitted.readback_rx;
@@ -428,6 +426,10 @@ impl WgpuBackend {
                         let base = (matches!(clear, ClearOp::Load)
                             && commands.iter().any(|c| c.instance().kind_data[2] != 0))
                         .then_some(&dst_surf.view);
+                        // When `base` is set, the render pass samples `dst_surf` as a
+                        // texture, so it cannot also serve as the pass's `resolve_target`.
+                        let direct_resolve = matches!(clear, ClearOp::Clear(_) | ClearOp::DontCare)
+                            && base.is_none();
                         self.submit_frame_to_slot(FrameSubmission {
                             commands: &commands,
                             path_mask: final_mask.as_ref(),
@@ -437,39 +439,45 @@ impl WgpuBackend {
                             slot: &slot,
                             readback: false,
                             base,
+                            resolve_override: direct_resolve
+                                .then_some((&dst_surf.texture, &dst_surf.view)),
                         })?;
 
-                        match (clear, base) {
-                            (ClearOp::Clear(_) | ClearOp::DontCare, _)
-                            | (ClearOp::Load, Some(_)) => {
-                                let mut encoder = self.ctx.device.create_command_encoder(
-                                    &wgpu::CommandEncoderDescriptor {
-                                        label: Some("raster2d_copy_to_surface"),
-                                    },
-                                );
-                                encoder.copy_texture_to_texture(
-                                    slot.texture.as_image_copy(),
-                                    dst_surf.texture.as_image_copy(),
-                                    wgpu::Extent3d {
-                                        width: dst_w,
-                                        height: dst_h,
-                                        depth_or_array_layers: 1,
-                                    },
-                                );
-                                self.ctx.queue.submit(Some(encoder.finish()));
-                            }
-                            (ClearOp::Load, None) => {
-                                self.composite_external_texture_view(
-                                    &slot.texture_view,
-                                    &dst_surf.view,
-                                    Some(&dst_surf.texture),
-                                    dst_w,
-                                    dst_h,
-                                    None,
-                                    1.0,
-                                    true,
-                                    crate::scene::BlendMode::Normal,
-                                )?;
+                        if !direct_resolve {
+                            match (clear, base) {
+                                (ClearOp::Clear(_) | ClearOp::DontCare, _)
+                                | (ClearOp::Load, Some(_)) => {
+                                    let (resolve_tex, _) = slot.resolve(&self.ctx.device);
+                                    let mut encoder = self.ctx.device.create_command_encoder(
+                                        &wgpu::CommandEncoderDescriptor {
+                                            label: Some("raster2d_copy_to_surface"),
+                                        },
+                                    );
+                                    encoder.copy_texture_to_texture(
+                                        resolve_tex.as_image_copy(),
+                                        dst_surf.texture.as_image_copy(),
+                                        wgpu::Extent3d {
+                                            width: dst_w,
+                                            height: dst_h,
+                                            depth_or_array_layers: 1,
+                                        },
+                                    );
+                                    self.ctx.queue.submit(Some(encoder.finish()));
+                                }
+                                (ClearOp::Load, None) => {
+                                    let (_, src_view) = slot.resolve(&self.ctx.device);
+                                    self.composite_external_texture_view(
+                                        src_view,
+                                        &dst_surf.view,
+                                        Some(&dst_surf.texture),
+                                        dst_w,
+                                        dst_h,
+                                        None,
+                                        1.0,
+                                        true,
+                                        crate::scene::BlendMode::Normal,
+                                    )?;
+                                }
                             }
                         }
                         gpu_passes += 1;
@@ -1768,9 +1776,6 @@ impl RenderExecutor for WgpuBackend {
                         nodes: combined_nodes,
                     };
                     let reason = gpu_fallback_reason(&combined_scene);
-                    if reason == "overlapping texture layer requires offscreen compositing" {
-                        let _ = self.offscreen_layer_slot(config.width, config.height);
-                    }
                     self.record_cpu_fallback(config.frame, reason)?;
                     let img = self.fallback.render_frame(&combined_scene, config)?;
                     return Ok((

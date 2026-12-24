@@ -53,8 +53,8 @@ impl WgpuBackend {
             label: Some("offscreen_layer_sampler"),
             ..Default::default()
         });
-        let bind_group =
-            self.image_bind_group(&slot.texture_view, &sampler, "offscreen_layer_texture_bg");
+        let (_, slot_view) = slot.resolve(&self.ctx.device);
+        let bind_group = self.image_bind_group(slot_view, &sampler, "offscreen_layer_texture_bg");
         GpuExternalTexture {
             _sampler: sampler,
             bind_group,
@@ -73,10 +73,12 @@ impl WgpuBackend {
         height: u32,
         opacity: f32,
     ) -> Result<wgpu::SubmissionIndex, RasterError> {
+        let (_, src_view) = source.resolve(&self.ctx.device);
+        let (dst_tex, dst_view) = destination.resolve(&self.ctx.device);
         self.composite_external_texture_view(
-            &source.texture_view,
-            &destination.texture_view,
-            Some(&destination.texture),
+            src_view,
+            dst_view,
+            Some(dst_tex),
             width,
             height,
             None,
@@ -240,8 +242,9 @@ impl WgpuBackend {
                 label: Some("layer_composite_readback_encoder"),
             });
         let readback = slot.readback(&self.ctx.device);
+        let (resolve_tex, _) = slot.resolve(&self.ctx.device);
         encoder.copy_texture_to_buffer(
-            slot.texture.as_image_copy(),
+            resolve_tex.as_image_copy(),
             wgpu::ImageCopyBuffer {
                 buffer: readback,
                 layout: wgpu::ImageDataLayout {
@@ -342,6 +345,7 @@ impl WgpuBackend {
             slot: output_slot,
             readback: false,
             base: None,
+            resolve_override: None,
         })?;
         let base_submission = base_frame.submission_index;
         let layer_frame = self.submit_frame_to_slot(FrameSubmission {
@@ -353,6 +357,7 @@ impl WgpuBackend {
             slot: &layer_slot,
             readback: false,
             base: None,
+            resolve_override: None,
         })?;
         let layer_submission = layer_frame.submission_index;
         self.ctx

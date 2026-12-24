@@ -75,7 +75,7 @@ pub fn shape_bidi_runs(
             let seg_text = &run_text[seg_start..seg_end];
             let font = &fonts[font_index];
 
-            let face = rustybuzz::Face::from_slice(font.data.as_slice(), 0).ok_or_else(|| {
+            let face = rustybuzz::Face::from_slice(font.raster.as_slice(), 0).ok_or_else(|| {
                 RasterError::Scene(format!(
                     "font index {font_index} could not be loaded into shaping engine"
                 ))

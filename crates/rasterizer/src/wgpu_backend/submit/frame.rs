@@ -17,6 +17,10 @@ impl WgpuBackend {
         let readback = submission.readback;
         let device = &self.ctx.device;
         let queue = &self.ctx.queue;
+        let (resolve_texture, resolve_view) = submission.resolve_override.unwrap_or_else(|| {
+            let (tex, view) = slot.resolve(device);
+            (tex, view)
+        });
 
         // Globals uniform
         let globals_data: [f32; 4] = [width as f32, height as f32, 0.0, 0.0];
@@ -73,8 +77,16 @@ impl WgpuBackend {
 
         let mut all_instances: Vec<GpuInstance> = commands.iter().map(|c| *c.instance()).collect();
         let mut image_resources = Vec::with_capacity(commands.len());
-        let atlas_snapshot = self.fallback.take_text_atlas_snapshot();
-        let atlas_resource = self.gpu_text_atlas(&atlas_snapshot);
+        // Initialize and upload the 4 MiB text atlas only when a frame actually
+        // draws text; pure vector/image frames skip both CPU and GPU allocation.
+        let text_atlas = commands
+            .iter()
+            .any(|c| matches!(c, DrawCommand::Text { .. }))
+            .then(|| {
+                let snapshot = self.fallback.take_text_atlas_snapshot();
+                let resource = self.gpu_text_atlas(&snapshot);
+                (snapshot, resource)
+            });
         for (index, command) in commands.iter().enumerate() {
             let (source, fit) = match command {
                 DrawCommand::Image { src, fit, .. } => (self.gpu_image(src)?, *fit),
@@ -111,6 +123,9 @@ impl WgpuBackend {
                     ImageFit::Fill,
                 ),
                 DrawCommand::Text { entry, .. } => {
+                    let (atlas_snapshot, _) = text_atlas
+                        .as_ref()
+                        .expect("text atlas initialized for text draws");
                     all_instances[index].params[0] = entry.x as f32 / atlas_snapshot.width as f32;
                     all_instances[index].params[1] = entry.y as f32 / atlas_snapshot.height as f32;
                     all_instances[index].params[2] =
@@ -304,7 +319,7 @@ impl WgpuBackend {
                         .as_ref()
                         .expect("backdrop allocated for its segments");
                     encoder.copy_texture_to_texture(
-                        slot.texture.as_image_copy(),
+                        resolve_texture.as_image_copy(),
                         backdrop_texture.as_image_copy(),
                         wgpu::Extent3d {
                             width,
@@ -329,7 +344,7 @@ impl WgpuBackend {
                     label: Some("frame_pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: &slot.msaa_view,
-                        resolve_target: Some(&slot.texture_view),
+                        resolve_target: Some(resolve_view),
                         ops: wgpu::Operations {
                             load: if segment_index == 0 {
                                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
@@ -401,6 +416,9 @@ impl WgpuBackend {
                         | DrawCommand::Text { .. }
                         | DrawCommand::Shader { .. } => {
                             if matches!(commands[i], DrawCommand::Text { .. }) {
+                                let (_, atlas_resource) = text_atlas
+                                    .as_ref()
+                                    .expect("text atlas initialized for text draws");
                                 let pipeline = self.ctx.blend_pipeline(
                                     commands[i].instance().kind_data[2],
                                     super::context::DrawPipelineSlot::Text,
@@ -433,7 +451,7 @@ impl WgpuBackend {
                 label: Some("clear_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &slot.msaa_view,
-                    resolve_target: Some(&slot.texture_view),
+                    resolve_target: Some(resolve_view),
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                         store: wgpu::StoreOp::Store,
@@ -446,7 +464,7 @@ impl WgpuBackend {
         let readback_buf = readback.then(|| slot.readback(device));
         if let Some(buffer) = readback_buf {
             encoder.copy_texture_to_buffer(
-                slot.texture.as_image_copy(),
+                resolve_texture.as_image_copy(),
                 wgpu::ImageCopyBuffer {
                     buffer,
                     layout: wgpu::ImageDataLayout {
