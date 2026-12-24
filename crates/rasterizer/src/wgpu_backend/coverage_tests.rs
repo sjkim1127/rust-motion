@@ -1106,6 +1106,15 @@ fn photo_filter_variants() -> Vec<FilterParams> {
             remove_jpeg_artifact: jpeg,
         });
     }
+    for (cell_size, seed) in [
+        (0.0, 0),
+        (2.0, 7),
+        (5.3, 0x8000_0001),
+        (17.0, 3),
+        (90.0, 11),
+    ] {
+        variants.push(FilterParams::Crystallize { cell_size, seed });
+    }
     variants
 }
 
@@ -1213,6 +1222,54 @@ fn gpu_facet_breaks_variance_ties_like_the_cpu() {
     }
 }
 
+/// A Crystallize cell whose point is off the canvas takes the mean of its
+/// pixels, which only shows where the content reaches the edges.
+#[test]
+fn gpu_crystallize_averages_cells_whose_point_is_off_the_canvas() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping Crystallize parity test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let cpu = crate::tiny_skia_backend::TinySkiaBackend::headless();
+    let config = FrameConfig::new(163, 107, 0, 30.0);
+    for (cell_size, seed) in [(9.0, 1), (23.0, 5), (64.5, 2), (80.0, 9), (400.0, 4)] {
+        let mut scene = filtered(SceneFilter::PhotoFilter(Box::new(
+            FilterParams::Crystallize { cell_size, seed },
+        )));
+        if let Some(SceneNode::Layer { children, .. }) = scene.nodes.first_mut() {
+            // The tiles stretched over the whole canvas.
+            *children = colour_tiles()
+                .into_iter()
+                .map(|node| match node {
+                    SceneNode::Rect {
+                        x, y, w, h, fill, ..
+                    } => SceneNode::Rect {
+                        x: x * 3.0,
+                        y: y * 2.0,
+                        w: w * 3.0,
+                        h: h * 2.0,
+                        fill,
+                        stroke: None,
+                        stroke_width: 0.0,
+                        corner_radius: 0.0,
+                    },
+                    other => other,
+                })
+                .collect();
+        }
+        let actual = gpu.render_frame(&scene, &config).unwrap();
+        let expected = cpu.render_frame(&scene, &config).unwrap();
+        let off = actual
+            .as_raw()
+            .iter()
+            .zip(expected.as_raw())
+            .filter(|(a, b)| a.abs_diff(**b) > 1)
+            .count();
+        assert_eq!(off, 0, "cell {cell_size}, seed {seed}: {off} bytes differ");
+    }
+}
+
 /// Relight's blur and the distance between its height samples grow with the
 /// canvas, and it samples the lighting beyond the edges of it.
 #[test]
@@ -1315,7 +1372,7 @@ fn photo_filters_that_still_use_the_cpu() {
             )
         })
         .collect();
-    assert_cpu_list(cases, &["Crystallize", "Extrude", "Lens Blur", "Oil Paint"]);
+    assert_cpu_list(cases, &["Extrude", "Lens Blur", "Oil Paint"]);
 }
 
 // Sample parameters, as in the filter tests of `rust-motion-algo`.

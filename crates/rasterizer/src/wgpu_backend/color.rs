@@ -8,7 +8,9 @@ use wgpu::util::DeviceExt;
 
 /// Every formula mirrors `tiny_skia_backend::filters`, which works on 8-bit
 /// premultiplied pixels and rounds after each filter.
-use crate::render_ir::photo_ops::{relight_values, SEPARABLE_BLUR_KIND, VARIABLE_BLUR_LEVELS};
+use crate::render_ir::photo_ops::{
+    crystallize_values, relight_values, SEPARABLE_BLUR_KIND, VARIABLE_BLUR_LEVELS,
+};
 
 const COLOR_WGSL: &str = r#"
 struct Size {
@@ -790,6 +792,8 @@ pub(crate) enum ColorKernel {
     Relight,
     /// Reduce Noise (`reduce_noise.wgsl`).
     ReduceNoise,
+    /// Crystallize (`crystallize.wgsl`).
+    Crystallize,
 }
 
 /// The settings and the blur of each level in the values of a variable blur,
@@ -847,6 +851,10 @@ pub(crate) struct ColorPipelines {
     relight_columns: wgpu::ComputePipeline,
     relight_shade: wgpu::ComputePipeline,
     reduce_noise: ReduceNoisePipelines,
+    /// The layout of Crystallize, which sums into a buffer.
+    crystallize_bind_group_layout: wgpu::BindGroupLayout,
+    crystallize_sum: wgpu::ComputePipeline,
+    crystallize_fill: wgpu::ComputePipeline,
 }
 
 impl ColorPipelines {
@@ -999,6 +1007,37 @@ impl ColorPipelines {
         let relight_columns = pipeline_with(&rows_layout, &relight_shader, "cs_columns");
         let relight_shade = pipeline_with(&sharpen_layout, &relight_shader, "cs_shade");
         let reduce_noise = ReduceNoisePipelines::new(device, cache, &level_layout, &sharpen_layout);
+        let crystallize_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("compute_crystallize_bgl"),
+                entries: &[
+                    entry(0, texture(flat)),
+                    entry(
+                        1,
+                        wgpu::BindingType::StorageTexture {
+                            access: wgpu::StorageTextureAccess::WriteOnly,
+                            format: RENDER_FORMAT,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                        },
+                    ),
+                    entry(2, buffer(wgpu::BufferBindingType::Uniform)),
+                    entry(
+                        3,
+                        buffer(wgpu::BufferBindingType::Storage { read_only: true }),
+                    ),
+                    entry(
+                        4,
+                        buffer(wgpu::BufferBindingType::Storage { read_only: false }),
+                    ),
+                ],
+            });
+        let crystallize_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rust_motion_crystallize_shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("crystallize.wgsl").into()),
+        });
+        let crystallize_layout = pipeline_layout(&crystallize_bind_group_layout);
+        let crystallize_sum = pipeline_with(&crystallize_layout, &crystallize_shader, "cs_sum");
+        let crystallize_fill = pipeline_with(&crystallize_layout, &crystallize_shader, "cs_fill");
         let channel_table = pipeline(&shader, "cs_channel_table");
         let point_color = pipeline(&shader, "cs_point_color");
         let photo_layout = pipeline_layout(&bind_group_layout);
@@ -1033,6 +1072,9 @@ impl ColorPipelines {
             relight_columns,
             relight_shade,
             reduce_noise,
+            crystallize_bind_group_layout,
+            crystallize_sum,
+            crystallize_fill,
         }
     }
 }
@@ -1259,6 +1301,53 @@ impl WgpuBackend {
                     ),
                     squares,
                 );
+                return;
+            }
+            ColorKernel::Crystallize => {
+                let (values, cells) = crystallize_values(values, width, height);
+                let storage = buffer(
+                    "compute_crystallize_values",
+                    bytemuck_cast(&values),
+                    wgpu::BufferUsages::STORAGE,
+                );
+                // Nine words for each cell, which start at zero.
+                let sums = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("compute_crystallize_sums"),
+                    size: u64::from(cells) * 9 * 4,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                });
+                let bind_group = || {
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("compute_crystallize_bg"),
+                        layout: &pipelines.crystallize_bind_group_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(src_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(dst_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: uniforms.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: storage.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 4,
+                                resource: sums.as_entire_binding(),
+                            },
+                        ],
+                    })
+                };
+                for pipeline in [&pipelines.crystallize_sum, &pipelines.crystallize_fill] {
+                    dispatch_groups(pipeline, bind_group(), squares);
+                }
                 return;
             }
             ColorKernel::ReduceNoise => {

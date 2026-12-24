@@ -290,6 +290,39 @@ fn reduce_noise(
     ])
 }
 
+/// The kind of Crystallize (`crystallize.wgsl`): `[kind, cell, seed halves]`.
+pub(crate) const CRYSTALLIZE_KIND: f32 = 47.0;
+
+fn crystallize(cell_size: f32, seed: u32) -> Option<Vec<f32>> {
+    let cell = cell_size.max(2.0);
+    if cell > MAX_BLUR_REACH as f32 {
+        return None;
+    }
+    let mut values = vec![CRYSTALLIZE_KIND, cell];
+    values.extend(seed_halves(seed));
+    Some(values)
+}
+
+/// What `crystallize.wgsl` reads for a `width` × `height` canvas: `[0, cell,
+/// seed halves, columns, rows, cell of every column of pixels, cell of every
+/// row]`, and the number of cells whose sums it needs.
+pub(crate) fn crystallize_values(values: &[f32], width: u32, height: u32) -> (Vec<f32>, u32) {
+    let cell = values.get(1).copied().unwrap_or(2.0);
+    // The cell a pixel's centre lies in, divided as the CPU divides.
+    let home = |x: u32| ((x as f32 + 0.5) / cell).floor();
+    let columns = (width as f32 / cell).floor();
+    let rows = (height as f32 / cell).floor();
+    // The zero is read at run time to keep the shader compiler from fusing
+    // the CPU's `f32` operations.
+    let mut all = vec![0.0, cell];
+    all.extend(values.iter().skip(2).take(2));
+    all.extend([columns, rows]);
+    all.extend((0..width).map(home));
+    all.extend((0..height).map(home));
+    let cells = 4 * (columns as u32 + 3 + rows as u32 + 3);
+    (all, cells)
+}
+
 /// The widest histogram window; Photoshop's dialogs stop at 500.
 const MAX_WINDOW_REACH: f32 = 1000.0;
 
@@ -423,6 +456,7 @@ pub(crate) fn encode_photo_filter(params: &FilterParams) -> Option<Vec<f32>> {
         }
         FilterParams::FindEdges => vec![4.0],
         FilterParams::Facet => facet(),
+        FilterParams::Crystallize { cell_size, seed } => crystallize(cell_size, seed)?,
         FilterParams::ReduceNoise {
             strength,
             preserve_details,
