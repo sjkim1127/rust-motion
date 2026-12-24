@@ -4,8 +4,9 @@
 //! the formulas of `rust_motion_algo`, which measures everything against the canvas.
 
 use rust_motion_algo::{
-    blur_weights, DiffuseMode, Distribution, FilterParams, HsbModel, MezzotintType, PolarMode,
-    RippleSize, SpherizeMode, UndefinedAreas, WaveType, ZigZagStyle,
+    blur_weights, motion_blur_taps, DiffuseMode, Distribution, FilterParams, HsbModel,
+    MezzotintType, PolarMode, Preserve, RippleSize, SpherizeMode, UndefinedAreas, WaveType,
+    ZigZagStyle,
 };
 
 fn edge_code(undefined: UndefinedAreas) -> f32 {
@@ -19,6 +20,38 @@ fn edge_code(undefined: UndefinedAreas) -> f32 {
 /// The kind of the two-pass blurs, whose values are
 /// `[kind, reach, weights..., sums of the preceding weights...]`.
 pub(crate) const SEPARABLE_BLUR_KIND: f32 = 24.0;
+
+/// The kind of Mosaic, a two-pass average over cells: `[kind, cell]`.
+pub(crate) const MOSAIC_KIND: f32 = 25.0;
+
+/// The kind of Minimum and Maximum: `[kind, is_maximum, reach, half widths...]`.
+pub(crate) const MORPHOLOGY_KIND: f32 = 26.0;
+
+/// The rows and columns of Minimum or Maximum. Rows and widths beyond
+/// [`MAX_BLUR_REACH`] lie outside any texture, so they are left out.
+fn morphology(radius: f32, preserve: Preserve, maximum: bool) -> Option<Vec<f32>> {
+    if !radius.is_finite() {
+        return None;
+    }
+    let radius = radius.max(0.0);
+    let limit = MAX_BLUR_REACH as f32;
+    let reach = match preserve {
+        Preserve::Squareness => radius.round(),
+        Preserve::Roundness => radius.floor(),
+    }
+    .min(limit);
+    let mut values = vec![MORPHOLOGY_KIND, f32::from(u8::from(maximum)), reach];
+    values.extend((0..=reach as u32).map(|dy| {
+        match preserve {
+            Preserve::Squareness => reach,
+            // As `rust_motion_algo` measures the disc.
+            Preserve::Roundness => ((radius * radius - (dy * dy) as f32).max(0.0).sqrt() + 1e-4)
+                .floor()
+                .min(limit),
+        }
+    }));
+    Some(values)
+}
 
 /// The widest blur the kernel takes: twice the largest texture side.
 const MAX_BLUR_REACH: usize = 32_768;
@@ -256,6 +289,21 @@ pub(crate) fn encode_photo_filter(params: &FilterParams) -> Option<Vec<f32>> {
             values
         }
         FilterParams::GaussianBlur { .. } | FilterParams::BoxBlur { .. } => separable_blur(params)?,
+        FilterParams::Mosaic { cell_size } if cell_size.is_finite() => vec![
+            MOSAIC_KIND,
+            cell_size.max(1.0).round().min(MAX_BLUR_REACH as f32),
+        ],
+        FilterParams::Minimum { radius, preserve } => morphology(radius, preserve, false)?,
+        FilterParams::Maximum { radius, preserve } => morphology(radius, preserve, true)?,
+        FilterParams::MotionBlur { angle, distance } => {
+            let taps = motion_blur_taps(angle, distance, MAX_BLUR_REACH as f32)?;
+            let mut values = vec![27.0, taps.len() as f32];
+            values.extend(
+                taps.into_iter()
+                    .flat_map(|(dx, dy, weight)| [dx as f32, dy as f32, weight]),
+            );
+            values
+        }
         _ => return None,
     };
     Some(values)

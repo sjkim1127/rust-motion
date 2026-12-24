@@ -1,9 +1,13 @@
-// Separable blurs in two passes: along the rows into a float texture, then
-// down the columns. The weights are those of `rust_motion_algo::blur_weights`;
-// samples beyond the canvas repeat its edge.
+// Filters in two passes: along the rows into a float texture, then down the
+// columns.
 //
-// `values` is `[kind, reach, weights[2 * reach + 1], sums[2 * reach + 2]]`,
-// where `sums[i]` is the total of the weights before `weights[i]`.
+// The blurs use the weights of `rust_motion_algo::blur_weights`, and samples
+// beyond the canvas repeat its edge: `values` is
+// `[kind, reach, weights[2 * reach + 1], sums[2 * reach + 2]]`, where `sums[i]`
+// is the total of the weights before `weights[i]`.
+//
+// Mosaic averages square cells laid from the top left corner: `values` is
+// `[kind, cell]`.
 
 struct Size {
     width: u32,
@@ -82,19 +86,59 @@ fn cs_rows(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(rows_tex, p, convolve(p, vec2<i32>(1, 0), i32(size.width), true));
 }
 
+// Unpremultiplies a mean, quantizes it like the CPU surface and premultiplies
+// it again in integers.
+fn store_mean(p: vec2<i32>, sum: vec4<f32>) {
+    var color = vec3<f32>(0.0);
+    if sum.a > 1e-7 {
+        color = sum.rgb / sum.a;
+    }
+    let straight = clamp(vec4<f32>(color, sum.a), vec4<f32>(0.0), vec4<f32>(1.0));
+    let q = vec4<u32>(floor(straight * 255.0 + 0.5));
+    let rgb = (q.rgb * q.a + vec3<u32>(127u)) / 255u;
+    textureStore(dst_tex, p, vec4<f32>(vec3<f32>(rgb), f32(q.a)) / 255.0);
+}
+
+// The part of the cell holding `at` that lies on a line of `length` texels.
+fn cell_of(at: i32, length: i32) -> vec2<i32> {
+    let cell = i32(values[1]);
+    let start = at / cell * cell;
+    return vec2<i32>(start, min(start + cell, length));
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_cell_rows(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if gid.x >= size.width || gid.y >= size.height {
+        return;
+    }
+    let p = vec2<i32>(gid.xy);
+    let span = cell_of(p.x, i32(size.width));
+    var sum = vec4<f32>(0.0);
+    for (var x = span.x; x < span.y; x++) {
+        sum += premultiplied(vec2<i32>(x, p.y));
+    }
+    textureStore(rows_tex, p, sum / f32(span.y - span.x));
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_cell_columns(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if gid.x >= size.width || gid.y >= size.height {
+        return;
+    }
+    let p = vec2<i32>(gid.xy);
+    let span = cell_of(p.y, i32(size.height));
+    var sum = vec4<f32>(0.0);
+    for (var y = span.x; y < span.y; y++) {
+        sum += textureLoad(src_tex, vec2<i32>(p.x, y), 0);
+    }
+    store_mean(p, sum / f32(span.y - span.x));
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn cs_columns(@builtin(global_invocation_id) gid: vec3<u32>) {
     if gid.x >= size.width || gid.y >= size.height {
         return;
     }
     let p = vec2<i32>(gid.xy);
-    let sum = convolve(p, vec2<i32>(0, 1), i32(size.height), false);
-    var color = vec3<f32>(0.0);
-    if sum.a > 1e-7 {
-        color = sum.rgb / sum.a;
-    }
-    // Quantize the straight result like the CPU surface, then premultiply in integers.
-    let q = vec4<u32>(floor(clamp(vec4<f32>(color, sum.a), vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0 + 0.5));
-    let rgb = (q.rgb * q.a + vec3<u32>(127u)) / 255u;
-    textureStore(dst_tex, p, vec4<f32>(vec3<f32>(rgb), f32(q.a)) / 255.0);
+    store_mean(p, convolve(p, vec2<i32>(0, 1), i32(size.height), false));
 }

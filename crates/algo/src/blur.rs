@@ -497,17 +497,11 @@ fn motion_offsets(angle: f32, distance: f32) -> Vec<(f32, f32)> {
         .collect()
 }
 
-/// Motion blur: the mean of bilinear samples along a line centred on the pixel. The offsets are the
-/// same for every pixel, so their bilinear taps are merged once into a fixed kernel, which is
-/// applied tap by tap to whole rows of a premultiplied window (the same premultiplied mean the
-/// per-sample loop takes, summed in another order).
-pub(crate) fn motion(src: &Image, out: Rect, ctx: &Ctx, angle: f32, distance: f32) -> Vec<f32> {
-    if distance.abs() < 0.5 {
-        return src.crop(out);
-    }
+/// The bilinear taps of [`motion_offsets`] merged into one kernel of (dx, dy, weight), in the
+/// order first seen.
+fn merged_motion_taps(angle: f32, distance: f32) -> Vec<(i32, i32, f32)> {
     let offs = motion_offsets(angle, distance);
     let k = 1.0 / offs.len() as f32;
-    // Merged taps (dx, dy, weight), in the order first seen.
     let mut taps: Vec<(i32, i32, f32)> = Vec::new();
     let mut slot = std::collections::HashMap::new();
     for &(ox, oy) in &offs {
@@ -530,6 +524,37 @@ pub(crate) fn motion(src: &Image, out: Rect, ctx: &Ctx, angle: f32, distance: f3
             taps[i].2 += w * k;
         }
     }
+    taps
+}
+
+/// The kernel Motion Blur applies, as taps of `(dx, dy, weight)` on the premultiplied image with
+/// samples beyond it repeating its edge. A distance under half a pixel leaves the image as it is,
+/// which is the single tap of weight one.
+///
+/// Returns `None` for a non-finite angle or distance and for a distance over `max_distance`.
+pub fn motion_blur_taps(
+    angle: f32,
+    distance: f32,
+    max_distance: f32,
+) -> Option<Vec<(i32, i32, f32)>> {
+    if !angle.is_finite() || !distance.is_finite() || distance.abs() > max_distance {
+        return None;
+    }
+    if distance.abs() < 0.5 {
+        return Some(vec![(0, 0, 1.0)]);
+    }
+    Some(merged_motion_taps(angle, distance))
+}
+
+/// Motion blur: the mean of bilinear samples along a line centred on the pixel. The offsets are the
+/// same for every pixel, so their bilinear taps are merged once into a fixed kernel, which is
+/// applied tap by tap to whole rows of a premultiplied window (the same premultiplied mean the
+/// per-sample loop takes, summed in another order).
+pub(crate) fn motion(src: &Image, out: Rect, ctx: &Ctx, angle: f32, distance: f32) -> Vec<f32> {
+    if distance.abs() < 0.5 {
+        return src.crop(out);
+    }
+    let taps = merged_motion_taps(angle, distance);
     let reach = taps
         .iter()
         .map(|t| t.0.abs().max(t.1.abs()))

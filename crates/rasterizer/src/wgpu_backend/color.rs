@@ -672,6 +672,10 @@ pub(crate) enum ColorKernel {
     PhotoFilter,
     /// The two-pass blur of `separable.wgsl`.
     SeparableBlur,
+    /// The two-pass Mosaic of `separable.wgsl`.
+    Mosaic,
+    /// Minimum and Maximum (`morphology.wgsl`).
+    Morphology,
 }
 
 pub(crate) struct ColorPipelines {
@@ -683,6 +687,13 @@ pub(crate) struct ColorPipelines {
     rows_bind_group_layout: wgpu::BindGroupLayout,
     blur_rows: wgpu::ComputePipeline,
     blur_columns: wgpu::ComputePipeline,
+    cell_rows: wgpu::ComputePipeline,
+    cell_columns: wgpu::ComputePipeline,
+    /// The layout of the pass that reads every level of the morphology texture.
+    levels_bind_group_layout: wgpu::BindGroupLayout,
+    straight: wgpu::ComputePipeline,
+    widen: wgpu::ComputePipeline,
+    extreme: wgpu::ComputePipeline,
 }
 
 impl ColorPipelines {
@@ -702,7 +713,7 @@ impl ColorPipelines {
             has_dynamic_offset: false,
             min_binding_size: None,
         };
-        let bind_group_layout_writing = |format| {
+        let bind_group_layout_writing = |format, view_dimension| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("compute_color_bgl"),
                 entries: &[
@@ -710,7 +721,7 @@ impl ColorPipelines {
                         0,
                         wgpu::BindingType::Texture {
                             multisampled: false,
-                            view_dimension: wgpu::TextureViewDimension::D2,
+                            view_dimension,
                             sample_type: wgpu::TextureSampleType::Float { filterable: false },
                         },
                     ),
@@ -730,8 +741,11 @@ impl ColorPipelines {
                 ],
             })
         };
-        let bind_group_layout = bind_group_layout_writing(RENDER_FORMAT);
-        let rows_bind_group_layout = bind_group_layout_writing(ROWS_FORMAT);
+        let flat = wgpu::TextureViewDimension::D2;
+        let bind_group_layout = bind_group_layout_writing(RENDER_FORMAT, flat);
+        let rows_bind_group_layout = bind_group_layout_writing(ROWS_FORMAT, flat);
+        let levels_bind_group_layout =
+            bind_group_layout_writing(RENDER_FORMAT, wgpu::TextureViewDimension::D2Array);
         let pipeline_layout = |bind_group_layout| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("compute_color_pipeline_layout"),
@@ -741,6 +755,7 @@ impl ColorPipelines {
         };
         let layout = pipeline_layout(&bind_group_layout);
         let rows_layout = pipeline_layout(&rows_bind_group_layout);
+        let levels_layout = pipeline_layout(&levels_bind_group_layout);
         let photo_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rust_motion_photo_shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("photo.wgsl").into()),
@@ -762,6 +777,15 @@ impl ColorPipelines {
         let pipeline = |module, entry_point| pipeline_with(&layout, module, entry_point);
         let blur_rows = pipeline_with(&rows_layout, &blur_shader, "cs_rows");
         let blur_columns = pipeline(&blur_shader, "cs_columns");
+        let cell_rows = pipeline_with(&rows_layout, &blur_shader, "cs_cell_rows");
+        let cell_columns = pipeline(&blur_shader, "cs_cell_columns");
+        let morphology_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rust_motion_morphology_shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("morphology.wgsl").into()),
+        });
+        let straight = pipeline(&morphology_shader, "cs_straight");
+        let widen = pipeline(&morphology_shader, "cs_widen");
+        let extreme = pipeline_with(&levels_layout, &morphology_shader, "cs_extreme");
         let channel_table = pipeline(&shader, "cs_channel_table");
         let point_color = pipeline(&shader, "cs_point_color");
         let photo = pipeline(&photo_shader, "cs_photo");
@@ -773,6 +797,12 @@ impl ColorPipelines {
             rows_bind_group_layout,
             blur_rows,
             blur_columns,
+            cell_rows,
+            cell_columns,
+            levels_bind_group_layout,
+            straight,
+            widen,
+            extreme,
         }
     }
 }
@@ -814,32 +844,7 @@ impl WgpuBackend {
             bytemuck_cast(values),
             wgpu::BufferUsages::STORAGE,
         );
-        let bind_group = |layout, src, dst| {
-            self.ctx
-                .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("compute_color_bg"),
-                    layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(src),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(dst),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: uniforms.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: storage.as_entire_binding(),
-                        },
-                    ],
-                })
-        };
+        let device = &self.ctx.device;
         let mut dispatch = |pipeline, bind_group: wgpu::BindGroup| {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("compute_color"),
@@ -853,7 +858,11 @@ impl WgpuBackend {
             ColorKernel::ChannelTable => &pipelines.channel_table,
             ColorKernel::PointColor => &pipelines.point_color,
             ColorKernel::PhotoFilter => &pipelines.photo,
-            ColorKernel::SeparableBlur => {
+            ColorKernel::SeparableBlur | ColorKernel::Mosaic => {
+                let (first, second) = match kernel {
+                    ColorKernel::Mosaic => (&pipelines.cell_rows, &pipelines.cell_columns),
+                    _ => (&pipelines.blur_rows, &pipelines.blur_columns),
+                };
                 let rows = self.ctx.device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("compute_blur_rows"),
                     size: wgpu::Extent3d {
@@ -871,19 +880,143 @@ impl WgpuBackend {
                 });
                 let rows = rows.create_view(&wgpu::TextureViewDescriptor::default());
                 dispatch(
-                    &pipelines.blur_rows,
-                    bind_group(&pipelines.rows_bind_group_layout, src_view, &rows),
+                    first,
+                    bind_group_for(
+                        device,
+                        &pipelines.rows_bind_group_layout,
+                        src_view,
+                        &rows,
+                        &uniforms,
+                        &storage,
+                    ),
                 );
                 dispatch(
-                    &pipelines.blur_columns,
-                    bind_group(&pipelines.bind_group_layout, &rows, dst_view),
+                    second,
+                    bind_group_for(
+                        device,
+                        &pipelines.bind_group_layout,
+                        &rows,
+                        dst_view,
+                        &uniforms,
+                        &storage,
+                    ),
+                );
+                return;
+            }
+            ColorKernel::Morphology => {
+                // The widest window, which the canvas cuts off.
+                let reach = values.get(2).copied().unwrap_or(0.0) as u32;
+                let widest = values.iter().skip(3).fold(0.0f32, |a, b| a.max(*b)) as u32;
+                debug_assert!(values.len() == reach as usize + 4);
+                let window = widest.saturating_mul(2).saturating_add(1).min(width);
+                let levels = window.max(1).ilog2() + 1;
+                let texture = self.ctx.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("compute_morphology_levels"),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: levels,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: RENDER_FORMAT,
+                    usage: wgpu::TextureUsages::STORAGE_BINDING
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                let level = |index| {
+                    texture.create_view(&wgpu::TextureViewDescriptor {
+                        dimension: Some(wgpu::TextureViewDimension::D2),
+                        base_array_layer: index,
+                        array_layer_count: Some(1),
+                        ..Default::default()
+                    })
+                };
+                let layout = &pipelines.bind_group_layout;
+                dispatch(
+                    &pipelines.straight,
+                    bind_group_for(device, layout, src_view, &level(0), &uniforms, &storage),
+                );
+                for index in 1..levels {
+                    let step = buffer(
+                        "compute_morphology_step",
+                        bytemuck_cast(&[[width, height, 1 << (index - 1), 0]]),
+                        wgpu::BufferUsages::UNIFORM,
+                    );
+                    dispatch(
+                        &pipelines.widen,
+                        bind_group_for(
+                            device,
+                            layout,
+                            &level(index - 1),
+                            &level(index),
+                            &step,
+                            &storage,
+                        ),
+                    );
+                }
+                let all = texture.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2Array),
+                    ..Default::default()
+                });
+                dispatch(
+                    &pipelines.extreme,
+                    bind_group_for(
+                        device,
+                        &pipelines.levels_bind_group_layout,
+                        &all,
+                        dst_view,
+                        &uniforms,
+                        &storage,
+                    ),
                 );
                 return;
             }
         };
         dispatch(
             pipeline,
-            bind_group(&pipelines.bind_group_layout, src_view, dst_view),
+            bind_group_for(
+                device,
+                &pipelines.bind_group_layout,
+                src_view,
+                dst_view,
+                &uniforms,
+                &storage,
+            ),
         );
     }
+}
+
+/// The four bindings every colour and filter kernel declares.
+fn bind_group_for(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    src: &wgpu::TextureView,
+    dst: &wgpu::TextureView,
+    size: &wgpu::Buffer,
+    values: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("compute_color_bg"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(src),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(dst),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: size.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: values.as_entire_binding(),
+            },
+        ],
+    })
 }

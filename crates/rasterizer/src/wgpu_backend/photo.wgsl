@@ -696,6 +696,18 @@ fn pointillize(p: vec2<i32>) -> vec4<f32> {
     return result;
 }
 
+// The mean along a line, as taps of `(dx, dy, weight)`.
+fn motion(p: vec2<i32>) -> vec4<f32> {
+    var sum = vec4<f32>(0.0);
+    let count = u32(values[1]);
+    for (var i = 0u; i < count; i++) {
+        let at = 2u + i * 3u;
+        let sample = clamped(p + vec2<i32>(i32(values[at]), i32(values[at + 1u])));
+        sum += vec4<f32>(sample.rgb * sample.a, sample.a) * values[at + 2u];
+    }
+    return unpremultiplied(sum);
+}
+
 fn filtered(p: vec2<i32>) -> vec4<f32> {
     let centre = vec2<f32>(p) + vec2<f32>(0.5);
     let half = vec2<f32>(canvas()) / 2.0;
@@ -726,6 +738,7 @@ fn filtered(p: vec2<i32>) -> vec4<f32> {
         case 21u: { return diffuse(p); }
         case 22u: { return trace_contour(p); }
         case 23u: { return pointillize(p); }
+        case 27u: { return motion(p); }
         default: { return texel(p); }
     }
 }

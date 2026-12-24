@@ -3,7 +3,7 @@
 use super::color::ColorKernel;
 use super::*;
 use crate::render_ir::color_ops::{CHANNEL_TABLE_LEN, POINT_OP_STRIDE};
-use crate::render_ir::photo_ops::SEPARABLE_BLUR_KIND;
+use crate::render_ir::photo_ops::{MORPHOLOGY_KIND, MOSAIC_KIND, SEPARABLE_BLUR_KIND};
 use crate::render_ir::{
     decode_lut3d_params, lower_scene_to_plan, shader_inline_opacity_supported, CapabilityFlags,
     ClearOp, ExecutionError, ExecutionPlan, ExecutionReport, ExecutorCapabilities, LowerOptions,
@@ -856,6 +856,15 @@ impl WgpuBackend {
                                     params.get(1).is_some_and(|reach| {
                                         params.len() == 4 * *reach as usize + 5
                                     }),
+                                ),
+                                _ if params.first() == Some(&MOSAIC_KIND) => {
+                                    (ColorKernel::Mosaic, params.len() == 2)
+                                }
+                                _ if params.first() == Some(&MORPHOLOGY_KIND) => (
+                                    ColorKernel::Morphology,
+                                    params
+                                        .get(2)
+                                        .is_some_and(|reach| params.len() == *reach as usize + 4),
                                 ),
                                 _ => (ColorKernel::PhotoFilter, !params.is_empty()),
                             };

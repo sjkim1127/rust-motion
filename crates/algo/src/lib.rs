@@ -103,7 +103,7 @@ pub mod wideangle;
 pub use artistic::{
     GalleryEffect, GalleryFilter, GalleryParam, GalleryParamKind, GALLERY_CATEGORIES,
 };
-pub use blur::blur_weights;
+pub use blur::{blur_weights, motion_blur_taps};
 pub use image::{Edge, Image};
 pub use params_ext::*;
 

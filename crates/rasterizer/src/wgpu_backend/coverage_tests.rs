@@ -761,6 +761,18 @@ fn photo_filter_variants() -> Vec<FilterParams> {
         variants.push(FilterParams::GaussianBlur { radius });
         variants.push(FilterParams::BoxBlur { radius });
     }
+    for (angle, distance) in [(0.0, 0.2), (-57.0, 24.0), (90.0, 150.0)] {
+        variants.push(FilterParams::MotionBlur { angle, distance });
+    }
+    for cell_size in [1.0, 7.4, 23.0, 1000.0] {
+        variants.push(FilterParams::Mosaic { cell_size });
+    }
+    for preserve in [Preserve::Squareness, Preserve::Roundness] {
+        for radius in [0.0, 6.7, 17.0, 500.0] {
+            variants.push(FilterParams::Minimum { radius, preserve });
+            variants.push(FilterParams::Maximum { radius, preserve });
+        }
+    }
     for mode in [DiffuseMode::DarkenOnly, DiffuseMode::LightenOnly] {
         variants.push(FilterParams::Diffuse {
             mode,
@@ -873,11 +885,7 @@ fn photo_filters_that_still_use_the_cpu() {
             "Lens Blur",
             "Lens Flare",
             "Lighting Effects",
-            "Maximum",
             "Median",
-            "Minimum",
-            "Mosaic",
-            "Motion Blur",
             "Oil Paint",
             "Path Blur",
             "Radial Blur",
