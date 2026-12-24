@@ -15,6 +15,8 @@ pub(crate) mod types;
 pub(crate) mod vfx_compute;
 
 #[cfg(test)]
+mod coverage_tests;
+#[cfg(test)]
 mod sandbox_tests;
 #[cfg(test)]
 mod tests;
