@@ -220,8 +220,10 @@ pub(crate) enum DrawCommand {
     Video {
         instance: GpuInstance,
         src: String,
+        /// Source time, after any time remap.
         time: f64,
         looped: bool,
+        interpolation: crate::time_remap::FrameInterpolationMode,
         fit: ImageFit,
     },
     Lottie {

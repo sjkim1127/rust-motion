@@ -3,6 +3,9 @@
 use crate::backend::RasterError;
 use crate::image_cache::ImageCache;
 use crate::scene::ImageFit;
+use crate::security::MediaSecurityPolicy;
+use crate::time_remap::{FrameInterpolationMode, OpticalFlowEngine};
+use crate::video_cache::VideoFrameCache;
 use image::{imageops, RgbaImage};
 use std::sync::Arc;
 use tiny_skia::{IntSize, Pixmap, PixmapPaint, Transform};
@@ -15,6 +18,53 @@ pub(crate) fn rounded_dimension(value: f32) -> u32 {
     } else {
         value.round().clamp(1.0, u32::MAX as f32) as u32
     }
+}
+
+/// The picture a video node shows at `time`, its source time after any time
+/// remap. Frame blending and pixel motion mix the two samples around it.
+pub(crate) fn video_picture(
+    videos: &VideoFrameCache,
+    src: &str,
+    time: f64,
+    interpolation: FrameInterpolationMode,
+    sampling_fps: f64,
+    looped: bool,
+    security: &MediaSecurityPolicy,
+) -> Result<Arc<RgbaImage>, RasterError> {
+    let load = |time| videos.load_with_policy(src, time, sampling_fps, looped, security);
+    if interpolation == FrameInterpolationMode::FrameRepeat {
+        return load(time);
+    }
+    let exact_frame = time * sampling_fps;
+    let f0 = exact_frame.floor();
+    let alpha = (exact_frame - f0) as f32;
+    let t0 = f0 / sampling_fps;
+    let t1 = (f0 + 1.0) / sampling_fps;
+
+    let img0 = load(t0)?;
+    if alpha <= 0.001 {
+        return Ok(img0);
+    }
+    let img1 = load(t1)?;
+    if alpha >= 0.999 {
+        return Ok(img1);
+    }
+
+    let as_pixmap = |image: &RgbaImage| {
+        IntSize::from_wh(image.width(), image.height())
+            .and_then(|size| Pixmap::from_vec(image.as_raw().clone(), size))
+    };
+    let (Some(px0), Some(px1)) = (as_pixmap(&img0), as_pixmap(&img1)) else {
+        return Ok(img0);
+    };
+    let interpolated = OpticalFlowEngine::interpolate_frames(&px0, &px1, alpha, interpolation)
+        .ok()
+        .and_then(|mixed| {
+            RgbaImage::from_raw(mixed.width(), mixed.height(), mixed.take()).map(Arc::new)
+        });
+    // Frames of one video share a size; if they ever do not, show the nearer
+    // source frame instead of mixing unrelated pixel coordinates.
+    Ok(interpolated.unwrap_or(if alpha < 0.5 { img0 } else { img1 }))
 }
 
 /// Draws a still image, keeping its resized form for later frames.

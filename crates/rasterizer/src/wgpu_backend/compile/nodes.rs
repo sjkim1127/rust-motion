@@ -396,13 +396,15 @@ pub(crate) fn compile_nodes(
                 h,
                 fit,
                 opacity: node_opacity,
-                ..
+                interpolation,
+                time_remap,
             } => {
+                let time = time_remap.as_ref().map_or(*time, |curve| curve.eval(*time));
                 if ![*x, *y, *w, *h, *node_opacity]
                     .iter()
                     .all(|value| value.is_finite())
                     || !time.is_finite()
-                    || *time < 0.0
+                    || time < 0.0
                 {
                     return None;
                 }
@@ -418,8 +420,9 @@ pub(crate) fn compile_nodes(
                 output.push(DrawCommand::Video {
                     instance,
                     src: src.clone(),
-                    time: *time,
+                    time,
                     looped: *looped,
+                    interpolation: *interpolation,
                     fit: *fit,
                 });
             }

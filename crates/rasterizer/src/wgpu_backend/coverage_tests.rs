@@ -3760,3 +3760,46 @@ fn gifs_past_their_end_or_reversed_match_the_cpu() {
         );
     }
 }
+
+/// A retimed or frame-blended video shows the same frame on both backends.
+#[test]
+fn retimed_and_blended_videos_match_the_cpu() {
+    use crate::time_remap::FrameInterpolationMode::{FrameBlend, FrameRepeat, PixelMotion};
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping coverage test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let source = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/h264_64x48_10fps.mp4"
+    );
+    let mut remap = crate::time_remap::TimeRemapCurve::new();
+    remap.add_point(0.0, 0.5).add_point(1.0, 0.9);
+
+    // At 30 fps, 8.5 frames lies between samples of two different source frames.
+    for (time, interpolation, time_remap) in [
+        (0.0, FrameRepeat, Some(remap)),
+        (8.5 / 30.0, FrameBlend, None),
+        (8.5 / 30.0, PixelMotion, None),
+    ] {
+        let video = SceneNode::Video {
+            src: source.to_string(),
+            time,
+            looped: false,
+            x: 20.0,
+            y: 20.0,
+            w: 64.0,
+            h: 48.0,
+            fit: crate::scene::ImageFit::Fill,
+            opacity: 1.0,
+            interpolation,
+            time_remap: time_remap.clone(),
+        };
+        assert_eq!(
+            bytes_apart(&gpu, vec![video], 2),
+            Some(0),
+            "{interpolation:?} with remap {time_remap:?}"
+        );
+    }
+}
