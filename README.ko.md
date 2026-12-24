@@ -20,8 +20,8 @@
 <p align="center">
   <a href="https://github.com/rust-motion/rust-motion/actions/workflows/ci.yml"><img src="https://github.com/rust-motion/rust-motion/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="#라이선스"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-4ec9b0?style=flat-square" alt="License" /></a>
-  <img src="https://img.shields.io/badge/version-1.3.0-6c63ff?style=flat-square" alt="Version 1.3.0" />
-  <a href="docs/specifications/stability.md"><img src="https://img.shields.io/badge/API-SemVer%201.x-22c55e?style=flat-square" alt="SemVer 1.x" /></a>
+  <img src="https://img.shields.io/badge/version-2.0.0-6c63ff?style=flat-square" alt="Version 2.0.0" />
+  <a href="docs/specifications/stability.md"><img src="https://img.shields.io/badge/API-SemVer%202.x-22c55e?style=flat-square" alt="SemVer 2.x" /></a>
 </p>
 
 <p align="center">
@@ -64,7 +64,7 @@ Rust Motion은 Remotion을 그대로 대체하는 제품이 아닙니다. 두 �
 
 ## 상태
 
-Rust Motion은 [SemVer 1.x](docs/specifications/stability.md)를 따릅니다.
+Rust Motion은 [SemVer 2.x](docs/specifications/stability.md)를 따릅니다.
 
 **안정(Stable):** `Scene` / `SceneNode` 타입, `SceneEmitter`와 시간 컨테이너(`SceneSequence`, `SceneSeries`, `SceneLoop`, `SceneTransitionSeries`), 프로젝트 스키마, 렌더러 API, CLI 명령 `render`, `render-project`, `validate`, `inspect`, `doctor`, `probe`, `serve`, 그리고 Python 바인딩.
 
@@ -92,8 +92,6 @@ cargo install --locked rust-motion-cli
 # Homebrew (macOS, Linux x86-64)
 brew install rust-motion/tap/rust-motion
 ```
-
-> **1.3.0에는 아직 없습니다:** `--codec lossless`, `rust-motion remotion`, `rust-motion vector`, 폰트 폴백 목록은 `main`에 있으며 다음 릴리스에 포함됩니다. 지금 쓰려면 소스에서 빌드하세요: `cargo install --locked --git https://github.com/rust-motion/rust-motion rust-motion-cli`.
 
 ### 라이브러리
 

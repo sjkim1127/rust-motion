@@ -28,7 +28,7 @@ body:
     attributes:
       label: rust-motion version
       description: Output of `rust-motion --version`, or the crate / package version.
-      placeholder: "1.3.0"
+      placeholder: "2.0.0"
     validations:
       required: true
   - type: dropdown

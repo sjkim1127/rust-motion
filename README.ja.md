@@ -20,8 +20,8 @@
 <p align="center">
   <a href="https://github.com/rust-motion/rust-motion/actions/workflows/ci.yml"><img src="https://github.com/rust-motion/rust-motion/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="#ライセンス"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-4ec9b0?style=flat-square" alt="License" /></a>
-  <img src="https://img.shields.io/badge/version-1.3.0-6c63ff?style=flat-square" alt="Version 1.3.0" />
-  <a href="docs/specifications/stability.md"><img src="https://img.shields.io/badge/API-SemVer%201.x-22c55e?style=flat-square" alt="SemVer 1.x" /></a>
+  <img src="https://img.shields.io/badge/version-2.0.0-6c63ff?style=flat-square" alt="Version 2.0.0" />
+  <a href="docs/specifications/stability.md"><img src="https://img.shields.io/badge/API-SemVer%202.x-22c55e?style=flat-square" alt="SemVer 2.x" /></a>
 </p>
 
 <p align="center">
@@ -64,7 +64,7 @@ Rust Motion は Remotion の完全な代替ではありません。両者は異�
 
 ## ステータス
 
-Rust Motion は [SemVer 1.x](docs/specifications/stability.md) に従います。
+Rust Motion は [SemVer 2.x](docs/specifications/stability.md) に従います。
 
 **安定(Stable):** `Scene` / `SceneNode` 型、`SceneEmitter` と時間コンテナ(`SceneSequence`、`SceneSeries`、`SceneLoop`、`SceneTransitionSeries`)、プロジェクトスキーマ、レンダラ API、CLI コマンド `render`、`render-project`、`validate`、`inspect`、`doctor`、`probe`、`serve`、そして Python のバインディング。
 
@@ -92,8 +92,6 @@ cargo install --locked rust-motion-cli
 # Homebrew (macOS, Linux x86-64)
 brew install rust-motion/tap/rust-motion
 ```
-
-> **1.3.0 にはまだ含まれていません:** `--codec lossless`、`rust-motion remotion`、`rust-motion vector`、フォントのフォールバックリストは `main` にあり、次のリリースに含まれます。今すぐ使うにはソースからビルドしてください: `cargo install --locked --git https://github.com/rust-motion/rust-motion rust-motion-cli`。
 
 ### ライブラリ
 
