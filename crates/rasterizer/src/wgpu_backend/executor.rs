@@ -13,12 +13,12 @@ use crate::render_ir::{
     ClearOp, ExecutionError, ExecutionPlan, ExecutionReport, ExecutorCapabilities, LowerOptions,
     PassId, PassOp, PixelFormat, RenderExecutor, ResourceId, DISPLACEMENT_HEADER_LEN,
     KERNEL_APPLY_MASK, KERNEL_CHANNEL_TABLE, KERNEL_CHROMATIC_ABERRATION, KERNEL_COLOR_MATRIX,
-    KERNEL_DISPLACEMENT_MAP, KERNEL_DISTORT, KERNEL_FILM_GRAIN, KERNEL_GAUSSIAN_BLUR,
-    KERNEL_HALATION_BLEND, KERNEL_HALATION_BLUR, KERNEL_HALATION_EXTRACT, KERNEL_LENS_CORRECTION,
-    KERNEL_LUT_3D, KERNEL_MOTION_BLUR, KERNEL_OPTICAL_GLOW_ACC, KERNEL_OPTICAL_GLOW_BLEND,
+    KERNEL_DISPLACEMENT_MAP, KERNEL_DISTORT, KERNEL_FILM_GRAIN, KERNEL_HALATION_BLEND,
+    KERNEL_HALATION_BLUR, KERNEL_HALATION_EXTRACT, KERNEL_LENS_CORRECTION, KERNEL_LUT_3D,
+    KERNEL_MOTION_BLUR, KERNEL_OPTICAL_GLOW_ACC, KERNEL_OPTICAL_GLOW_BLEND,
     KERNEL_OPTICAL_GLOW_EXTRACT, KERNEL_PHOTO_FILTER, KERNEL_POINT_COLOR, KERNEL_RADIAL_BLUR,
     KERNEL_RESAMPLE, KERNEL_SEPARABLE_BOX_BLUR_H, KERNEL_SEPARABLE_BOX_BLUR_V, KERNEL_SHADOW_TINT,
-    KERNEL_SHARPEN_COMBINE, KERNEL_SURFACE_BLUR, RESAMPLE_MODE_BILINEAR,
+    RESAMPLE_MODE_BILINEAR,
 };
 use crate::scene::Color;
 use tiny_skia::Pixmap;
@@ -580,9 +580,6 @@ impl WgpuBackend {
                             | KERNEL_SHADOW_TINT
                             | KERNEL_CHROMATIC_ABERRATION
                             | KERNEL_DISTORT
-                            | KERNEL_GAUSSIAN_BLUR
-                            | KERNEL_SHARPEN_COMBINE
-                            | KERNEL_SURFACE_BLUR
                             | KERNEL_RADIAL_BLUR
                             | KERNEL_MOTION_BLUR
                             | KERNEL_LENS_CORRECTION
@@ -728,78 +725,6 @@ impl WgpuBackend {
                             self.encode_distort_compute(
                                 &mut encoder,
                                 &src_surf.view,
-                                &dst_surf.view,
-                                src_surf.width,
-                                src_surf.height,
-                                mode,
-                                p0,
-                                p1,
-                            );
-                        }
-                        KERNEL_GAUSSIAN_BLUR => {
-                            let sigma = params.first().copied().unwrap_or(0.0).max(0.0);
-                            let vertical = params.get(1).copied().unwrap_or(0.0) >= 0.5;
-                            self.encode_gaussian_blur_compute(
-                                &mut encoder,
-                                &src_surf.view,
-                                &dst_surf.view,
-                                src_surf.width,
-                                src_surf.height,
-                                sigma,
-                                vertical,
-                            );
-                        }
-                        KERNEL_SURFACE_BLUR => {
-                            let radius =
-                                params.first().copied().unwrap_or(0.0).max(0.0).round() as u32;
-                            let threshold = params.get(1).copied().unwrap_or(1e-4).max(1e-4);
-                            self.encode_surface_blur_compute(
-                                &mut encoder,
-                                &src_surf.view,
-                                &dst_surf.view,
-                                src_surf.width,
-                                src_surf.height,
-                                radius,
-                                threshold,
-                            );
-                        }
-                        KERNEL_SHARPEN_COMBINE => {
-                            let blur_id = pass.reads.get(1).copied().ok_or_else(|| {
-                                ExecutionError::SubmissionFailed {
-                                    pass: pid,
-                                    reason: "sharpen_combine requires a blurred read resource"
-                                        .into(),
-                                }
-                            })?;
-                            let Some(Surface::GpuTexture(blur_surf)) = surfaces.get(&blur_id)
-                            else {
-                                return Err(ExecutionError::SubmissionFailed {
-                                    pass: pid,
-                                    reason: "sharpen_combine blur must be a color texture".into(),
-                                });
-                            };
-                            if blur_surf.width != dst_surf.width
-                                || blur_surf.height != dst_surf.height
-                            {
-                                return Err(ExecutionError::SubmissionFailed {
-                                    pass: pid,
-                                    reason:
-                                        "sharpen_combine blur dimensions must match destination"
-                                            .into(),
-                                });
-                            }
-                            let mode = params
-                                .first()
-                                .copied()
-                                .unwrap_or(0.0)
-                                .round()
-                                .clamp(0.0, 2.0) as u32;
-                            let p0 = params.get(1).copied().unwrap_or(0.0);
-                            let p1 = params.get(2).copied().unwrap_or(0.0);
-                            self.encode_sharpen_combine_compute(
-                                &mut encoder,
-                                &src_surf.view,
-                                &blur_surf.view,
                                 &dst_surf.view,
                                 src_surf.width,
                                 src_surf.height,

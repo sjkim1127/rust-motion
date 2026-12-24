@@ -3718,6 +3718,7 @@ dependencies = [
  "rust-motion-aacenc",
  "rust-motion-affinity",
  "rust-motion-algo",
+ "rust-motion-cms",
  "rust-motion-color",
  "rust-motion-dng",
  "rust-motion-doc",

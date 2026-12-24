@@ -4,8 +4,9 @@
 //! backend-independent [`RenderGraph`] and [`ExecutionPlan`] without introducing
 //! any graphics-API types.
 
-use super::color_ops::{bake_channel_table, color_class, encode_point_ops, ColorClass};
-use super::photo_ops::{encode_photo_filter, matte_values};
+use super::color_ops::{
+    bake_channel_table, color_class, encode_point_ops, photo_values, ColorClass,
+};
 use super::types::*;
 use super::validate::{ExecutionPlan, GraphValidationError};
 use crate::backend::FrameConfig;
@@ -391,16 +392,6 @@ enum GpuLayerFilter {
         param0: f32,
         param1: f32,
     },
-    SurfaceBlur {
-        radius: u32,
-        threshold: f32,
-    },
-    Sharpen {
-        sigma: f32,
-        mode: f32,
-        param0: f32,
-        param1: f32,
-    },
     RadialBlur {
         amount: f32,
         spin: bool,
@@ -418,6 +409,12 @@ enum GpuLayerFilter {
         vignette: [f32; 3],
         tca: [f32; 2],
         center: [f32; 2],
+    },
+    /// Noise the size of the canvas, blended over the layer.
+    FractalNoise {
+        config: crate::vfx::FractalNoise,
+        opacity: f32,
+        blend_mode: BlendMode,
     },
     DisplacementMap {
         map_w: u32,
@@ -616,86 +613,6 @@ fn parse_gpu_layer_filters(
                     param1: len,
                 });
             }
-            SceneFilter::SurfaceBlur { radius, threshold }
-                if radius.is_finite()
-                    && (0.0..=16.0).contains(radius)
-                    && threshold.is_finite()
-                    && *threshold >= 0.0 =>
-            {
-                if !opts
-                    .capabilities
-                    .contains(CapabilityFlags::EXTENDED_KERNELS)
-                {
-                    return None;
-                }
-                let r = radius.round() as u32;
-                if r > 0 {
-                    compute_filters.push(GpuLayerFilter::SurfaceBlur {
-                        radius: r,
-                        threshold: (threshold.max(1.0) / 255.0) * 2.5,
-                    });
-                }
-            }
-            SceneFilter::UnsharpMask {
-                amount,
-                radius,
-                threshold,
-            } if amount.is_finite()
-                && radius.is_finite()
-                && (0.0..=24.0).contains(radius)
-                && threshold.is_finite() =>
-            {
-                if !opts
-                    .capabilities
-                    .contains(CapabilityFlags::EXTENDED_KERNELS)
-                {
-                    return None;
-                }
-                compute_filters.push(GpuLayerFilter::Sharpen {
-                    sigma: *radius,
-                    mode: SHARPEN_MODE_UNSHARP,
-                    param0: amount / 100.0,
-                    param1: threshold / 255.0,
-                });
-            }
-            SceneFilter::HighPass { radius }
-                if radius.is_finite() && *radius > 0.0 && *radius <= 24.0 =>
-            {
-                if !opts
-                    .capabilities
-                    .contains(CapabilityFlags::EXTENDED_KERNELS)
-                {
-                    return None;
-                }
-                compute_filters.push(GpuLayerFilter::Sharpen {
-                    sigma: *radius,
-                    mode: SHARPEN_MODE_HIGH_PASS,
-                    param0: 0.0,
-                    param1: 0.0,
-                });
-            }
-            SceneFilter::SmartSharpen {
-                amount,
-                radius,
-                reduce_noise,
-            } if amount.is_finite()
-                && radius.is_finite()
-                && (0.0..=24.0).contains(radius)
-                && reduce_noise.is_finite() =>
-            {
-                if !opts
-                    .capabilities
-                    .contains(CapabilityFlags::EXTENDED_KERNELS)
-                {
-                    return None;
-                }
-                compute_filters.push(GpuLayerFilter::Sharpen {
-                    sigma: *radius,
-                    mode: SHARPEN_MODE_SMART,
-                    param0: amount / 100.0,
-                    param1: (reduce_noise / 100.0).clamp(0.0, 1.0),
-                });
-            }
             SceneFilter::RadialBlur {
                 amount,
                 spin,
@@ -807,6 +724,51 @@ fn parse_gpu_layer_filters(
                     vignette: *vignette,
                     tca: *tca,
                     center: *center,
+                });
+            }
+            SceneFilter::FractalNoise {
+                noise_type,
+                fractal_type,
+                contrast,
+                brightness,
+                complexity,
+                scale_x,
+                scale_y,
+                evolution,
+                seed,
+                blend_mode,
+                opacity,
+            } if [
+                *contrast,
+                *brightness,
+                *scale_x,
+                *scale_y,
+                *evolution,
+                *opacity,
+            ]
+            .iter()
+            .all(|v| v.is_finite()) =>
+            {
+                if !opts.capabilities.contains(
+                    CapabilityFlags::PROCEDURAL_NOISE.union(CapabilityFlags::OFFSCREEN_COMPOSITE),
+                ) {
+                    return None;
+                }
+                gpu_blend_mode_code(*blend_mode)?;
+                compute_filters.push(GpuLayerFilter::FractalNoise {
+                    config: crate::vfx::FractalNoise {
+                        noise_type: *noise_type,
+                        fractal_type: *fractal_type,
+                        contrast: *contrast,
+                        brightness: *brightness,
+                        complexity: *complexity,
+                        scale_x: *scale_x,
+                        scale_y: *scale_y,
+                        evolution: *evolution,
+                        seed: *seed,
+                    },
+                    opacity: opacity.clamp(0.0, 1.0),
+                    blend_mode: *blend_mode,
                 });
             }
             SceneFilter::DisplacementMap {
@@ -943,10 +905,9 @@ fn parse_gpu_layer_filters(
                 f,
                 GpuLayerFilter::Color { .. }
                     | GpuLayerFilter::Lut3D(_)
-                    | GpuLayerFilter::SurfaceBlur { .. }
-                    | GpuLayerFilter::Sharpen { .. }
                     | GpuLayerFilter::OpticalGlow { .. }
                     | GpuLayerFilter::FilmEmulation { .. }
+                    | GpuLayerFilter::FractalNoise { .. }
             )
         })
         .unwrap_or(0);
@@ -1405,17 +1366,7 @@ fn gpu_offscreen_layer_parts<'a>(
             *params = match class {
                 ColorClass::Table => bake_channel_table(filters)?,
                 ColorClass::Point => encode_point_ops(filters),
-                ColorClass::Photo => match filters.first()? {
-                    SceneFilter::PhotoFilter(params) => encode_photo_filter(params)?,
-                    &SceneFilter::Matte { threshold, .. } => matte_values(threshold)?,
-                    &SceneFilter::SurfaceBlur { radius, threshold } => {
-                        encode_photo_filter(&rust_motion_algo::FilterParams::SurfaceBlur {
-                            radius,
-                            threshold,
-                        })?
-                    }
-                    _ => return None,
-                },
+                ColorClass::Photo => photo_values(filters.first()?)?,
             };
         }
     }
@@ -3135,6 +3086,97 @@ pub(crate) fn lower_scene_to_graph(
                                 cur_res = faded;
                                 cur_dep = p_fade;
                             }
+                            GpuLayerFilter::FractalNoise {
+                                config: noise,
+                                opacity,
+                                blend_mode,
+                            } => {
+                                let noise_res = graph.add_resource(color_output_desc(
+                                    ResourceId(next_res_id),
+                                    "fractal_noise_surface",
+                                    config.width,
+                                    config.height,
+                                    1,
+                                    ResourceLifetime::Transient,
+                                    TextureUsage::SAMPLED.union(TextureUsage::STORAGE),
+                                ));
+                                next_res_id += 1;
+                                let p_noise = PassId(next_pass_id);
+                                next_pass_id += 1;
+                                graph.add_pass(PassNode {
+                                    id: p_noise,
+                                    label: "fractal_noise".into(),
+                                    op: PassOp::FractalNoise {
+                                        config: noise,
+                                        origin: [0, 0],
+                                        size: [config.width, config.height],
+                                        transform: None,
+                                    },
+                                    reads: Vec::new(),
+                                    writes: vec![noise_res],
+                                    order_deps: Vec::new(),
+                                    required_capabilities: CapabilityFlags::PROCEDURAL_NOISE,
+                                });
+                                // The noise is blended over a copy of the layer.
+                                let noised = graph.add_resource(color_output_desc(
+                                    ResourceId(next_res_id),
+                                    "noised_layer",
+                                    config.width,
+                                    config.height,
+                                    msaa,
+                                    ResourceLifetime::Transient,
+                                    TextureUsage::SAMPLED,
+                                ));
+                                next_res_id += 1;
+                                let mut last = emit_scene_into(
+                                    &mut graph,
+                                    &[],
+                                    &[],
+                                    noised,
+                                    "noised_layer_clear",
+                                    config.width,
+                                    config.height,
+                                    msaa,
+                                    &mut next_res_id,
+                                    &mut next_pass_id,
+                                );
+                                for (label, source, opacity, blend_mode, ready) in [
+                                    (
+                                        "composite_noise_base",
+                                        cur_res,
+                                        1.0,
+                                        BlendMode::Normal,
+                                        cur_dep,
+                                    ),
+                                    (
+                                        "composite_noise_over",
+                                        noise_res,
+                                        opacity,
+                                        blend_mode,
+                                        p_noise,
+                                    ),
+                                ] {
+                                    let pass = PassId(next_pass_id);
+                                    next_pass_id += 1;
+                                    graph.add_pass(PassNode {
+                                        id: pass,
+                                        label: label.into(),
+                                        op: PassOp::Composite {
+                                            source,
+                                            opacity,
+                                            blend_mode,
+                                            region: None,
+                                        },
+                                        reads: vec![source, noised],
+                                        writes: vec![noised],
+                                        order_deps: vec![ready, last],
+                                        required_capabilities: CapabilityFlags::OFFSCREEN_COMPOSITE,
+                                    });
+                                    last = pass;
+                                }
+                                cur_res = noised;
+                                cur_dep = last;
+                            }
                             GpuLayerFilter::BoxBlur {
                                 radius,
                                 edge_repeat,
@@ -3296,132 +3338,6 @@ pub(crate) fn lower_scene_to_graph(
                                 });
                                 cur_res = dist_res;
                                 cur_dep = p_dist;
-                            }
-                            GpuLayerFilter::SurfaceBlur { radius, threshold } => {
-                                let sb_res = graph.add_resource(ResourceDesc {
-                                    id: ResourceId(next_res_id),
-                                    label: "surface_blur_out".into(),
-                                    width: config.width,
-                                    height: config.height,
-                                    format: PixelFormat::Rgba8Unorm,
-                                    color: ColorMetadata::srgb_premultiplied(),
-                                    sample_count: 1,
-                                    usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
-                                    lifetime: ResourceLifetime::Transient,
-                                });
-                                next_res_id += 1;
-                                let p_sb = PassId(next_pass_id);
-                                next_pass_id += 1;
-                                graph.add_pass(PassNode {
-                                    id: p_sb,
-                                    label: "compute_surface_blur".into(),
-                                    op: PassOp::Compute {
-                                        kernel: KERNEL_SURFACE_BLUR.into(),
-                                        workgroups: wg,
-                                        params: vec![radius as f32, threshold],
-                                    },
-                                    reads: vec![cur_res],
-                                    writes: vec![sb_res],
-                                    order_deps: vec![cur_dep],
-                                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                                });
-                                cur_res = sb_res;
-                                cur_dep = p_sb;
-                            }
-                            GpuLayerFilter::Sharpen {
-                                sigma,
-                                mode,
-                                param0,
-                                param1,
-                            } => {
-                                let (blur_res, blur_dep) = if sigma >= 0.05 {
-                                    let gh_res = graph.add_resource(ResourceDesc {
-                                        id: ResourceId(next_res_id),
-                                        label: "gauss_h".into(),
-                                        width: config.width,
-                                        height: config.height,
-                                        format: PixelFormat::Rgba8Unorm,
-                                        color: ColorMetadata::srgb_premultiplied(),
-                                        sample_count: 1,
-                                        usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
-                                        lifetime: ResourceLifetime::Transient,
-                                    });
-                                    next_res_id += 1;
-                                    let gv_res = graph.add_resource(ResourceDesc {
-                                        id: ResourceId(next_res_id),
-                                        label: "gauss_v".into(),
-                                        width: config.width,
-                                        height: config.height,
-                                        format: PixelFormat::Rgba8Unorm,
-                                        color: ColorMetadata::srgb_premultiplied(),
-                                        sample_count: 1,
-                                        usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
-                                        lifetime: ResourceLifetime::Transient,
-                                    });
-                                    next_res_id += 1;
-                                    let p_gh = PassId(next_pass_id);
-                                    next_pass_id += 1;
-                                    graph.add_pass(PassNode {
-                                        id: p_gh,
-                                        label: "compute_gaussian_h".into(),
-                                        op: PassOp::Compute {
-                                            kernel: KERNEL_GAUSSIAN_BLUR.into(),
-                                            workgroups: wg,
-                                            params: vec![sigma, 0.0],
-                                        },
-                                        reads: vec![cur_res],
-                                        writes: vec![gh_res],
-                                        order_deps: vec![cur_dep],
-                                        required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                                    });
-                                    let p_gv = PassId(next_pass_id);
-                                    next_pass_id += 1;
-                                    graph.add_pass(PassNode {
-                                        id: p_gv,
-                                        label: "compute_gaussian_v".into(),
-                                        op: PassOp::Compute {
-                                            kernel: KERNEL_GAUSSIAN_BLUR.into(),
-                                            workgroups: wg,
-                                            params: vec![sigma, 1.0],
-                                        },
-                                        reads: vec![gh_res],
-                                        writes: vec![gv_res],
-                                        order_deps: vec![p_gh],
-                                        required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                                    });
-                                    (gv_res, p_gv)
-                                } else {
-                                    (cur_res, cur_dep)
-                                };
-                                let sh_res = graph.add_resource(ResourceDesc {
-                                    id: ResourceId(next_res_id),
-                                    label: "sharpen_out".into(),
-                                    width: config.width,
-                                    height: config.height,
-                                    format: PixelFormat::Rgba8Unorm,
-                                    color: ColorMetadata::srgb_premultiplied(),
-                                    sample_count: 1,
-                                    usage: TextureUsage::STORAGE.union(TextureUsage::SAMPLED),
-                                    lifetime: ResourceLifetime::Transient,
-                                });
-                                next_res_id += 1;
-                                let p_sh = PassId(next_pass_id);
-                                next_pass_id += 1;
-                                graph.add_pass(PassNode {
-                                    id: p_sh,
-                                    label: "compute_sharpen_combine".into(),
-                                    op: PassOp::Compute {
-                                        kernel: KERNEL_SHARPEN_COMBINE.into(),
-                                        workgroups: wg,
-                                        params: vec![mode, param0, param1],
-                                    },
-                                    reads: vec![cur_res, blur_res],
-                                    writes: vec![sh_res],
-                                    order_deps: vec![cur_dep, blur_dep],
-                                    required_capabilities: CapabilityFlags::COMPUTE_PASS,
-                                });
-                                cur_res = sh_res;
-                                cur_dep = p_sh;
                             }
                             GpuLayerFilter::RadialBlur {
                                 amount,

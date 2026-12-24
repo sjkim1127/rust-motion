@@ -538,9 +538,6 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                             | KERNEL_SHADOW_TINT
                             | KERNEL_CHROMATIC_ABERRATION
                             | KERNEL_DISTORT
-                            | KERNEL_GAUSSIAN_BLUR
-                            | KERNEL_SHARPEN_COMBINE
-                            | KERNEL_SURFACE_BLUR
                             | KERNEL_RADIAL_BLUR
                             | KERNEL_MOTION_BLUR
                             | KERNEL_LENS_CORRECTION
@@ -577,7 +574,6 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                     let mask_snapshot = if matches!(
                         kernel.as_str(),
                         KERNEL_APPLY_MASK
-                            | KERNEL_SHARPEN_COMBINE
                             | KERNEL_OPTICAL_GLOW_ACC
                             | KERNEL_OPTICAL_GLOW_BLEND
                             | KERNEL_HALATION_BLEND
@@ -754,49 +750,7 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                                 }
                             }
                         }
-                        KERNEL_GAUSSIAN_BLUR => {
-                            let sigma = params.first().copied().unwrap_or(0.0).max(0.0);
-                            let vertical = params.get(1).copied().unwrap_or(0.0) >= 0.5;
-                            let radius = if sigma < 0.05 {
-                                0i32
-                            } else {
-                                (sigma * 3.0).ceil().clamp(0.0, 128.0) as i32
-                            };
-                            if radius == 0 || sigma < 0.05 {
-                                out.copy_from_slice(&src_bytes);
-                            } else {
-                                let inv_2s2 = 0.5 / (sigma * sigma);
-                                let weights: Vec<f32> = (-radius..=radius)
-                                    .map(|i| (-(i * i) as f32 * inv_2s2).exp())
-                                    .collect();
-                                let wsum: f32 = weights.iter().sum();
-                                let inv_wsum = 1.0 / wsum.max(1e-6);
-                                let wi = w as i32;
-                                let hi = h as i32;
-                                for y in 0..hi {
-                                    for x in 0..wi {
-                                        let mut acc = [0.0f32; 4];
-                                        for (k, i) in (-radius..=radius).enumerate() {
-                                            let (sx, sy) =
-                                                if vertical { (x, y + i) } else { (x + i, y) };
-                                            if sx >= 0 && sx < wi && sy >= 0 && sy < hi {
-                                                let wt = weights[k];
-                                                let si = ((sy * wi + sx) * 4) as usize;
-                                                for c in 0..4 {
-                                                    acc[c] += f32::from(src_bytes[si + c]) * wt;
-                                                }
-                                            }
-                                        }
-                                        let di = ((y * wi + x) * 4) as usize;
-                                        for c in 0..4 {
-                                            out[di + c] =
-                                                (acc[c] * inv_wsum).round().clamp(0.0, 255.0) as u8;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        KERNEL_DISTORT | KERNEL_SURFACE_BLUR => {
+                        KERNEL_DISTORT => {
                             let Some(mut tmp) = Pixmap::from_vec(
                                 src_bytes.clone(),
                                 tiny_skia::IntSize::from_wh(sw, sh).ok_or_else(|| {
@@ -811,105 +765,37 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                                     reason: "failed to wrap compute surface".into(),
                                 });
                             };
-                            let filter_params = match kernel.as_str() {
-                                KERNEL_DISTORT => {
-                                    let mode =
-                                        params.first().copied().unwrap_or(0.0).round() as u32;
-                                    let p0 = params.get(1).copied().unwrap_or(0.0);
-                                    let p1 = params.get(2).copied().unwrap_or(0.0);
-                                    match mode {
-                                        1 => rust_motion_algo::FilterParams::Pinch {
-                                            amount: p0 * 100.0,
-                                        },
-                                        2 => rust_motion_algo::FilterParams::Spherize {
-                                            amount: p0 * 100.0,
-                                            mode: rust_motion_algo::SpherizeMode::Normal,
-                                        },
-                                        3 => {
-                                            let size = if p1 <= 8.0 {
-                                                rust_motion_algo::RippleSize::Small
-                                            } else if p1 <= 16.0 {
-                                                rust_motion_algo::RippleSize::Medium
-                                            } else {
-                                                rust_motion_algo::RippleSize::Large
-                                            };
-                                            rust_motion_algo::FilterParams::Ripple {
-                                                amount: p0 * 800.0 / p1.max(1.0),
-                                                size,
-                                            }
-                                        }
-                                        _ => rust_motion_algo::FilterParams::Twirl {
-                                            angle: p0.to_degrees(),
-                                        },
+                            let mode = params.first().copied().unwrap_or(0.0).round() as u32;
+                            let p0 = params.get(1).copied().unwrap_or(0.0);
+                            let p1 = params.get(2).copied().unwrap_or(0.0);
+                            let filter_params = match mode {
+                                1 => rust_motion_algo::FilterParams::Pinch { amount: p0 * 100.0 },
+                                2 => rust_motion_algo::FilterParams::Spherize {
+                                    amount: p0 * 100.0,
+                                    mode: rust_motion_algo::SpherizeMode::Normal,
+                                },
+                                3 => {
+                                    let size = if p1 <= 8.0 {
+                                        rust_motion_algo::RippleSize::Small
+                                    } else if p1 <= 16.0 {
+                                        rust_motion_algo::RippleSize::Medium
+                                    } else {
+                                        rust_motion_algo::RippleSize::Large
+                                    };
+                                    rust_motion_algo::FilterParams::Ripple {
+                                        amount: p0 * 800.0 / p1.max(1.0),
+                                        size,
                                     }
                                 }
-                                _ => {
-                                    let radius = params.first().copied().unwrap_or(0.0).max(0.0);
-                                    let threshold =
-                                        params.get(1).copied().unwrap_or(1e-4) * 255.0 / 2.5;
-                                    rust_motion_algo::FilterParams::SurfaceBlur {
-                                        radius,
-                                        threshold,
-                                    }
-                                }
+                                _ => rust_motion_algo::FilterParams::Twirl {
+                                    angle: p0.to_degrees(),
+                                },
                             };
                             crate::tiny_skia_backend::filters::apply_photo_filter(
                                 &mut tmp,
                                 &filter_params,
                             )?;
                             out.copy_from_slice(tmp.data());
-                        }
-                        KERNEL_SHARPEN_COMBINE => {
-                            let Some((bw, bh, blur_bytes)) = mask_snapshot else {
-                                return Err(ExecutionError::SubmissionFailed {
-                                    pass: pid,
-                                    reason: "sharpen_combine requires a blurred input".into(),
-                                });
-                            };
-                            if bw != dw || bh != dh {
-                                return Err(ExecutionError::SubmissionFailed {
-                                    pass: pid,
-                                    reason: "sharpen_combine dimensions must match".into(),
-                                });
-                            }
-                            let mode = params.first().copied().unwrap_or(0.0).round() as u32;
-                            let p0 = params.get(1).copied().unwrap_or(0.0);
-                            let p1 = params.get(2).copied().unwrap_or(0.0);
-                            for ((dst_px, o_px), b_px) in out
-                                .chunks_exact_mut(4)
-                                .zip(src_bytes.chunks_exact(4))
-                                .zip(blur_bytes.chunks_exact(4))
-                            {
-                                let a = f32::from(o_px[3]) / 255.0;
-                                if a <= 0.0 {
-                                    dst_px.fill(0);
-                                    continue;
-                                }
-                                let ba = f32::from(b_px[3]) / 255.0;
-                                for c in 0..3 {
-                                    let o = (f32::from(o_px[c]) / 255.0 / a).clamp(0.0, 1.0);
-                                    let b = if ba > 0.0 {
-                                        (f32::from(b_px[c]) / 255.0 / ba).clamp(0.0, 1.0)
-                                    } else {
-                                        0.0
-                                    };
-                                    let d = o - b;
-                                    let val = match mode {
-                                        1 => 0.5 + d,
-                                        2 => o + p0 * d * (1.0 - p1 * (-(d.abs() * 40.0)).exp()),
-                                        _ => {
-                                            if d.abs() + 1e-6 >= p1 {
-                                                o + p0 * d
-                                            } else {
-                                                o
-                                            }
-                                        }
-                                    }
-                                    .clamp(0.0, 1.0);
-                                    dst_px[c] = (val * a * 255.0).round().clamp(0.0, 255.0) as u8;
-                                }
-                                dst_px[3] = o_px[3];
-                            }
                         }
                         KERNEL_COLOR_MATRIX => {
                             if params.len() < 12 {

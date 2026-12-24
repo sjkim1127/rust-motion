@@ -16,6 +16,10 @@ pub(crate) const POINT_OP_STRIDE: usize = 16;
 /// Entries of a channel table: every channel value at every alpha.
 pub(crate) const CHANNEL_TABLE_LEN: usize = 256 * 256;
 
+/// Entries of one tone or output curve table, as `color.rs` and the CPU
+/// reference build them.
+const TONE_LUT_LEN: usize = 4096;
+
 /// Largest Color Lookup table uploaded to the GPU, per axis.
 const MAX_LOOKUP_SIZE: u32 = 129;
 
@@ -44,21 +48,18 @@ pub(crate) fn color_class(filter: &SceneFilter) -> Option<ColorClass> {
         | SceneFilter::Levels { .. }
         | SceneFilter::ColorBalance { .. } => Some(ColorClass::Table),
         SceneFilter::Adjustment(adjustment) => adjustment_class(adjustment),
-        SceneFilter::PhotoFilter(params) => match **params {
-            // Channel-independent, so the CPU filter can bake them.
-            FilterParams::Invert | FilterParams::Solarize => Some(ColorClass::Table),
-            _ => encode_photo_filter(params).map(|_| ColorClass::Photo),
-        },
-        SceneFilter::Matte { threshold, .. } => matte_values(*threshold).map(|_| ColorClass::Photo),
-        // A wider Surface Blur than the small kernel reaches runs as the
-        // photo filter, which is what the CPU runs for it at every radius.
-        SceneFilter::SurfaceBlur { radius, threshold } if *radius > 16.0 && *threshold >= 0.0 => {
-            encode_photo_filter(&FilterParams::SurfaceBlur {
-                radius: *radius,
-                threshold: *threshold,
-            })
-            .map(|_| ColorClass::Photo)
+        // Channel-independent, so the CPU filter can bake them.
+        SceneFilter::PhotoFilter(params)
+            if matches!(**params, FilterParams::Invert | FilterParams::Solarize) =>
+        {
+            Some(ColorClass::Table)
         }
+        SceneFilter::PhotoFilter(_)
+        | SceneFilter::Matte { .. }
+        | SceneFilter::SurfaceBlur { .. }
+        | SceneFilter::UnsharpMask { .. }
+        | SceneFilter::HighPass { .. }
+        | SceneFilter::SmartSharpen { .. } => photo_values(filter).map(|_| ColorClass::Photo),
         SceneFilter::Vibrance {
             vibrance,
             saturation,
@@ -89,6 +90,41 @@ pub(crate) fn color_class(filter: &SceneFilter) -> Option<ColorClass> {
     }
 }
 
+/// The values of the photo kernel for `filter`, or `None` if it does not run
+/// there. The CPU reference runs the scene's blurs and sharpening filters as
+/// the photo filters of the same name, so they are encoded as those.
+pub(crate) fn photo_values(filter: &SceneFilter) -> Option<Vec<f32>> {
+    let params = match *filter {
+        SceneFilter::PhotoFilter(ref params) => return encode_photo_filter(params),
+        SceneFilter::Matte { threshold, .. } => return matte_values(threshold),
+        SceneFilter::SurfaceBlur { radius, threshold } if threshold >= 0.0 => {
+            FilterParams::SurfaceBlur { radius, threshold }
+        }
+        SceneFilter::UnsharpMask {
+            amount,
+            radius,
+            threshold,
+        } => FilterParams::UnsharpMask {
+            amount,
+            radius,
+            threshold,
+        },
+        // The CPU reference rejects other radii.
+        SceneFilter::HighPass { radius } if radius > 0.0 => FilterParams::HighPass { radius },
+        SceneFilter::SmartSharpen {
+            amount,
+            radius,
+            reduce_noise,
+        } => FilterParams::SmartSharpen {
+            amount,
+            radius,
+            reduce_noise,
+        },
+        _ => return None,
+    };
+    encode_photo_filter(&params)
+}
+
 fn adjustment_class(adjustment: &Adjustment) -> Option<ColorClass> {
     match adjustment {
         Adjustment::Invert
@@ -116,9 +152,45 @@ fn adjustment_class(adjustment: &Adjustment) -> Option<ColorClass> {
         | Adjustment::GradientMap { .. }
         | Adjustment::SelectiveColor { .. }
         | Adjustment::Unsupported { .. } => Some(ColorClass::Point),
-        // Levels and Curves in CMYK or Lab convert each pixel first.
-        Adjustment::Levels { .. } | Adjustment::Curves { .. } => None,
+        // Levels and Curves in CMYK or Lab convert each pixel first; the kernel
+        // does so itself, for CMYK from the grids of the active profile.
+        Adjustment::Levels { space, .. } | Adjustment::Curves { space, .. } => {
+            (*space != ToneSpace::Cmyk || cmyk_tables().is_some()).then_some(ColorClass::Point)
+        }
     }
+}
+
+/// The two CMYK transforms as `cmyk_tone` of the point kernel reads them: each
+/// as `[nodes per axis, outputs, has curves, node values]`, the nodes, then the
+/// output curves. `None` if a transform has no grid of that shape.
+fn cmyk_tables() -> Option<Vec<f32>> {
+    rust_motion_color::convert::with_cmyk_tables(|from_rgb, to_rgb| {
+        let mut data = Vec::new();
+        for (tables, inputs, outputs) in [(from_rgb, 3, 4), (to_rgb, 4, 3)] {
+            let grid = tables.grid;
+            let nodes = *grid.grid.first()?;
+            if grid.inputs != inputs
+                || grid.outputs != outputs
+                || nodes < 2
+                || grid.grid.iter().any(|&n| n != nodes)
+            {
+                return None;
+            }
+            let curves = tables.output_curves.unwrap_or_default();
+            if curves.iter().any(|curve| curve.len() != TONE_LUT_LEN) {
+                return None;
+            }
+            data.extend([
+                nodes as f32,
+                outputs as f32,
+                f32::from(u8::from(!curves.is_empty())),
+                grid.data.len() as f32,
+            ]);
+            data.extend_from_slice(&grid.data);
+            data.extend(curves.iter().flatten());
+        }
+        Some(data)
+    })?
 }
 
 /// One point-colour operation and the variable-length data it reads.
@@ -150,7 +222,7 @@ fn dither_offset(dither: bool) -> f32 {
 
 /// `None` for an adjustment that leaves every pixel as it is.
 fn adjustment_op(adjustment: &Adjustment) -> Option<PointOp> {
-    use rust_motion_color::adjust::{hue_range_tables, lut3d_len, photo_filter_matrix};
+    use rust_motion_color::adjust::{hue_range_tables, lut3d_len, photo_filter_matrix, tone_luts};
     let flag = |b: bool| f32::from(u8::from(b));
     match adjustment {
         Adjustment::Threshold { level } => PointOp::new(vec![9.0, (level * 255.0).round()]),
@@ -244,6 +316,19 @@ fn adjustment_op(adjustment: &Adjustment) -> Option<PointOp> {
             vibrance,
             saturation,
         } => PointOp::new(vec![17.0, vibrance / 100.0, saturation / 100.0]),
+        Adjustment::Levels { space, .. } | Adjustment::Curves { space, .. } => {
+            let luts = tone_luts(adjustment);
+            let (kind, data) = match space {
+                ToneSpace::Lab => (18.0, luts[..3].concat()),
+                ToneSpace::Cmyk => (19.0, [luts.concat(), cmyk_tables()?].concat()),
+                // Baked into a channel table instead.
+                ToneSpace::Rgb => return None,
+            };
+            Some(PointOp {
+                values: vec![kind],
+                data,
+            })
+        }
         _ => None,
     }
 }

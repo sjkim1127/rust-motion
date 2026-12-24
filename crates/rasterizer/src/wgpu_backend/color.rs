@@ -548,6 +548,197 @@ fn color_lookup(base: u32, c: vec3<f32>) -> vec3<f32> {
     return out;
 }
 
+const TONE_LUT_LEN: u32 = 4096u;
+
+// `lut` of the CPU reference: a table over 0..1.
+fn tone_lut(at: u32, v: f32) -> f32 {
+    let x = clamp(v, 0.0, 1.0) * f32(TONE_LUT_LEN - 1u);
+    let i = u32(floor(x));
+    let j = min(i + 1u, TONE_LUT_LEN - 1u);
+    let f = x - f32(i);
+    return values[at + i] * (1.0 - f) + values[at + j] * f;
+}
+
+fn lab_curve(t: f32) -> f32 {
+    if t > 216.0 / 24389.0 {
+        // One Newton step on top of `pow`, which WGSL allows to be coarse.
+        let y = pow(t, 1.0 / 3.0);
+        return y - (y * y * y - t) / (3.0 * y * y);
+    }
+    return t / (108.0 / 841.0) + 4.0 / 29.0;
+}
+
+// L / 100, (a + 128) / 255 and (b + 128) / 255 of an sRGB colour (D50).
+fn lab_from_rgb(c: vec3<f32>) -> vec3<f32> {
+    let lin = decode3(c);
+    let x = dot(vec3<f32>(0.436074, 0.385064, 0.143080), lin);
+    let y = dot(vec3<f32>(0.222504, 0.716878, 0.060618), lin);
+    let z = dot(vec3<f32>(0.013932, 0.097104, 0.714173), lin);
+    let fx = lab_curve(x / 0.96422);
+    let fy = lab_curve(y);
+    let fz = lab_curve(z / 0.82521);
+    return vec3<f32>(
+        (116.0 * fy - 16.0) / 100.0,
+        (500.0 * (fx - fy) + 128.0) / 255.0,
+        (200.0 * (fy - fz) + 128.0) / 255.0,
+    );
+}
+
+fn lab_curve_inverse(t: f32) -> f32 {
+    if t > 6.0 / 29.0 {
+        return t * t * t;
+    }
+    return (108.0 / 841.0) * (t - 4.0 / 29.0);
+}
+
+fn rgb_from_lab(n: vec3<f32>) -> vec3<f32> {
+    let fy = (n.x * 100.0 + 16.0) / 116.0;
+    let fx = fy + (n.y * 255.0 - 128.0) / 500.0;
+    let fz = fy - (n.z * 255.0 - 128.0) / 200.0;
+    let xyz = vec3<f32>(
+        lab_curve_inverse(fx) * 0.96422,
+        lab_curve_inverse(fy),
+        lab_curve_inverse(fz) * 0.82521,
+    );
+    let lin = vec3<f32>(
+        dot(vec3<f32>(3.133856, -1.616867, -0.490615), xyz),
+        dot(vec3<f32>(-0.978768, 1.916142, 0.033454), xyz),
+        dot(vec3<f32>(0.071945, -0.228991, 1.405243), xyz),
+    );
+    return encode3(clamp(lin, vec3<f32>(0.0), vec3<f32>(1.0)));
+}
+
+fn lab_tone(base: u32, c: vec3<f32>) -> vec3<f32> {
+    let data = u32(values[base + 15u]);
+    let n = lab_from_rgb(c);
+    let o = vec3<f32>(
+        tone_lut(data, n.x),
+        tone_lut(data + TONE_LUT_LEN, n.y),
+        tone_lut(data + 2u * TONE_LUT_LEN, n.z),
+    );
+    if all(o == n) {
+        return c;
+    }
+    return clamp(c + rgb_from_lab(o) - rgb_from_lab(n), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// A CMYK transform at `at`: [nodes per axis, outputs, has curves, node values],
+// the node values, then one curve per output. It is evaluated as
+// `Transform::eval_fast` of the CPU reference does.
+fn grid_node(at: u32, outputs: u32) -> vec4<f32> {
+    var last = 0.0;
+    if outputs == 4u {
+        last = values[at + 3u];
+    }
+    return vec4<f32>(values[at], values[at + 1u], values[at + 2u], last);
+}
+
+fn grid_tetra(base: u32, s: vec3<u32>, r: vec3<f32>, outputs: u32) -> vec4<f32> {
+    let c100 = base + s.x;
+    let c010 = base + s.y;
+    let c001 = base + s.z;
+    let c110 = base + s.x + s.y;
+    let c101 = base + s.x + s.z;
+    let c011 = base + s.y + s.z;
+    let c111 = base + s.x + s.y + s.z;
+    var p1 = c001;
+    var p2 = c011;
+    var w = r.zyx;
+    if r.x >= r.y {
+        if r.y >= r.z {
+            p1 = c100;
+            p2 = c110;
+            w = r.xyz;
+        } else if r.x >= r.z {
+            p1 = c100;
+            p2 = c101;
+            w = r.xzy;
+        } else {
+            p1 = c001;
+            p2 = c101;
+            w = r.zxy;
+        }
+    } else if r.x >= r.z {
+        p1 = c010;
+        p2 = c110;
+        w = r.yxz;
+    } else if r.y >= r.z {
+        p1 = c010;
+        p2 = c011;
+        w = r.yzx;
+    }
+    let v0 = grid_node(base, outputs);
+    let v1 = grid_node(p1, outputs);
+    let v2 = grid_node(p2, outputs);
+    let v3 = grid_node(c111, outputs);
+    return v0 + (v1 - v0) * w.x + (v2 - v1) * w.y + (v3 - v2) * w.z;
+}
+
+fn grid_curve(at: u32, x: f32) -> f32 {
+    let u = sqrt(sqrt(clamp(x, 0.0, 1.0))) * f32(TONE_LUT_LEN - 1u);
+    let i = min(u32(u), TONE_LUT_LEN - 2u);
+    let f = u - f32(i);
+    return values[at + i] + (values[at + i + 1u] - values[at + i]) * f;
+}
+
+fn grid_output(at: u32, mid: vec4<f32>) -> vec4<f32> {
+    if values[at + 2u] == 0.0 {
+        return mid;
+    }
+    let curves = at + 4u + u32(values[at + 3u]);
+    return vec4<f32>(
+        grid_curve(curves, mid.x),
+        grid_curve(curves + TONE_LUT_LEN, mid.y),
+        grid_curve(curves + 2u * TONE_LUT_LEN, mid.z),
+        mid.w,
+    );
+}
+
+fn cmyk_from_rgb(at: u32, c: vec3<f32>) -> vec4<f32> {
+    let n = u32(values[at]);
+    let outputs = u32(values[at + 1u]);
+    let p = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)) * f32(n - 1u);
+    let i = min(vec3<u32>(p), vec3<u32>(n - 2u));
+    let s = vec3<u32>(outputs * n * n, outputs * n, outputs);
+    let base = at + 4u + i.x * s.x + i.y * s.y + i.z * s.z;
+    return grid_output(at, grid_tetra(base, s, p - vec3<f32>(i), outputs));
+}
+
+fn rgb_from_cmyk(at: u32, ink: vec4<f32>) -> vec3<f32> {
+    let n = u32(values[at]);
+    let outputs = u32(values[at + 1u]);
+    let p = clamp(ink, vec4<f32>(0.0), vec4<f32>(1.0)) * f32(n - 1u);
+    let i = min(vec4<u32>(p), vec4<u32>(n - 2u));
+    let r = p - vec4<f32>(i);
+    let s = vec3<u32>(outputs * n * n, outputs * n, outputs);
+    let s0 = s.x * n;
+    let base = at + 4u + i.x * s0 + i.y * s.x + i.z * s.y + i.w * s.z;
+    var mid = grid_tetra(base, s, r.yzw, outputs);
+    if r.x > 0.0 {
+        mid += (grid_tetra(base + s0, s, r.yzw, outputs) - mid) * r.x;
+    }
+    return grid_output(at, mid).rgb;
+}
+
+fn cmyk_tone(base: u32, c: vec3<f32>) -> vec3<f32> {
+    let data = u32(values[base + 15u]);
+    let from_rgb = data + 4u * TONE_LUT_LEN;
+    let to_rgb = from_rgb + 4u + u32(values[from_rgb + 3u])
+        + u32(values[from_rgb + 2u]) * u32(values[from_rgb + 1u]) * TONE_LUT_LEN;
+    let ink = cmyk_from_rgb(from_rgb, c);
+    let out = vec4<f32>(
+        1.0 - tone_lut(data, 1.0 - ink.x),
+        1.0 - tone_lut(data + TONE_LUT_LEN, 1.0 - ink.y),
+        1.0 - tone_lut(data + 2u * TONE_LUT_LEN, 1.0 - ink.z),
+        1.0 - tone_lut(data + 3u * TONE_LUT_LEN, 1.0 - ink.w),
+    );
+    if all(out == ink) {
+        return c;
+    }
+    let change = rgb_from_cmyk(to_rgb, out) - rgb_from_cmyk(to_rgb, ink);
+    return clamp(c + change, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 fn adjust(kind: u32, base: u32, c: vec3<f32>) -> vec3<f32> {
     switch kind {
         case 9u: {
@@ -577,6 +768,8 @@ fn adjust(kind: u32, base: u32, c: vec3<f32>) -> vec3<f32> {
         case 15u: { return color_lookup(base, c); }
         case 16u: { return hue_saturation(base, c); }
         case 17u: { return vibrance(base, c); }
+        case 18u: { return lab_tone(base, c); }
+        case 19u: { return cmyk_tone(base, c); }
         default: { return c; }
     }
 }
