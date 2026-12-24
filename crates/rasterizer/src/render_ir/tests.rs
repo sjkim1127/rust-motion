@@ -1894,6 +1894,6 @@ fn chained_filters_box_blur_clip_mask_and_vector_shapes_lower() {
     };
     assert_eq!(
         required_capabilities_for_nodes(&[inv_shape]),
-        CapabilityFlags::RASTER_EXTENDED
+        CapabilityFlags::RASTER_2D_IMAGE
     );
 }

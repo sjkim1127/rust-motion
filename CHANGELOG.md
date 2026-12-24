@@ -91,6 +91,8 @@
 
 ### Fixed
 
+- **`wgpu` vector shapes**: a `VectorShape` with a fill, a stroke and an opacity below 1 faded the two separately and differed from the CPU reference by up to 61 levels. An inverted shape inside a group or a layer now renders on the GPU path, from a patch rasterized as on the CPU, and an inverted shape without subpaths no longer fails the frame.
+
 - **`wgpu` layer effects on overlapping content**: a layer with an opacity below 1, a blend mode, a clip or a mask applied it to each primitive it drew, so overlapping children differed from the CPU reference, by up to 160 levels. Such a layer is now composited as a whole. The same applies to a layer faded by a group around it.
 
 - **Path Blur sample count**: along a uniform path, some pixels took one more sample than others because of rounding, so rows that should match differed.

@@ -267,7 +267,6 @@ pub(super) fn supported(node: &SceneNode, opts: &LowerOptions) -> bool {
                 && [*x, *y, *w, *h, *opacity].iter().all(|v| v.is_finite())
         }
         SceneNode::Shader { .. } => false,
-        SceneNode::VectorShape { path, .. } if path.inverted => false,
         leaf => required_capabilities_for_nodes(std::slice::from_ref(leaf))
             .missing(opts.capabilities)
             .is_empty(),

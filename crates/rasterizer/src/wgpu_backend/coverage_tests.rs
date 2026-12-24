@@ -2590,6 +2590,13 @@ fn every_nesting_of_layers_runs_on_the_gpu() {
             },
         ),
         ("vector", vector()),
+        ("inverted", {
+            let mut node = vector();
+            if let SceneNode::VectorShape { path, .. } = &mut node {
+                path.inverted = true;
+            }
+            node
+        }),
     ];
     let mut cases: Vec<_> = nodes
         .iter()
@@ -2859,4 +2866,88 @@ fn wide_box_blurs_run_on_the_gpu_like_on_the_cpu() {
             .unwrap_or(0);
         assert!(max <= 2, "radius {radius}: differs by {max}");
     }
+}
+
+/// The CPU rasterizes a vector shape's fill and stroke together and fades the
+/// result, wherever the shape is nested.
+#[test]
+fn vector_shapes_match_the_cpu_wherever_they_are_nested() {
+    use rust_motion_doc::{FillRule, Knot, Path, PathOp, Subpath};
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping vector shape parity test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let cpu = crate::tiny_skia_backend::TinySkiaBackend::headless();
+    let config = FrameConfig::new(SIZE, SIZE, 0, 30.0);
+
+    let shape = |inverted: bool, opacity: f32| SceneNode::VectorShape {
+        path: Path {
+            subpaths: vec![Subpath {
+                closed: true,
+                op: PathOp::Combine,
+                knots: vec![
+                    Knot::corner(16.0, 16.0),
+                    Knot::corner(48.0, 16.0),
+                    Knot::corner(48.0, 48.0),
+                    Knot::corner(16.0, 48.0),
+                ],
+            }],
+            fill_rule: FillRule::NonZero,
+            inverted,
+        },
+        fill: Some(Color::rgb(235, 130, 50)),
+        stroke_color: Some(Color::WHITE),
+        stroke_width: 8.0,
+        opacity,
+    };
+    let group = |node| SceneNode::Group {
+        transform: crate::scene::Transform2D {
+            tx: 6.0,
+            ty: 3.0,
+            ..Default::default()
+        },
+        opacity: 1.0,
+        children: vec![node],
+    };
+    let mut empty = Path::new(Vec::new());
+    empty.inverted = true;
+    let cases = [
+        ("faded", shape(false, 0.6)),
+        ("inverted", shape(true, 1.0)),
+        ("inverted-faded", shape(true, 0.6)),
+        ("inverted-in-group", group(shape(true, 1.0))),
+        (
+            "inverted-empty",
+            SceneNode::VectorShape {
+                path: empty,
+                fill: Some(Color::WHITE),
+                stroke_color: None,
+                stroke_width: 0.0,
+                opacity: 1.0,
+            },
+        ),
+    ];
+
+    let mut failures = Vec::new();
+    for (name, node) in cases {
+        let scene = Scene { nodes: vec![node] };
+        let expected = cpu.render_frame(&scene, &config).unwrap();
+        match gpu.render_frame(&scene, &config) {
+            Err(error) => failures.push(format!("{name}: {error}")),
+            Ok(actual) => {
+                let max = actual
+                    .as_raw()
+                    .iter()
+                    .zip(expected.as_raw())
+                    .map(|(a, b)| a.abs_diff(*b))
+                    .max()
+                    .unwrap_or(0);
+                if max > 2 {
+                    failures.push(format!("{name}: differs by {max}"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

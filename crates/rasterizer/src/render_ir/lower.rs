@@ -1449,6 +1449,12 @@ fn gpu_inverted_vector_shape_parts(
     if !path.inverted || !opacity.is_finite() || *opacity < 0.0 || !stroke_width.is_finite() {
         return None;
     }
+    // The compute passes need a path to mask with, and fade fill and stroke one
+    // at a time. The raster patch covers the rest.
+    let both = fill.is_some() && stroke_color.is_some() && *stroke_width > 0.0;
+    if path.subpaths.is_empty() || (*opacity < 1.0 && both) {
+        return None;
+    }
     Some(GpuInvertedVectorShapeParts {
         path: path.clone(),
         fill: *fill,
@@ -4642,8 +4648,10 @@ fn doc_path_components_may_overlap(path: &rust_motion_doc::Path) -> bool {
 /// Returns `true` when a [`rust_motion_doc::Path`] can be rendered on the GPU
 /// via a tight cached RGBA patch (non-inverted paths with boolean ops such as
 /// `Subtract`, `Intersect`, or `Exclude`).
+/// Whether the rasterizer can draw `path` as a patch. An inverted path without
+/// subpaths covers the whole canvas.
 pub(crate) fn doc_path_is_gpu_patch_compatible(path: &rust_motion_doc::Path) -> bool {
-    !path.inverted && !path.subpaths.is_empty()
+    path.inverted || !path.subpaths.is_empty()
 }
 
 /// Convert a GPU-compatible [`rust_motion_doc::Path`] into a [`tiny_skia::Path`].

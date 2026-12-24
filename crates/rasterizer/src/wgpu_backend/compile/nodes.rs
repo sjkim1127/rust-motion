@@ -174,10 +174,13 @@ pub(crate) fn compile_nodes(
                 if combined_opacity <= 0.0 {
                     continue;
                 }
-                if path.inverted {
-                    return None;
-                }
-                if crate::render_ir::doc_path_is_gpu_compatible(path) {
+                // The CPU fades fill and stroke together; two meshes would
+                // each fade on their own.
+                let faded_together = combined_opacity < 1.0
+                    && fill.is_some()
+                    && stroke_color.is_some()
+                    && *stroke_width > 0.0;
+                if crate::render_ir::doc_path_is_gpu_compatible(path) && !faded_together {
                     // Non-inverted Combine/Join paths (NonZero or EvenOdd) tessellate
                     // directly into GPU triangle meshes with zero CPU rasterization.
                     let sk_path = crate::render_ir::doc_path_to_tiny_skia(path)?;
@@ -210,9 +213,9 @@ pub(crate) fn compile_nodes(
                         output.push(mesh_command(&stroked, stroke, combined_opacity, transform)?);
                     }
                 } else {
-                    // Non-inverted boolean VectorShape (Subtract / Intersect / Exclude):
-                    // rasterize tightly via `rust_motion_vector::CompiledShape` (exact
-                    // match to TinySkiaBackend) and upload as a cached RGBA patch.
+                    // Boolean, inverted and faded shapes: rasterize tightly with
+                    // `rust_motion_vector::CompiledShape`, as the CPU reference
+                    // does, and upload as a cached RGBA patch.
                     let clip_rect = rust_motion_geom::Rect::from_xywh(0, 0, canvas.0, canvas.1);
                     let shape = rust_motion_doc::ShapeLayer {
                         path: path.clone(),
