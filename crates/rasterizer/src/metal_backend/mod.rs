@@ -557,6 +557,10 @@ impl MetalComputeExecutor {
                 }
             }
         }
+        self.new_shared_texture(width, height, format)
+    }
+
+    fn new_shared_texture(&self, width: u32, height: u32, format: MTLPixelFormat) -> Texture {
         let desc = TextureDescriptor::new();
         desc.set_texture_type(MTLTextureType::D2);
         desc.set_pixel_format(format);
@@ -588,28 +592,25 @@ impl MetalComputeExecutor {
         }
     }
 
-    fn upload_rgba(&self, tex: &Texture, width: u32, height: u32, bytes: &[u8]) {
+    /// Replaces the surface's texture with a new one holding `bytes`.
+    ///
+    /// The CPU never writes into a texture the GPU may have used: on the
+    /// virtualized adapter of macOS CI runners, reading a pooled texture back
+    /// after such a write returned pixels of an earlier frame.
+    fn upload(&self, surface: &mut MetalSurface, bytes: &[u8]) {
+        let (width, height) = (u64::from(surface.width), u64::from(surface.height));
+        let texture = self.new_shared_texture(surface.width, surface.height, surface.format);
         let region = MTLRegion {
             origin: MTLOrigin { x: 0, y: 0, z: 0 },
             size: MTLSize {
-                width: u64::from(width),
-                height: u64::from(height),
+                width,
+                height,
                 depth: 1,
             },
         };
-        tex.replace_region(region, 0, bytes.as_ptr().cast(), u64::from(width) * 4);
-    }
-
-    fn upload_mask(&self, tex: &Texture, width: u32, height: u32, bytes: &[u8]) {
-        let region = MTLRegion {
-            origin: MTLOrigin { x: 0, y: 0, z: 0 },
-            size: MTLSize {
-                width: u64::from(width),
-                height: u64::from(height),
-                depth: 1,
-            },
-        };
-        tex.replace_region(region, 0, bytes.as_ptr().cast(), u64::from(width));
+        let row_bytes = if surface.is_mask { width } else { width * 4 };
+        texture.replace_region(region, 0, bytes.as_ptr().cast(), row_bytes);
+        surface.texture = texture;
     }
 
     fn readback_rgba(&self, tex: &Texture, width: u32, height: u32) -> Vec<u8> {
@@ -794,7 +795,12 @@ impl MetalComputeExecutor {
                         None,
                     );
                     let mask: Vec<u8> = tmp.data().chunks_exact(4).map(|p| p[3]).collect();
-                    self.upload_mask(&dst.texture, dst.width, dst.height, &mask);
+                    self.upload(
+                        surfaces
+                            .get_mut(&dst_id)
+                            .expect("destination checked above"),
+                        &mask,
+                    );
                 }
 
                 PassOp::Raster2D {
@@ -902,7 +908,12 @@ impl MetalComputeExecutor {
                         self.cpu_ref
                             .render_nodes_into_pixmap(&mut pm, &scene.nodes, config.fps)?;
                     }
-                    self.upload_rgba(&dst.texture, w, h, pm.data());
+                    self.upload(
+                        surfaces
+                            .get_mut(&dst_id)
+                            .expect("destination checked above"),
+                        pm.data(),
+                    );
                 }
 
                 PassOp::Shader {
@@ -953,7 +964,12 @@ impl MetalComputeExecutor {
                         std::slice::from_ref(&node),
                         config.fps,
                     )?;
-                    self.upload_rgba(&dst.texture, dw, dh, pm.data());
+                    self.upload(
+                        surfaces
+                            .get_mut(&dst_id)
+                            .expect("destination checked above"),
+                        pm.data(),
+                    );
                 }
 
                 // Lowering only emits this for executors with `PROCEDURAL_NOISE`.
@@ -997,7 +1013,12 @@ impl MetalComputeExecutor {
                     self.cpu_ref
                         .render_nodes_into_pixmap(&mut pm, &nodes, config.fps)?;
                     let bytes = pm.data();
-                    self.upload_rgba(&dst.texture, w, h, bytes);
+                    self.upload(
+                        surfaces
+                            .get_mut(&dst_id)
+                            .expect("destination checked above"),
+                        bytes,
+                    );
                     report.cpu_island_passes += 1;
                     report.cpu_island_pixels += u64::from(w) * u64::from(h);
                     report.cpu_island_upload_bytes += bytes.len() as u64;
@@ -1286,7 +1307,12 @@ impl MetalComputeExecutor {
                             dx,
                             dy,
                         );
-                        self.upload_rgba(&dst.texture, dst.width, dst.height, dst_pm.data());
+                        self.upload(
+                            surfaces
+                                .get_mut(&dst_id)
+                                .expect("destination checked above"),
+                            dst_pm.data(),
+                        );
                     }
                 }
 
