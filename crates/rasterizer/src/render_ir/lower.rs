@@ -965,8 +965,9 @@ fn gpu_inline_blend_children(nodes: &[SceneNode]) -> bool {
         | SceneNode::Circle { .. }
         | SceneNode::Path { .. }
         | SceneNode::LinearGradient { .. }
-        | SceneNode::RadialGradient { .. }
-        | SceneNode::Text { .. } => true,
+        | SceneNode::RadialGradient { .. } => true,
+        // Emoji are drawn as images, which do not blend in the raster pass.
+        SceneNode::Text { content, .. } => !content.chars().any(crate::emoji::is_emoji_char),
         SceneNode::Group { children, .. } | SceneNode::NullObject { children, .. } => {
             gpu_inline_blend_children(children)
         }

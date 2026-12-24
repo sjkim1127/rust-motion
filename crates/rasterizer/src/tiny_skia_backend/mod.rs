@@ -146,6 +146,12 @@ impl TinySkiaBackend {
         render_nodes(pixmap, nodes, Transform::identity(), 1.0, &resources)
     }
 
+    /// Whether the security policy lets this backend read `font_sources`.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn font_sources_readable(&self, font_sources: &[String]) -> bool {
+        self.font.font_chain(font_sources).is_ok()
+    }
+
     #[cfg(feature = "gpu")]
     pub(crate) fn rasterize_text(
         &self,

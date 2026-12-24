@@ -28,6 +28,52 @@ pub(crate) fn render_nodes(
     Ok(())
 }
 
+/// The nodes that draw a line of text holding emoji: its runs of text and the
+/// emoji between them, placed along the line that starts at `origin`.
+pub(crate) fn split_emoji_runs(
+    content: &str,
+    origin: (f32, f32),
+    font_size: f32,
+    color: crate::scene::Color,
+    font_weight: u16,
+    font_sources: &[String],
+) -> Vec<SceneNode> {
+    let (mut pen_x, y) = origin;
+    let mut nodes = Vec::new();
+    for run in crate::emoji::split_text_and_emojis(content) {
+        match run {
+            crate::emoji::TextRun::Text(text) => {
+                if text.is_empty() {
+                    continue;
+                }
+                let width = crate::font::measure_text_width(&text, font_size, font_sources)
+                    .unwrap_or_else(|_| text.chars().count() as f32 * font_size * 0.5);
+                nodes.push(SceneNode::Text {
+                    x: pen_x,
+                    y,
+                    content: text,
+                    font_size,
+                    color,
+                    font_weight,
+                    font_sources: font_sources.to_vec(),
+                });
+                pen_x += width;
+            }
+            crate::emoji::TextRun::Emoji(emoji) => {
+                nodes.push(SceneNode::Emoji {
+                    emoji,
+                    x: pen_x,
+                    y: y - font_size * 0.85,
+                    size: font_size,
+                    opacity: 1.0,
+                });
+                pen_x += font_size * 1.08;
+            }
+        }
+    }
+    nodes
+}
+
 pub(crate) fn render_node(
     pixmap: &mut Pixmap,
     node: &SceneNode,
@@ -657,51 +703,19 @@ pub(crate) fn render_node(
             font_sources,
             font_weight,
         } => {
-            let has_emoji = content.chars().any(crate::emoji::is_emoji_char);
-            if has_emoji {
-                // `measure_text_width` below reads through a shared cache that
-                // has no policy, so check the sources against this one first.
+            if content.chars().any(crate::emoji::is_emoji_char) {
+                // The runs are measured through a shared cache that has no
+                // policy, so check the sources against this one first.
                 resources.font.font_chain(font_sources)?;
-                let runs = crate::emoji::split_text_and_emojis(content);
-                let mut pen_x = *x;
-                for run in runs {
-                    match run {
-                        crate::emoji::TextRun::Text(text_part) => {
-                            if text_part.is_empty() {
-                                continue;
-                            }
-                            let part_width = crate::font::measure_text_width(
-                                &text_part,
-                                *font_size,
-                                font_sources,
-                            )
-                            .unwrap_or_else(|_| {
-                                text_part.chars().count() as f32 * *font_size * 0.5
-                            });
-                            let sub_node = SceneNode::Text {
-                                x: pen_x,
-                                y: *y,
-                                content: text_part,
-                                font_size: *font_size,
-                                color: *color,
-                                font_weight: *font_weight,
-                                font_sources: font_sources.clone(),
-                            };
-                            render_node(pixmap, &sub_node, transform, opacity, resources)?;
-                            pen_x += part_width;
-                        }
-                        crate::emoji::TextRun::Emoji(emoji_str) => {
-                            let emoji_node = SceneNode::Emoji {
-                                emoji: emoji_str,
-                                x: pen_x,
-                                y: *y - *font_size * 0.85,
-                                size: *font_size,
-                                opacity: 1.0,
-                            };
-                            render_node(pixmap, &emoji_node, transform, opacity, resources)?;
-                            pen_x += *font_size * 1.08;
-                        }
-                    }
+                for run in split_emoji_runs(
+                    content,
+                    (*x, *y),
+                    *font_size,
+                    *color,
+                    *font_weight,
+                    font_sources,
+                ) {
+                    render_node(pixmap, &run, transform, opacity, resources)?;
                 }
                 return Ok(());
             }

@@ -3455,3 +3455,201 @@ fn gradients_with_many_stops_match_the_cpu() {
         }
     }
 }
+
+/// Renders `nodes` over a backdrop on both renderers and counts the bytes more
+/// than `tolerance` levels apart, or `None` if strict GPU mode refuses them.
+fn bytes_apart(gpu: &WgpuBackend, nodes: Vec<SceneNode>, tolerance: u8) -> Option<usize> {
+    let cpu = crate::tiny_skia_backend::TinySkiaBackend::new();
+    let mut scene = Scene {
+        nodes: vec![pane(4, 4, 100, 80, 255)],
+    };
+    scene.nodes.extend(nodes);
+    let config = FrameConfig::new(160, 100, 0, 30.0);
+    let expected = cpu.render_frame(&scene, &config).unwrap();
+    let actual = gpu.render_frame(&scene, &config).ok()?;
+    let apart = actual
+        .as_raw()
+        .iter()
+        .zip(expected.as_raw())
+        .filter(|(a, b)| a.abs_diff(**b) > tolerance);
+    Some(apart.count())
+}
+
+fn label(content: &str) -> SceneNode {
+    sized_label(content, 40.0)
+}
+
+fn sized_label(content: &str, font_size: f32) -> SceneNode {
+    SceneNode::Text {
+        x: 8.0,
+        y: 60.0,
+        content: content.into(),
+        font_size,
+        color: Color::WHITE,
+        font_weight: 400,
+        font_sources: Vec::new(),
+    }
+}
+
+fn white_stops() -> Vec<GradientStop> {
+    vec![GradientStop {
+        position: 0.0,
+        color: Color::WHITE,
+    }]
+}
+
+/// A white pixel stretched over `w` by `h`.
+fn picture(w: f32, h: f32) -> SceneNode {
+    SceneNode::Image {
+        src: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ\
+              AAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="
+            .into(),
+        x: 40.0,
+        y: 30.0,
+        w,
+        h,
+        fit: crate::scene::ImageFit::Fill,
+        opacity: 1.0,
+    }
+}
+
+/// Nodes with nothing to draw, which animations pass through: the first frame
+/// of a typewriter effect, a path not yet written, a box shrinking past zero.
+#[test]
+fn empty_and_degenerate_nodes_stay_on_the_gpu() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping coverage test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let path = |d: &str| SceneNode::Path {
+        d: d.into(),
+        fill: Some(Color::WHITE),
+        stroke: Some(Color::rgb(200, 30, 30)),
+        stroke_width: 3.0,
+        opacity: 1.0,
+    };
+    let rect = |w: f32, h: f32| SceneNode::Rect {
+        x: 40.0,
+        y: 30.0,
+        w,
+        h,
+        fill: Color::WHITE,
+        stroke: Some(Color::rgb(200, 30, 30)),
+        stroke_width: 4.0,
+        corner_radius: 0.0,
+    };
+    let circle = |r: f32| SceneNode::Circle {
+        cx: 60.0,
+        cy: 40.0,
+        r,
+        fill: Color::WHITE,
+        stroke: Some(Color::rgb(200, 30, 30)),
+        stroke_width: 4.0,
+    };
+    let cases = [
+        ("empty text", label("")),
+        ("empty path", path("")),
+        ("path of one move", path("M 30 30")),
+        ("unreadable path", path("not a path")),
+        ("negative width", rect(-20.0, 30.0)),
+        ("negative height", rect(20.0, -30.0)),
+        ("negative width, no stroke", pane(40, 30, -20, 30, 255)),
+        (
+            "negative linear gradient",
+            SceneNode::LinearGradient {
+                x: 40.0,
+                y: 30.0,
+                w: -20.0,
+                h: 30.0,
+                angle_deg: 0.0,
+                stops: white_stops(),
+            },
+        ),
+        (
+            "negative radial gradient",
+            SceneNode::RadialGradient {
+                cx: 60.0,
+                cy: 40.0,
+                r: -12.0,
+                stops: white_stops(),
+            },
+        ),
+        ("negative image", picture(-20.0, 30.0)),
+        ("empty image", picture(0.0, 30.0)),
+        ("path of one point", path("M 30 30 L 30 30")),
+        ("path of a move and a close", path("M 30 30 Z")),
+        ("text of no size", sized_label("grow", 0.0)),
+        (
+            "emoji of no size",
+            SceneNode::Emoji {
+                emoji: "\u{1F389}".into(),
+                x: 40.0,
+                y: 30.0,
+                size: 0.0,
+                opacity: 1.0,
+            },
+        ),
+    ];
+    let failed: Vec<String> = cases
+        .into_iter()
+        .filter_map(|(name, node)| match bytes_apart(&gpu, vec![node], 2) {
+            Some(0) => None,
+            Some(apart) => Some(format!("{name}: {apart} bytes apart")),
+            None => Some(format!("{name}: CPU")),
+        })
+        .collect();
+    assert!(failed.is_empty(), "{failed:?}");
+
+    // A negative radius is the same circle on the CPU. Its edge differs
+    // between the renderers like that of any circle, so compare the GPU's own.
+    let config = FrameConfig::new(160, 100, 0, 30.0);
+    let render = |r: f32| {
+        let scene = Scene {
+            nodes: vec![circle(r)],
+        };
+        gpu.render_frame(&scene, &config).unwrap()
+    };
+    assert_eq!(render(-12.0).as_raw(), render(12.0).as_raw());
+}
+
+#[test]
+fn text_with_emoji_matches_the_cpu() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping coverage test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let multiplied = SceneNode::Layer {
+        opacity: 1.0,
+        blend_mode: crate::scene::BlendMode::Multiply,
+        clip: None,
+        mask: None,
+        mask_mode: crate::scene::MaskMode::Alpha,
+        filters: Vec::new(),
+        shadow: None,
+        children: vec![label("\u{1F389}")],
+    };
+    for (name, node) in [("alone", label("\u{1F389}")), ("multiplied", multiplied)] {
+        let apart = bytes_apart(&gpu, vec![node], 48).expect(name);
+        assert!(apart < 200, "{name}: {apart} bytes apart");
+    }
+
+    // A line is drawn as the runs the CPU splits it into. The renderers place
+    // text at a fraction of a pixel differently, so compare the GPU's own.
+    let config = FrameConfig::new(160, 100, 0, 30.0);
+    let render = |nodes: Vec<SceneNode>| gpu.render_frame(&Scene { nodes }, &config).unwrap();
+    let runs = crate::tiny_skia_backend::render_node::split_emoji_runs(
+        "Hi \u{1F389} ok",
+        (8.0, 60.0),
+        40.0,
+        Color::WHITE,
+        400,
+        &[],
+    );
+    assert_eq!(runs.len(), 3);
+    assert_eq!(
+        render(vec![label("Hi \u{1F389} ok")]).as_raw(),
+        render(runs).as_raw()
+    );
+}

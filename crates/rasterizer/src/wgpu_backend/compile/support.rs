@@ -47,8 +47,9 @@ pub(crate) fn gpu_blend_children_supported(nodes: &[SceneNode]) -> bool {
         | SceneNode::Circle { .. }
         | SceneNode::Path { .. }
         | SceneNode::LinearGradient { .. }
-        | SceneNode::RadialGradient { .. }
-        | SceneNode::Text { .. } => true,
+        | SceneNode::RadialGradient { .. } => true,
+        // Emoji are drawn as images, which do not blend in the raster pass.
+        SceneNode::Text { content, .. } => !content.chars().any(crate::emoji::is_emoji_char),
         SceneNode::Group { children, .. } => gpu_blend_children_supported(children),
         SceneNode::Layer { .. }
         | SceneNode::Image { .. }

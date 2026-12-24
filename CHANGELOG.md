@@ -110,6 +110,8 @@
 
 ### Fixed
 
+- **Nodes with nothing to draw on `wgpu`**: an empty `Text` or `Path`, a `Text` or `Emoji` of size zero, a media node with no area and a box of negative size sent the whole frame to the CPU or drew something the CPU does not. A `Circle` of negative radius now draws as the CPU draws it.
+- **Emoji in `Text` on `wgpu`**: emoji were not drawn as the CPU draws them. A line holding emoji is now split into the same text runs and emoji on both renderers.
 - **Large text on `wgpu`**: a line of text whose bitmap is wider or taller than 2048 pixels, such as a heading across a 4K frame, used the CPU on every frame. The text atlas now grows to hold it, up to the device limit of at most 8192 pixels.
 - **`wgpu` shaders**: a translucent `Shader` between other nodes had its alpha applied twice, off by up to 58 levels from a rectangle of the same colour. A shader that does not compile panicked; it is now an error. `WgpuShaderRunner::render` returned colours premultiplied by alpha instead of the straight alpha of an `RgbaImage`.
 
