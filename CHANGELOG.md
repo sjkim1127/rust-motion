@@ -97,6 +97,7 @@
 
 ### Fixed
 
+- **Large text on `wgpu`**: a line of text whose bitmap is wider or taller than 2048 pixels, such as a heading across a 4K frame, used the CPU on every frame. The text atlas now grows to hold it, up to the device limit of at most 8192 pixels.
 - **`wgpu` shaders**: a translucent `Shader` between other nodes had its alpha applied twice, off by up to 58 levels from a rectangle of the same colour. A shader that does not compile panicked; it is now an error. `WgpuShaderRunner::render` returned colours premultiplied by alpha instead of the straight alpha of an `RgbaImage`.
 
 - **Opacity outside 0 to 1**: an animation that overshoots, such as a spring, gave a different frame on the `wgpu` and Metal backends than on the CPU reference, by up to 127 levels, and blurred layers, emoji and other content with such an opacity rendered on the CPU. The GPU backends now clamp where the CPU does. On the CPU, an opacity above 1 on a `VectorShape`, an `AnimatedStroke` or a `Scene3D` also thickened soft edges, brightened colours or made translucent faces more opaque; it now draws like 1, as on every other node.

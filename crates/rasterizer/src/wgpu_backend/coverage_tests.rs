@@ -3339,3 +3339,46 @@ fn gpu_large_displacement_maps_match_the_cpu() {
         map_height: height,
     }]);
 }
+
+/// Text whose bitmap is larger than the atlas starts out: a heading across a
+/// 4K frame is wider, and a giant initial is taller.
+#[test]
+fn text_larger_than_the_atlas_runs_on_the_gpu() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping coverage test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    // With the fonts the GPU backend loads.
+    let cpu = crate::tiny_skia_backend::TinySkiaBackend::new();
+    for (content, font_size, width, height) in [
+        ("MOTION ".repeat(6), 120.0, 3840, 200),
+        ("Q".to_string(), 2400.0, 2200, 2600),
+    ] {
+        let scene = Scene {
+            nodes: vec![SceneNode::Text {
+                x: 8.0,
+                y: height as f32 * 0.75,
+                content,
+                font_size,
+                color: Color::WHITE,
+                font_weight: 400,
+                font_sources: Vec::new(),
+            }],
+        };
+        let config = FrameConfig::new(width, height, 0, 30.0);
+        let actual = gpu.render_frame(&scene, &config).unwrap();
+        let expected = cpu.render_frame(&scene, &config).unwrap();
+        let total: u64 = actual
+            .as_raw()
+            .iter()
+            .zip(expected.as_raw())
+            .map(|(a, b)| u64::from(a.abs_diff(*b)))
+            .sum();
+        let mean = total as f64 / expected.as_raw().len() as f64;
+        assert!(mean < 1.0, "{font_size}px: mean difference {mean}");
+        // Glyphs, not the blocks drawn when no font is loaded.
+        let inked = expected.pixels().filter(|pixel| pixel.0[3] > 0).count();
+        assert!(inked > 0 && inked < (width * height / 2) as usize);
+    }
+}
