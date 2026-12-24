@@ -4,7 +4,13 @@ use lyon_tessellation::FillVertex;
 use std::sync::Arc;
 use tiny_skia::Transform;
 
+/// The stops one instance carries; a gradient with more is drawn as several.
 pub(crate) const MAX_GRADIENT_STOPS: usize = 16;
+/// Set in `kind_data[1]`, above the stop count, when the stops of another
+/// instance come before those of this one.
+pub(crate) const GRADIENT_CONTINUES_BEFORE: u32 = 1 << 8;
+/// The same for stops that come after.
+pub(crate) const GRADIENT_CONTINUES_AFTER: u32 = 1 << 9;
 pub(crate) const SAMPLE_COUNT: u32 = 4;
 /// Largest side the shared text atlas may grow to (an 8192² R8 atlas is
 /// 64 MiB). It starts at 2048² and grows only when one frame needs more room.

@@ -77,6 +77,12 @@ pub(crate) fn compile_nodes(
 ) -> Option<()> {
     for node in nodes {
         match node {
+            // A clip that covers nothing hides the whole layer, as on the CPU.
+            SceneNode::Layer {
+                clip: Some(crate::scene::ClipRegion::Rect { x, y, w, h, .. }),
+                ..
+            } if [*x, *y, *w, *h].iter().all(|v| v.is_finite()) && (*w <= 0.0 || *h <= 0.0) => {}
+
             SceneNode::Rect {
                 x,
                 y,
@@ -87,6 +93,9 @@ pub(crate) fn compile_nodes(
                 stroke_width,
                 corner_radius,
             } => {
+                if tiny_skia::Rect::from_xywh(*x, *y, *w, *h).is_none() {
+                    continue;
+                }
                 let active_stroke = stroke.filter(|_| *stroke_width > 0.0);
                 let expansion = active_stroke
                     .map(|_| stroke_width * 0.5 + 1.0)
@@ -114,6 +123,8 @@ pub(crate) fn compile_nodes(
                 stroke,
                 stroke_width,
             } => {
+                // The CPU path of a negative radius is the same circle.
+                let r = &r.abs();
                 let active_stroke = stroke.filter(|_| *stroke_width > 0.0);
                 let expansion = active_stroke
                     .map(|_| stroke_width * 0.5 + 1.0)
@@ -139,13 +150,17 @@ pub(crate) fn compile_nodes(
                 stroke_width,
                 opacity: node_opacity,
             } => {
-                let path = svgpath_to_tiny_skia(d)?;
+                // Nothing drawable, as in an empty path: the CPU skips it.
+                let Some(path) = svgpath_to_tiny_skia(d) else {
+                    continue;
+                };
                 let combined_opacity = opacity * node_opacity;
                 if let Some(fill) = fill {
                     output.push(mesh_command(&path, *fill, combined_opacity, transform)?);
                 }
                 if let Some(stroke) = stroke.filter(|_| *stroke_width > 0.0) {
-                    let stroked = path.stroke(
+                    // A stroke with no outline, as of a single point, draws nothing.
+                    if let Some(stroked) = path.stroke(
                         &Stroke {
                             width: *stroke_width,
                             ..Default::default()
@@ -155,8 +170,9 @@ pub(crate) fn compile_nodes(
                             .0
                             .max(transform.get_scale().1)
                             .max(1.0),
-                    )?;
-                    output.push(mesh_command(&stroked, stroke, combined_opacity, transform)?);
+                    ) {
+                        output.push(mesh_command(&stroked, stroke, combined_opacity, transform)?);
+                    }
                 }
             }
 
@@ -198,7 +214,8 @@ pub(crate) fn compile_nodes(
                         )?);
                     }
                     if let Some(stroke) = stroke_color.filter(|_| *stroke_width > 0.0) {
-                        let stroked = sk_path.stroke(
+                        // A stroke with no outline, as of a single point, draws nothing.
+                        if let Some(stroked) = sk_path.stroke(
                             &Stroke {
                                 width: *stroke_width,
                                 miter_limit: rust_motion_doc::ShapeStroke::default().miter_limit,
@@ -209,8 +226,14 @@ pub(crate) fn compile_nodes(
                                 .0
                                 .max(transform.get_scale().1)
                                 .max(1.0),
-                        )?;
-                        output.push(mesh_command(&stroked, stroke, combined_opacity, transform)?);
+                        ) {
+                            output.push(mesh_command(
+                                &stroked,
+                                stroke,
+                                combined_opacity,
+                                transform,
+                            )?);
+                        }
                     }
                 } else {
                     // Boolean, inverted and faded shapes: rasterize tightly with
@@ -308,26 +331,28 @@ pub(crate) fn compile_nodes(
                 angle_deg,
                 stops,
             } => {
-                if stops.is_empty() {
+                if stops.is_empty() || tiny_skia::Rect::from_xywh(*x, *y, *w, *h).is_none() {
                     continue;
                 }
-                let mut instance = gradient_instance(stops, opacity, transform)?;
-                instance.kind_data[0] = 2;
-                instance.bounds = [*x, *y, *w, *h];
-                instance.shape_bounds = instance.bounds;
-                instance.params[2] = *angle_deg;
-                output.push(DrawCommand::Analytic { instance });
+                for mut instance in gradient_instances(stops, opacity, transform)? {
+                    instance.kind_data[0] = 2;
+                    instance.bounds = [*x, *y, *w, *h];
+                    instance.shape_bounds = instance.bounds;
+                    instance.params[2] = *angle_deg;
+                    output.push(DrawCommand::Analytic { instance });
+                }
             }
 
             SceneNode::RadialGradient { cx, cy, r, stops } => {
                 if stops.is_empty() {
                     continue;
                 }
-                let mut instance = gradient_instance(stops, opacity, transform)?;
-                instance.kind_data[0] = 3;
-                instance.bounds = [cx - r, cy - r, r * 2.0, r * 2.0];
-                instance.shape_bounds = instance.bounds;
-                output.push(DrawCommand::Analytic { instance });
+                for mut instance in gradient_instances(stops, opacity, transform)? {
+                    instance.kind_data[0] = 3;
+                    instance.bounds = [cx - r, cy - r, r * 2.0, r * 2.0];
+                    instance.shape_bounds = instance.bounds;
+                    output.push(DrawCommand::Analytic { instance });
+                }
             }
 
             SceneNode::Image {
@@ -342,10 +367,11 @@ pub(crate) fn compile_nodes(
                 if ![*x, *y, *w, *h, *node_opacity]
                     .iter()
                     .all(|value| value.is_finite())
-                    || *w <= 0.0
-                    || *h <= 0.0
                 {
                     return None;
+                }
+                if *w <= 0.0 || *h <= 0.0 {
+                    continue;
                 }
                 let mut instance =
                     GpuInstance::solid(Color::WHITE, opacity * *node_opacity, transform);
@@ -375,12 +401,13 @@ pub(crate) fn compile_nodes(
                 if ![*x, *y, *w, *h, *node_opacity]
                     .iter()
                     .all(|value| value.is_finite())
-                    || *w <= 0.0
-                    || *h <= 0.0
                     || !time.is_finite()
                     || *time < 0.0
                 {
                     return None;
+                }
+                if *w <= 0.0 || *h <= 0.0 {
+                    continue;
                 }
                 let mut instance =
                     GpuInstance::solid(Color::WHITE, opacity * *node_opacity, transform);
@@ -412,11 +439,11 @@ pub(crate) fn compile_nodes(
                     .iter()
                     .all(|value| value.is_finite())
                     || !time.is_finite()
-                    || *w <= 0.0
-                    || *h <= 0.0
-                    || *playback_rate <= 0.0
                 {
                     return None;
+                }
+                if *w <= 0.0 || *h <= 0.0 {
+                    continue;
                 }
                 let playback_time = *time * f64::from(*playback_rate);
                 let target_w = w.round().max(1.0) as u32;
@@ -457,19 +484,21 @@ pub(crate) fn compile_nodes(
                 if ![*x, *y, *w, *h, *node_opacity, *playback_rate]
                     .iter()
                     .all(|value| value.is_finite())
-                    || *w <= 0.0
-                    || *h <= 0.0
                     || !time.is_finite()
-                    || *time < 0.0
-                    || *playback_rate <= 0.0
                 {
                     return None;
+                }
+                if *w <= 0.0 || *h <= 0.0 {
+                    continue;
                 }
                 let playback_time = *time * f64::from(*playback_rate);
                 let t_start = std::time::Instant::now();
                 let frame_res = font.gif_frame_with_index(src, playback_time, *loop_behavior);
                 *asset_decode_ns += t_start.elapsed().as_nanos() as u64;
-                let (frame_index, image) = frame_res.ok().flatten()?;
+                // No frame, as after a GIF played once: the CPU draws nothing.
+                let Some((frame_index, image)) = frame_res.ok()? else {
+                    continue;
+                };
                 let mut instance =
                     GpuInstance::solid(Color::WHITE, opacity * *node_opacity, transform);
                 instance.kind_data[0] = 5;
@@ -494,8 +523,35 @@ pub(crate) fn compile_nodes(
                 font_sources,
                 font_weight,
             } => {
-                if ![*x, *y, *font_size].iter().all(|v| v.is_finite()) || *font_size <= 0.0 {
+                if ![*x, *y, *font_size].iter().all(|v| v.is_finite()) {
                     return None;
+                }
+                if content.is_empty() || *font_size <= 0.0 {
+                    continue;
+                }
+                if content.chars().any(crate::emoji::is_emoji_char) {
+                    if !font.font_sources_readable(font_sources) {
+                        return None;
+                    }
+                    let runs = crate::tiny_skia_backend::render_node::split_emoji_runs(
+                        content,
+                        (*x, *y),
+                        *font_size,
+                        *color,
+                        *font_weight,
+                        font_sources,
+                    );
+                    compile_nodes(
+                        &runs,
+                        transform,
+                        opacity,
+                        output,
+                        font,
+                        canvas,
+                        path_mask,
+                        asset_decode_ns,
+                    )?;
+                    continue;
                 }
                 let t_start = std::time::Instant::now();
                 let rendered =
@@ -828,12 +884,16 @@ pub(crate) fn compile_nodes(
                 if ![*x, *y, *size, *node_opacity]
                     .iter()
                     .all(|value| value.is_finite())
-                    || *size <= 0.0
                 {
                     return None;
                 }
+                if *size <= 0.0 {
+                    continue;
+                }
                 let size_px = size.round().clamp(8.0, 1024.0) as u32;
-                let image = crate::emoji::render_emoji(emoji, size_px)?;
+                let Some(image) = crate::emoji::render_emoji(emoji, size_px) else {
+                    continue;
+                };
                 let mut instance =
                     GpuInstance::solid(Color::WHITE, opacity * *node_opacity, transform);
                 instance.kind_data[0] = 5;
@@ -861,12 +921,13 @@ pub(crate) fn compile_nodes(
                 if ![*x, *y, *width, *height, *node_opacity]
                     .iter()
                     .all(|value| value.is_finite())
-                    || *width <= 0.0
-                    || *height <= 0.0
                     || !time.is_finite()
                     || *time < 0.0
                 {
                     return None;
+                }
+                if *width <= 0.0 || *height <= 0.0 {
+                    continue;
                 }
                 let target_w = width.round().max(1.0) as u32;
                 let target_h = height.round().max(1.0) as u32;
@@ -975,10 +1036,11 @@ pub(crate) fn compile_nodes(
                 if ![*x, *y, *w, *h, *node_opacity]
                     .iter()
                     .all(|v| v.is_finite())
-                    || *w <= 0.0
-                    || *h <= 0.0
                 {
                     return None;
+                }
+                if *w <= 0.0 || *h <= 0.0 {
+                    continue;
                 }
                 let combined_opacity = opacity * node_opacity;
                 if combined_opacity <= 0.0 {

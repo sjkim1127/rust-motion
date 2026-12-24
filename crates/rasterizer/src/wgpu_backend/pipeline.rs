@@ -628,7 +628,7 @@ fn mix_gradient_stops(a: vec4<f32>, b: vec4<f32>, amount: f32) -> vec4<f32> {
 }
 
 fn gradient_color(instance_idx: u32, t: f32) -> vec4<f32> {
-    let count = max(instances[instance_idx].kind_data.y, 1u);
+    let count = max(instances[instance_idx].kind_data.y & 0xffu, 1u);
     if t <= instances[instance_idx].stop_positions[0].x {
         return instances[instance_idx].stop_colors[0];
     }
@@ -650,6 +650,16 @@ fn gradient_color(instance_idx: u32, t: f32) -> vec4<f32> {
         previous_color = next_color;
     }
     return previous_color;
+}
+
+// Whether another instance of this gradient draws position `t`.
+fn gradient_run_excludes(instance_idx: u32, t: f32) -> bool {
+    let data = instances[instance_idx].kind_data.y;
+    if (data & 0x100u) != 0u && t <= instances[instance_idx].stop_positions[0].x {
+        return true;
+    }
+    let last = max(data & 0xffu, 1u) - 1u;
+    return (data & 0x200u) != 0u && t > instances[instance_idx].stop_positions[last].x;
 }
 
 @fragment
@@ -712,6 +722,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let center = shape.xy + shape.zw * 0.5;
         let half_diagonal = length(shape.zw) * 0.5;
         let t = dot(in.local_position - center, dir) / max(half_diagonal * 2.0, 0.000001) + 0.5;
+        if gradient_run_excludes(in.instance_index, clamp(t, 0.0, 1.0)) {
+            discard;
+        }
         col = gradient_color(in.instance_index, clamp(t, 0.0, 1.0));
 
     } else if shape_type == 3u {
@@ -719,6 +732,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let radius = max(shape.z * 0.5, 0.000001);
         let distance = length(in.local_position - center);
         let t = clamp(distance / radius, 0.0, 1.0);
+        if gradient_run_excludes(in.instance_index, t) {
+            discard;
+        }
         col = gradient_color(in.instance_index, t);
         // The gradient fills a disc, not its bounding square.
         coverage = 1.0 - smoothstep(-0.75, 0.75, distance - radius);

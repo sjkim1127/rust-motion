@@ -3382,3 +3382,381 @@ fn text_larger_than_the_atlas_runs_on_the_gpu() {
         assert!(inked > 0 && inked < (width * height / 2) as usize);
     }
 }
+
+/// Gradients with more stops than one instance carries are drawn as runs of
+/// stops. Translucent colours show a pixel drawn twice or not at all, and the
+/// hard edges sit where one run ends and the next begins.
+#[test]
+fn gradients_with_many_stops_match_the_cpu() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping coverage test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let cpu = crate::tiny_skia_backend::TinySkiaBackend::headless();
+    let stops = |count: usize, hard_edges: &[usize]| -> Vec<GradientStop> {
+        let mut positions: Vec<f32> = (0..count)
+            .map(|i| 0.1 + 0.8 * i as f32 / (count - 1) as f32)
+            .collect();
+        for &edge in hard_edges {
+            positions[edge] = positions[edge - 1];
+        }
+        positions
+            .iter()
+            .enumerate()
+            .map(|(i, &position)| GradientStop {
+                position,
+                color: Color::rgba(
+                    if i % 2 == 0 { 240 } else { 20 },
+                    (i * 29 % 256) as u8,
+                    if i % 3 == 0 { 220 } else { 40 },
+                    160,
+                ),
+            })
+            .collect()
+    };
+    let config = FrameConfig::new(256, 256, 0, 30.0);
+    for count in [16, 17, 31, 32, 64] {
+        let hard: Vec<usize> = [15, 31].into_iter().filter(|&edge| edge < count).collect();
+        let gradients = [
+            SceneNode::LinearGradient {
+                x: 8.0,
+                y: 8.0,
+                w: 240.0,
+                h: 240.0,
+                angle_deg: 70.0,
+                stops: stops(count, &hard),
+            },
+            SceneNode::RadialGradient {
+                cx: 128.0,
+                cy: 128.0,
+                r: 120.0,
+                stops: stops(count, &hard),
+            },
+        ];
+        for gradient in gradients {
+            let scene = Scene {
+                nodes: vec![gradient],
+            };
+            let actual = gpu.render_frame(&scene, &config).unwrap();
+            let expected = cpu.render_frame(&scene, &config).unwrap();
+            let differences = actual
+                .as_raw()
+                .iter()
+                .zip(expected.as_raw())
+                .map(|(a, b)| a.abs_diff(*b));
+            let total: u64 = differences.clone().map(u64::from).sum();
+            let mean = total as f64 / expected.as_raw().len() as f64;
+            let far = differences.filter(|&d| d > 24).count();
+            assert!(
+                mean < 0.5 && far == 0,
+                "{count} stops: mean difference {mean}, {far} bytes over 24 levels off"
+            );
+        }
+    }
+}
+
+/// Renders `nodes` over a backdrop on both renderers and counts the bytes more
+/// than `tolerance` levels apart, or `None` if strict GPU mode refuses them.
+fn bytes_apart(gpu: &WgpuBackend, nodes: Vec<SceneNode>, tolerance: u8) -> Option<usize> {
+    let cpu = crate::tiny_skia_backend::TinySkiaBackend::new();
+    let mut scene = Scene {
+        nodes: vec![pane(4, 4, 100, 80, 255)],
+    };
+    scene.nodes.extend(nodes);
+    let config = FrameConfig::new(160, 100, 0, 30.0);
+    let expected = cpu.render_frame(&scene, &config).unwrap();
+    let actual = gpu.render_frame(&scene, &config).ok()?;
+    let apart = actual
+        .as_raw()
+        .iter()
+        .zip(expected.as_raw())
+        .filter(|(a, b)| a.abs_diff(**b) > tolerance);
+    Some(apart.count())
+}
+
+fn label(content: &str) -> SceneNode {
+    sized_label(content, 40.0)
+}
+
+fn sized_label(content: &str, font_size: f32) -> SceneNode {
+    SceneNode::Text {
+        x: 8.0,
+        y: 60.0,
+        content: content.into(),
+        font_size,
+        color: Color::WHITE,
+        font_weight: 400,
+        font_sources: Vec::new(),
+    }
+}
+
+fn white_stops() -> Vec<GradientStop> {
+    vec![GradientStop {
+        position: 0.0,
+        color: Color::WHITE,
+    }]
+}
+
+/// A white pixel stretched over `w` by `h`.
+fn picture(w: f32, h: f32) -> SceneNode {
+    SceneNode::Image {
+        src: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ\
+              AAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="
+            .into(),
+        x: 40.0,
+        y: 30.0,
+        w,
+        h,
+        fit: crate::scene::ImageFit::Fill,
+        opacity: 1.0,
+    }
+}
+
+/// A box inside a layer clipped to `w` wide from `x`.
+fn clipped(x: f32, w: f32, corner_radius: f32) -> SceneNode {
+    SceneNode::Layer {
+        opacity: 1.0,
+        blend_mode: crate::scene::BlendMode::Normal,
+        clip: Some(crate::scene::ClipRegion::Rect {
+            x,
+            y: 20.0,
+            w,
+            h: 40.0,
+            corner_radius,
+        }),
+        mask: None,
+        mask_mode: crate::scene::MaskMode::Alpha,
+        filters: Vec::new(),
+        shadow: None,
+        children: vec![pane(20, 10, 80, 70, 255)],
+    }
+}
+
+fn displaced(map: Vec<u8>) -> SceneNode {
+    SceneNode::Layer {
+        opacity: 1.0,
+        blend_mode: crate::scene::BlendMode::Normal,
+        clip: None,
+        mask: None,
+        mask_mode: crate::scene::MaskMode::Alpha,
+        filters: vec![SceneFilter::DisplacementMap {
+            channel_x: crate::vfx::DisplacementChannel::Red,
+            channel_y: crate::vfx::DisplacementChannel::Green,
+            max_horizontal: 4.0,
+            max_vertical: 4.0,
+            wrap_mode: crate::vfx::DisplacementWrap::Clamp,
+            map_source: Some(map),
+            map_width: 0,
+            map_height: 0,
+        }],
+        shadow: None,
+        children: vec![pane(30, 20, 60, 50, 255)],
+    }
+}
+
+/// Nodes with nothing to draw, which animations pass through: the first frame
+/// of a typewriter effect, a path not yet written, a box shrinking past zero.
+#[test]
+fn empty_and_degenerate_nodes_stay_on_the_gpu() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping coverage test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let path = |d: &str| SceneNode::Path {
+        d: d.into(),
+        fill: Some(Color::WHITE),
+        stroke: Some(Color::rgb(200, 30, 30)),
+        stroke_width: 3.0,
+        opacity: 1.0,
+    };
+    let rect = |w: f32, h: f32| SceneNode::Rect {
+        x: 40.0,
+        y: 30.0,
+        w,
+        h,
+        fill: Color::WHITE,
+        stroke: Some(Color::rgb(200, 30, 30)),
+        stroke_width: 4.0,
+        corner_radius: 0.0,
+    };
+    let circle = |r: f32| SceneNode::Circle {
+        cx: 60.0,
+        cy: 40.0,
+        r,
+        fill: Color::WHITE,
+        stroke: Some(Color::rgb(200, 30, 30)),
+        stroke_width: 4.0,
+    };
+    let cases = [
+        ("empty text", label("")),
+        ("empty path", path("")),
+        ("path of one move", path("M 30 30")),
+        ("unreadable path", path("not a path")),
+        ("negative width", rect(-20.0, 30.0)),
+        ("negative height", rect(20.0, -30.0)),
+        ("negative width, no stroke", pane(40, 30, -20, 30, 255)),
+        (
+            "negative linear gradient",
+            SceneNode::LinearGradient {
+                x: 40.0,
+                y: 30.0,
+                w: -20.0,
+                h: 30.0,
+                angle_deg: 0.0,
+                stops: white_stops(),
+            },
+        ),
+        (
+            "negative radial gradient",
+            SceneNode::RadialGradient {
+                cx: 60.0,
+                cy: 40.0,
+                r: -12.0,
+                stops: white_stops(),
+            },
+        ),
+        ("negative image", picture(-20.0, 30.0)),
+        ("empty image", picture(0.0, 30.0)),
+        ("path of one point", path("M 30 30 L 30 30")),
+        ("path of a move and a close", path("M 30 30 Z")),
+        ("text of no size", sized_label("grow", 0.0)),
+        (
+            "emoji of no size",
+            SceneNode::Emoji {
+                emoji: "\u{1F389}".into(),
+                x: 40.0,
+                y: 30.0,
+                size: 0.0,
+                opacity: 1.0,
+            },
+        ),
+        ("clip of no width", clipped(30.0, 0.0, 0.0)),
+        ("clip of negative width", clipped(60.0, -20.0, 0.0)),
+        ("clip of negative radius", clipped(30.0, 40.0, -3.0)),
+        ("displacement by no map", displaced(Vec::new())),
+        (
+            "3D view of no width",
+            SceneNode::Scene3D {
+                x: 40.0,
+                y: 30.0,
+                w: 0.0,
+                h: 30.0,
+                scene: Default::default(),
+                opacity: 1.0,
+            },
+        ),
+    ];
+    let failed: Vec<String> = cases
+        .into_iter()
+        .filter_map(|(name, node)| match bytes_apart(&gpu, vec![node], 2) {
+            Some(0) => None,
+            Some(apart) => Some(format!("{name}: {apart} bytes apart")),
+            None => Some(format!("{name}: CPU")),
+        })
+        .collect();
+    assert!(failed.is_empty(), "{failed:?}");
+
+    // A negative radius is the same circle on the CPU. Its edge differs
+    // between the renderers like that of any circle, so compare the GPU's own.
+    let config = FrameConfig::new(160, 100, 0, 30.0);
+    let render = |r: f32| {
+        let scene = Scene {
+            nodes: vec![circle(r)],
+        };
+        gpu.render_frame(&scene, &config).unwrap()
+    };
+    assert_eq!(render(-12.0).as_raw(), render(12.0).as_raw());
+}
+
+#[test]
+fn text_with_emoji_matches_the_cpu() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping coverage test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let multiplied = SceneNode::Layer {
+        opacity: 1.0,
+        blend_mode: crate::scene::BlendMode::Multiply,
+        clip: None,
+        mask: None,
+        mask_mode: crate::scene::MaskMode::Alpha,
+        filters: Vec::new(),
+        shadow: None,
+        children: vec![label("\u{1F389}")],
+    };
+    for (name, node) in [("alone", label("\u{1F389}")), ("multiplied", multiplied)] {
+        let apart = bytes_apart(&gpu, vec![node], 48).expect(name);
+        assert!(apart < 200, "{name}: {apart} bytes apart");
+    }
+
+    // A line is drawn as the runs the CPU splits it into. The renderers place
+    // text at a fraction of a pixel differently, so compare the GPU's own.
+    let config = FrameConfig::new(160, 100, 0, 30.0);
+    let render = |nodes: Vec<SceneNode>| gpu.render_frame(&Scene { nodes }, &config).unwrap();
+    let runs = crate::tiny_skia_backend::render_node::split_emoji_runs(
+        "Hi \u{1F389} ok",
+        (8.0, 60.0),
+        40.0,
+        Color::WHITE,
+        400,
+        &[],
+    );
+    assert_eq!(runs.len(), 3);
+    assert_eq!(
+        render(vec![label("Hi \u{1F389} ok")]).as_raw(),
+        render(runs).as_raw()
+    );
+}
+
+/// A GIF played once, past its end or backwards, stays on the GPU.
+#[test]
+fn gifs_past_their_end_or_reversed_match_the_cpu() {
+    use image::codecs::gif::GifEncoder;
+    use image::{Delay, Frame, RgbaImage};
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping coverage test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("two-frames.gif");
+    let mut encoder = GifEncoder::new(std::fs::File::create(&path).unwrap());
+    for color in [[255, 0, 0, 255], [0, 0, 255, 255]] {
+        let image = RgbaImage::from_pixel(2, 2, image::Rgba(color));
+        let delay = Delay::from_numer_denom_ms(100, 1);
+        encoder
+            .encode_frame(Frame::from_parts(image, 0, 0, delay))
+            .unwrap();
+    }
+    drop(encoder);
+
+    use crate::gif_cache::LoopBehavior::{Loop, Pause, Unmount};
+    for (time, playback_rate, loop_behavior) in [
+        (0.5, 1.0, Unmount),
+        (0.15, -1.0, Loop),
+        (0.15, -1.0, Pause),
+        (0.15, 0.0, Loop),
+        (-0.05, 1.0, Loop),
+    ] {
+        let gif = SceneNode::Gif {
+            src: path.to_string_lossy().into_owned(),
+            time,
+            x: 20.0,
+            y: 20.0,
+            w: 40.0,
+            h: 40.0,
+            playback_rate,
+            loop_behavior,
+            fit: crate::scene::ImageFit::Fill,
+            opacity: 1.0,
+        };
+        assert_eq!(
+            bytes_apart(&gpu, vec![gif], 2),
+            Some(0),
+            "time {time} rate {playback_rate} {loop_behavior:?}"
+        );
+    }
+}

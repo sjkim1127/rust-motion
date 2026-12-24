@@ -12,6 +12,8 @@
 
 ### Added
 
+- **Gradients with many stops on the GPU**: a `LinearGradient` or `RadialGradient` with more than 16 stops sent the frame to the CPU on `wgpu`. It is now drawn there in runs of 16 stops.
+
 - **Large displacement maps on the GPU**: a `DisplacementMap` filter with a `map_source` over 4 MiB, such as a map the size of a video frame, used the CPU. `wgpu` now takes maps up to 128 MiB, which holds an 8K RGBA map.
 
 - **Shaders anywhere on the GPU**: a `Shader` inside a layer, group, mask or track matte now runs its WGSL on the `wgpu` backend; before, such frames used the CPU, which draws a placeholder gradient instead of running the source. Shaders are no longer read back to the CPU to be composited, and the GPU-native frame sinks accept them.
@@ -118,6 +120,9 @@
 
 ### Fixed
 
+- **GIF and Lottie playback on `wgpu`**: a GIF played once with `Unmount` sent every frame after its end to the CPU, as did a negative time or a playback rate of zero or less.
+- **Nodes with nothing to draw on `wgpu`**: an empty `Text` or `Path`, a `Text` or `Emoji` of size zero, a media node or `Scene3D` with no area, a box of negative size, a clip that covers nothing or has a negative corner radius, and a `DisplacementMap` with no map bytes sent the whole frame to the CPU or drew something the CPU does not. A `Circle` of negative radius now draws as the CPU draws it.
+- **Emoji in `Text` on `wgpu`**: emoji were not drawn as the CPU draws them. A line holding emoji is now split into the same text runs and emoji on both renderers.
 - **Large text on `wgpu`**: a line of text whose bitmap is wider or taller than 2048 pixels, such as a heading across a 4K frame, used the CPU on every frame. The text atlas now grows to hold it, up to the device limit of at most 8192 pixels.
 - **`wgpu` shaders**: a translucent `Shader` between other nodes had its alpha applied twice, off by up to 58 levels from a rectangle of the same colour. A shader that does not compile panicked; it is now an error. `WgpuShaderRunner::render` returned colours premultiplied by alpha instead of the straight alpha of an `RgbaImage`.
 

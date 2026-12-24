@@ -3613,7 +3613,9 @@ fn unsupported_nodes_trigger_cpu_fallback() {
             opacity: 1.0,
         }],
     };
-    assert!(!gpu_supports_scene(&invalid_path_scene));
+    // The CPU draws what parses before the first error, here nothing.
+    let commands = compile_scene(&invalid_path_scene, &TinySkiaBackend::headless()).unwrap();
+    assert!(commands.is_empty());
 }
 
 #[test]
@@ -3741,7 +3743,7 @@ fn nested_groups_compile_with_the_inner_transform_first() {
 }
 
 #[test]
-fn gradients_beyond_the_uniform_limit_use_cpu_fallback() {
+fn gradients_beyond_the_uniform_limit_are_drawn_in_runs() {
     let scene = Scene {
         nodes: vec![SceneNode::LinearGradient {
             x: 0.0,
@@ -3758,7 +3760,8 @@ fn gradients_beyond_the_uniform_limit_use_cpu_fallback() {
         }],
     };
 
-    assert!(!gpu_supports_scene(&scene));
+    let commands = compile_scene(&scene, &TinySkiaBackend::headless()).unwrap();
+    assert_eq!(commands.len(), 2);
 }
 
 #[test]

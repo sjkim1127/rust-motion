@@ -37,7 +37,8 @@ pub(super) fn gpu_clip_mask_info(
         fill: Color::WHITE,
         stroke: None,
         stroke_width: 0.0,
-        corner_radius: *corner_radius,
+        // The CPU rounds corners only by a positive radius.
+        corner_radius: corner_radius.max(0.0),
     };
     let mut info = gpu_mask_shapes(&[node], transform, crate::scene::MaskMode::Alpha)?;
     info.2.fill(6);
