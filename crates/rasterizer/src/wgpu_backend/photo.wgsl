@@ -109,10 +109,26 @@ fn pinch(p: vec2<f32>, half: vec2<f32>) -> vec2<f32> {
     return half + d * scaled / r;
 }
 
+// `asin` of a value in 0..=1 to within a few units in the last place. The
+// built-in one may be a coarse approximation (Mesa's is off by 2e-4), which
+// moves samples enough to change pixels.
+fn arcsine(x: f32) -> f32 {
+    let upper = x > 0.5;
+    var z = x * x;
+    var t = x;
+    if upper {
+        z = 0.5 * (1.0 - x);
+        t = sqrt(z);
+    }
+    let series = 0.16666752 + z * (0.074953003 + z * (0.045470026 + z * (0.024181311 + z * 0.042163199)));
+    let angle = t + t * z * series;
+    return select(angle, PI / 2.0 - 2.0 * angle, upper);
+}
+
 fn sphere(rn: f32, amount: f32) -> f32 {
     var target_radius = sin(rn * PI / 2.0);
     if amount >= 0.0 {
-        target_radius = asin(rn) * 2.0 / PI;
+        target_radius = arcsine(rn) * 2.0 / PI;
     }
     return rn + abs(amount) * (target_radius - rn);
 }

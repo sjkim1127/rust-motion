@@ -99,6 +99,23 @@ fn surface(c: u32, centre: u32) -> f32 {
     return own;
 }
 
+fn surface_byte(c: u32, own: u32) -> u32 {
+    return u32(floor(clamp(surface(c, own), 0.0, 1.0) * 255.0 + 0.5));
+}
+
+// The median of the window, or for Dust & Scratches `own` where the table
+// says that the median leaves it unchanged.
+fn median_byte(c: u32, own: u32, rank: u32, mode: u32, table: u32) -> u32 {
+    let median = level_of_rank(c, rank);
+    if mode == DUST {
+        let at = table + own * 2u;
+        if f32(median) >= values[at] && f32(median) <= values[at + 1u] {
+            return own;
+        }
+    }
+    return median;
+}
+
 @compute @workgroup_size(16, 1, 1)
 fn cs_histogram(@builtin(global_invocation_id) gid: vec3<u32>) {
     if gid.x >= size.height {
@@ -120,22 +137,24 @@ fn cs_histogram(@builtin(global_invocation_id) gid: vec3<u32>) {
     let table = 5u + u32(reach);
     for (var x = 0; x < width; x++) {
         let own = straight(vec2<i32>(x, y));
-        var out = own;
+        // Built whole: FXC cannot compile a write to a vector component picked
+        // by a loop variable inside this loop.
+        var out: vec4<u32>;
         if mode == SURFACE {
-            for (var c = 0u; c < 3u; c++) {
-                let mean = clamp(surface(c, own[c]), 0.0, 1.0);
-                out[c] = u32(floor(mean * 255.0 + 0.5));
-            }
+            out = vec4<u32>(
+                surface_byte(0u, own.r),
+                surface_byte(1u, own.g),
+                surface_byte(2u, own.b),
+                own.a,
+            );
         } else {
-            for (var c = 0u; c < 4u; c++) {
-                let median = level_of_rank(c, samples / 2u);
-                var keep = false;
-                if mode == DUST {
-                    let at = table + own[c] * 2u;
-                    keep = f32(median) >= values[at] && f32(median) <= values[at + 1u];
-                }
-                out[c] = select(median, own[c], keep);
-            }
+            let rank = samples / 2u;
+            out = vec4<u32>(
+                median_byte(0u, own.r, rank, mode, table),
+                median_byte(1u, own.g, rank, mode, table),
+                median_byte(2u, own.b, rank, mode, table),
+                median_byte(3u, own.a, rank, mode, table),
+            );
         }
         let rgb = (out.rgb * out.a + vec3<u32>(127u)) / 255u;
         textureStore(dst_tex, vec2<i32>(x, y), vec4<f32>(vec3<f32>(rgb), f32(out.a)) / 255.0);
