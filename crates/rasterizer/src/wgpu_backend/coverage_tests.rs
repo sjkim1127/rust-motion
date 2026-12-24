@@ -2822,3 +2822,41 @@ fn a_layer_of_one_shape_runs_its_photo_filter_on_the_gpu() {
     .collect();
     assert_cpu_list(cases, &[]);
 }
+
+#[test]
+fn wide_box_blurs_run_on_the_gpu_like_on_the_cpu() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping wide box blur test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let cpu = crate::tiny_skia_backend::TinySkiaBackend::headless();
+    let config = FrameConfig::new(320, 200, 0, 30.0);
+    for radius in [129.0, 600.0, 2000.0] {
+        // The content touches two edges of the frame, which a box blur repeats.
+        let scene = Scene {
+            nodes: vec![SceneNode::Layer {
+                opacity: 1.0,
+                blend_mode: crate::scene::BlendMode::Normal,
+                clip: None,
+                mask: None,
+                mask_mode: crate::scene::MaskMode::Alpha,
+                filters: vec![SceneFilter::BoxBlur { radius }],
+                shadow: None,
+                children: vec![pane(0, 0, 90, 70, 255), pane(150, 90, 90, 70, 160)],
+            }],
+        };
+        let expected = cpu.render_frame(&scene, &config).unwrap();
+        let actual = gpu
+            .render_frame(&scene, &config)
+            .unwrap_or_else(|error| panic!("radius {radius}: {error}"));
+        let max = actual
+            .as_raw()
+            .iter()
+            .zip(expected.as_raw())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(max <= 2, "radius {radius}: differs by {max}");
+    }
+}

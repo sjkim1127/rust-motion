@@ -452,6 +452,10 @@ enum GpuLayerFilter {
 /// Fold `Opacity` filters into a single multiplier and lower any sequence of
 /// GPU compute filters (`Blur`, `BoxBlur`, `Lut3D`) in authored order.
 /// Returns `None` if any filter is unsupported or has invalid parameters.
+/// The widest box blur the sliding-window kernel takes: the limit of
+/// Photoshop's dialog. Its cost per pixel barely depends on the radius.
+const MAX_BOX_BLUR_RADIUS: f32 = 2000.0;
+
 fn parse_gpu_layer_filters(
     filters: &[SceneFilter],
     opts: &LowerOptions,
@@ -497,9 +501,7 @@ fn parse_gpu_layer_filters(
                     });
                 }
             }
-            SceneFilter::BoxBlur { radius }
-                if radius.is_finite() && (0.0..=128.0).contains(radius) =>
-            {
+            SceneFilter::BoxBlur { radius } if (0.0..=MAX_BOX_BLUR_RADIUS).contains(radius) => {
                 if !opts.capabilities.contains(CapabilityFlags::COMPUTE_PASS) {
                     return None;
                 }
