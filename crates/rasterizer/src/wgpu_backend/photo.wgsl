@@ -56,29 +56,30 @@ fn edged(p: vec2<i32>, edge: u32) -> vec4<f32> {
     return vec4<f32>(0.0);
 }
 
+// One of the four samples of `bilinear`, premultiplied and weighted.
+fn corner(origin: vec2<i32>, step: vec2<i32>, t: vec2<f32>, edge: u32) -> vec4<f32> {
+    let w = select(vec2<f32>(1.0) - t, t, step == vec2<i32>(1));
+    let weight = w.x * w.y;
+    if weight <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    let sample = edged(origin + step, edge);
+    return vec4<f32>(sample.rgb * sample.a * weight, sample.a * weight);
+}
+
 // Bilinear sample, weighted by alpha, of the pixel centres around `p`.
 fn bilinear(p: vec2<f32>, edge: u32) -> vec4<f32> {
     let f = p - vec2<f32>(0.5);
     let base = floor(f);
     let t = f - base;
     let origin = vec2<i32>(base);
-    var color = vec3<f32>(0.0);
-    var alpha = 0.0;
-    for (var i = 0u; i < 4u; i++) {
-        let step = vec2<i32>(i32(i & 1u), i32(i >> 1u));
-        let w = select(vec2<f32>(1.0) - t, t, step == vec2<i32>(1));
-        let weight = w.x * w.y;
-        if weight <= 0.0 {
-            continue;
-        }
-        let sample = edged(origin + step, edge);
-        color += sample.rgb * sample.a * weight;
-        alpha += sample.a * weight;
+    let sum = corner(origin, vec2<i32>(0, 0), t, edge) + corner(origin, vec2<i32>(1, 0), t, edge)
+        + corner(origin, vec2<i32>(0, 1), t, edge) + corner(origin, vec2<i32>(1, 1), t, edge);
+    var color = sum.rgb;
+    if sum.a > 0.0 {
+        color /= sum.a;
     }
-    if alpha > 0.0 {
-        color /= alpha;
-    }
-    return vec4<f32>(color, alpha);
+    return vec4<f32>(color, sum.a);
 }
 
 fn luma(c: vec3<f32>) -> f32 {
