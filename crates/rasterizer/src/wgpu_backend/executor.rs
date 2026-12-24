@@ -1,10 +1,11 @@
 //! Narrow [`RenderExecutor`] implementation for [`WgpuBackend`].
 
-use super::color::{has_photo_entry, ColorKernel};
+use super::color::{has_photo_entry, variable_blur_levels, ColorKernel};
 use super::*;
 use crate::render_ir::color_ops::{CHANNEL_TABLE_LEN, POINT_OP_STRIDE};
 use crate::render_ir::photo_ops::{
-    HISTOGRAM_KIND, MORPHOLOGY_KIND, MOSAIC_KIND, SEPARABLE_BLUR_KIND, SHARPEN_KIND,
+    HISTOGRAM_KIND, MORPHOLOGY_KIND, MOSAIC_KIND, SEPARABLE_BLUR_KIND, SHAPE_BLUR_KIND,
+    SHARPEN_KIND, VARIABLE_BLUR_KIND,
 };
 use crate::render_ir::{
     decode_lut3d_params, lower_scene_to_plan, shader_inline_opacity_supported, CapabilityFlags,
@@ -881,6 +882,16 @@ impl WgpuBackend {
                                         let table = if params[1] == 2.0 { 512 } else { 0 };
                                         params.len() == *reach as usize + 5 + table
                                     }),
+                                ),
+                                _ if params.first() == Some(&SHAPE_BLUR_KIND) => (
+                                    ColorKernel::ShapeBlur,
+                                    params.get(1).is_some_and(|spans| {
+                                        params.len() == 3 * *spans as usize + 3
+                                    }),
+                                ),
+                                _ if params.first() == Some(&VARIABLE_BLUR_KIND) => (
+                                    ColorKernel::VariableBlur,
+                                    variable_blur_levels(params).is_some(),
                                 ),
                                 _ => (
                                     ColorKernel::PhotoFilter,

@@ -7,6 +7,8 @@ use wgpu::util::DeviceExt;
 
 /// Every formula mirrors `tiny_skia_backend::filters`, which works on 8-bit
 /// premultiplied pixels and rounds after each filter.
+use crate::render_ir::photo_ops::{SEPARABLE_BLUR_KIND, VARIABLE_BLUR_LEVELS};
+
 const COLOR_WGSL: &str = r#"
 struct Size {
     width: u32,
@@ -661,7 +663,7 @@ fn cs_point_color(@builtin(global_invocation_id) gid: vec3<u32>) {
 "#;
 
 /// The entry points of `photo.wgsl` by the kind of filter they run.
-const PHOTO_ENTRIES: [(u16, &str); 34] = [
+const PHOTO_ENTRIES: [(u16, &str); 37] = [
     (1, "cs_desaturate"),
     (2, "cs_offset"),
     (3, "cs_emboss"),
@@ -696,6 +698,9 @@ const PHOTO_ENTRIES: [(u16, &str); 34] = [
     (37, "cs_displace"),
     (38, "cs_spin_blur"),
     (39, "cs_path_blur"),
+    (40, "cs_facet"),
+    (41, "cs_color_halftone"),
+    (44, "cs_copy"),
 ];
 
 fn photo_entry(kind: f32) -> Option<usize> {
@@ -707,6 +712,54 @@ fn photo_entry(kind: f32) -> Option<usize> {
 /// Whether `photo.wgsl` has an entry point for filters of `kind`.
 pub(crate) fn has_photo_entry(kind: f32) -> bool {
     photo_entry(kind).is_some()
+}
+
+/// Holds the integer row sums of Shape Blur.
+const SUMS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
+
+/// The four bindings of a kernel pass, reading `source` and writing `target`.
+fn two_pass_layout(
+    device: &wgpu::Device,
+    source: wgpu::TextureSampleType,
+    target: wgpu::TextureFormat,
+) -> wgpu::BindGroupLayout {
+    let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty,
+        count: None,
+    };
+    let buffer = |ty| wgpu::BindingType::Buffer {
+        ty,
+        has_dynamic_offset: false,
+        min_binding_size: None,
+    };
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("compute_shape_bgl"),
+        entries: &[
+            entry(
+                0,
+                wgpu::BindingType::Texture {
+                    multisampled: false,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    sample_type: source,
+                },
+            ),
+            entry(
+                1,
+                wgpu::BindingType::StorageTexture {
+                    access: wgpu::StorageTextureAccess::WriteOnly,
+                    format: target,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                },
+            ),
+            entry(2, buffer(wgpu::BufferBindingType::Uniform)),
+            entry(
+                3,
+                buffer(wgpu::BufferBindingType::Storage { read_only: true }),
+            ),
+        ],
+    })
 }
 
 /// Holds the row pass of a blur without losing precision.
@@ -728,6 +781,28 @@ pub(crate) enum ColorKernel {
     Sharpen,
     /// Median, Dust & Scratches and Surface Blur (`histogram.wgsl`).
     Histogram,
+    /// The two-pass Shape Blur (`shape_blur.wgsl`).
+    ShapeBlur,
+    /// Tilt-Shift, Iris Blur and Field Blur (`variable.wgsl`).
+    VariableBlur,
+}
+
+/// The settings and the blur of each level in the values of a variable blur,
+/// or `None` if the values are not laid out as `variable.wgsl` expects.
+pub(crate) fn variable_blur_levels(
+    values: &[f32],
+) -> Option<(&[f32], [&[f32]; VARIABLE_BLUR_LEVELS])> {
+    let length = *values.get(1)? as usize;
+    let settings = values.get(2..)?.get(..length)?;
+    let mut rest = values.get(2 + length..)?;
+    let mut levels: [&[f32]; VARIABLE_BLUR_LEVELS] = [&[]; VARIABLE_BLUR_LEVELS];
+    for level in &mut levels {
+        let reach = *rest.get(1)? as usize;
+        let (blur, after) = rest.split_at_checked(reach.checked_mul(4)?.checked_add(5)?)?;
+        *level = blur;
+        rest = after;
+    }
+    rest.is_empty().then_some((settings, levels))
 }
 
 pub(crate) struct ColorPipelines {
@@ -753,6 +828,16 @@ pub(crate) struct ColorPipelines {
     sharpen_bind_group_layout: wgpu::BindGroupLayout,
     sharpen: wgpu::ComputePipeline,
     histogram: wgpu::ComputePipeline,
+    /// The layouts of the two passes of Shape Blur, whose row sums are integers.
+    sums_bind_group_layout: wgpu::BindGroupLayout,
+    gather_bind_group_layout: wgpu::BindGroupLayout,
+    shape_sums: wgpu::ComputePipeline,
+    shape_gather: wgpu::ComputePipeline,
+    /// The layout of the pass that adds one level of a variable blur.
+    level_bind_group_layout: wgpu::BindGroupLayout,
+    variable_sharp: wgpu::ComputePipeline,
+    variable_level: wgpu::ComputePipeline,
+    variable_finish: wgpu::ComputePipeline,
 }
 
 impl ColorPipelines {
@@ -876,6 +961,27 @@ impl ColorPipelines {
             source: wgpu::ShaderSource::Wgsl(include_str!("histogram.wgsl").into()),
         });
         let histogram = pipeline(&histogram_shader, "cs_histogram");
+        let float = wgpu::TextureSampleType::Float { filterable: false };
+        let uint = wgpu::TextureSampleType::Uint;
+        let sums_bind_group_layout = two_pass_layout(device, float, SUMS_FORMAT);
+        let gather_bind_group_layout = two_pass_layout(device, uint, RENDER_FORMAT);
+        let shape_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rust_motion_shape_blur_shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shape_blur.wgsl").into()),
+        });
+        let sums_layout = pipeline_layout(&sums_bind_group_layout);
+        let gather_layout = pipeline_layout(&gather_bind_group_layout);
+        let shape_sums = pipeline_with(&sums_layout, &shape_shader, "cs_sums");
+        let shape_gather = pipeline_with(&gather_layout, &shape_shader, "cs_gather");
+        let level_bind_group_layout = bind_group_layout_writing(ROWS_FORMAT, flat, true);
+        let variable_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rust_motion_variable_blur_shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("variable.wgsl").into()),
+        });
+        let variable_sharp = pipeline_with(&rows_layout, &variable_shader, "cs_sharp");
+        let level_layout = pipeline_layout(&level_bind_group_layout);
+        let variable_level = pipeline_with(&level_layout, &variable_shader, "cs_level");
+        let variable_finish = pipeline(&variable_shader, "cs_finish");
         let channel_table = pipeline(&shader, "cs_channel_table");
         let point_color = pipeline(&shader, "cs_point_color");
         let photo_layout = pipeline_layout(&bind_group_layout);
@@ -898,6 +1004,14 @@ impl ColorPipelines {
             sharpen_bind_group_layout,
             sharpen,
             histogram,
+            sums_bind_group_layout,
+            gather_bind_group_layout,
+            shape_sums,
+            shape_gather,
+            level_bind_group_layout,
+            variable_sharp,
+            variable_level,
+            variable_finish,
         }
     }
 }
@@ -1024,6 +1138,137 @@ impl WgpuBackend {
                     bind_group_for(
                         device, layout, &rows, dst_view, &uniforms, &storage, original,
                     ),
+                    squares,
+                );
+                return;
+            }
+            ColorKernel::VariableBlur => {
+                // The executor refuses values that are not laid out.
+                let Some((settings, levels)) = variable_blur_levels(values) else {
+                    return;
+                };
+                let float_texture = |label| {
+                    self.ctx
+                        .device
+                        .create_texture(&wgpu::TextureDescriptor {
+                            label: Some(label),
+                            size: wgpu::Extent3d {
+                                width,
+                                height,
+                                depth_or_array_layers: 1,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: ROWS_FORMAT,
+                            usage: wgpu::TextureUsages::STORAGE_BINDING
+                                | wgpu::TextureUsages::TEXTURE_BINDING,
+                            view_formats: &[],
+                        })
+                        .create_view(&wgpu::TextureViewDescriptor::default())
+                };
+                let rows = float_texture("compute_variable_rows");
+                let mut sum = float_texture("compute_variable_sum");
+                let mut next = float_texture("compute_variable_next");
+                // The blur of a level, its number and the settings.
+                let level_values = |blur: &[f32], level: usize| {
+                    let mut all = blur.to_vec();
+                    all.push(level as f32);
+                    all.extend_from_slice(settings);
+                    buffer(
+                        "compute_variable_values",
+                        bytemuck_cast(&all),
+                        wgpu::BufferUsages::STORAGE,
+                    )
+                };
+                let sharp = level_values(&[SEPARABLE_BLUR_KIND, 0.0, 1.0, 0.0, 1.0], 0);
+                dispatch_groups(
+                    &pipelines.variable_sharp,
+                    bind_group_for(
+                        device,
+                        &pipelines.rows_bind_group_layout,
+                        src_view,
+                        &sum,
+                        &uniforms,
+                        &sharp,
+                        None,
+                    ),
+                    squares,
+                );
+                for (level, blur) in (1..).zip(levels) {
+                    let values = level_values(blur, level);
+                    dispatch_groups(
+                        &pipelines.blur_rows,
+                        bind_group_for(
+                            device,
+                            &pipelines.rows_bind_group_layout,
+                            src_view,
+                            &rows,
+                            &uniforms,
+                            &values,
+                            None,
+                        ),
+                        squares,
+                    );
+                    dispatch_groups(
+                        &pipelines.variable_level,
+                        bind_group_for(
+                            device,
+                            &pipelines.level_bind_group_layout,
+                            &rows,
+                            &next,
+                            &uniforms,
+                            &values,
+                            Some(&sum),
+                        ),
+                        squares,
+                    );
+                    std::mem::swap(&mut sum, &mut next);
+                }
+                dispatch_groups(
+                    &pipelines.variable_finish,
+                    bind_group_for(
+                        device,
+                        &pipelines.bind_group_layout,
+                        &sum,
+                        dst_view,
+                        &uniforms,
+                        &storage,
+                        None,
+                    ),
+                    squares,
+                );
+                return;
+            }
+            ColorKernel::ShapeBlur => {
+                let sums = self.ctx.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("compute_shape_sums"),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: SUMS_FORMAT,
+                    usage: wgpu::TextureUsages::STORAGE_BINDING
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                let sums = sums.create_view(&wgpu::TextureViewDescriptor::default());
+                let bind = |layout, src, dst| {
+                    bind_group_for(device, layout, src, dst, &uniforms, &storage, None)
+                };
+                // One invocation per row.
+                dispatch_groups(
+                    &pipelines.shape_sums,
+                    bind(&pipelines.sums_bind_group_layout, src_view, &sums),
+                    [height.div_ceil(16), 1],
+                );
+                dispatch_groups(
+                    &pipelines.shape_gather,
+                    bind(&pipelines.gather_bind_group_layout, &sums, dst_view),
                     squares,
                 );
                 return;

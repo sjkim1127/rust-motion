@@ -1229,6 +1229,134 @@ fn wind(p: vec2<i32>) -> vec4<f32> {
     return pixel;
 }
 
+// Returns `x` as a value the compiler cannot see through, so the operation
+// that produced it stays one correctly rounded `f32` operation instead of being
+// fused or reordered with the next. `values[1]` is zero.
+fn exact(x: f32) -> f32 {
+    return bitcast<f32>(bitcast<u32>(x) ^ bitcast<u32>(values[1]));
+}
+
+// `x / 9` rounded to nearest, for zero and normal positive `x`; the built-in
+// division may be off by a few units in the last place.
+fn ninth(x: f32) -> f32 {
+    let bits = bitcast<u32>(x);
+    if (bits & 0x7fffffffu) == 0u {
+        return 0.0;
+    }
+    let mantissa = (bits & 0x7fffffu) | 0x800000u;
+    var shift = 4u;
+    if (mantissa << 4u) / 9u >= 0x1000000u {
+        shift = 3u;
+    }
+    let numerator = mantissa << shift;
+    var quotient = numerator / 9u;
+    if 2u * (numerator - 9u * quotient) > 9u {
+        quotient += 1u;
+    }
+    // A quotient rounded up to 2^24 carries into the exponent.
+    return bitcast<f32>((((bits >> 23u) - shift) << 23u) + (quotient - 0x800000u));
+}
+
+struct Window {
+    variance: f32,
+    total: vec4<u32>,
+}
+
+// The variance of the lightness and the sum of the 3×3 window at `origin`, with
+// the CPU's order of operations.
+fn facet_window(origin: vec2<i32>) -> Window {
+    var total = vec4<u32>(0u);
+    var sum = 0.0;
+    var squares = 0.0;
+    for (var dy = 0; dy < 3; dy++) {
+        for (var dx = 0; dx < 3; dx++) {
+            let bytes = vec4<u32>(clamped(origin + vec2<i32>(dx, dy)) * 255.0 + vec4<f32>(0.5));
+            total += bytes;
+            let red = exact(0.299 * values[2u + bytes.r]);
+            let green = exact(0.587 * values[2u + bytes.g]);
+            let blue = exact(0.114 * values[2u + bytes.b]);
+            let light = exact(exact(red + green) + blue);
+            sum = exact(sum + light);
+            squares = exact(squares + exact(light * light));
+        }
+    }
+    let mean = ninth(sum);
+    return Window(exact(ninth(squares) - exact(mean * mean)), total);
+}
+
+// Each pixel takes the mean of whichever of the four windows around it has the
+// least variance in lightness; the first one wins a tie.
+fn facet(p: vec2<i32>) -> vec4<f32> {
+    var best = facet_window(p + vec2<i32>(-2, -2));
+    for (var i = 1u; i < 4u; i++) {
+        let origin = vec2<i32>(i32(i & 1u), i32(i >> 1u)) * 2 - vec2<i32>(2);
+        let window = facet_window(p + origin);
+        if window.variance < best.variance {
+            best = window;
+        }
+    }
+    return vec4<f32>((best.total + vec4<u32>(4u)) / vec4<u32>(9u)) / 255.0;
+}
+
+// How much of the pixel at `at` (canvas coordinates) the dots of one
+// channel's screen cover.
+fn halftone_coverage(at: vec2<f32>, channel: u32) -> f32 {
+    let cell = values[2];
+    let offset = values[3];
+    let largest = values[4];
+    let s = values[5u + 2u * channel];
+    let c = values[6u + 2u * channel];
+    let screen = vec2<f32>(at.x * c + at.y * s, -at.x * s + at.y * c);
+    let home = floor(screen / cell);
+    var coverage = 0.0;
+    for (var dj = -1; dj <= 1; dj++) {
+        for (var di = -1; di <= 1; di++) {
+            let mu = exact((home.x + f32(di) + 0.5) * cell);
+            let mv = exact((home.y + f32(dj) + 0.5) * cell);
+            let d = distance(screen, vec2<f32>(mu, mv));
+            if d >= largest + 0.5 {
+                continue;
+            }
+            // The dot's centre in canvas space, rounded as the CPU does: the
+            // pixels it is measured from depend on the last bit.
+            let x = exact(exact(mu * c) - exact(mv * s));
+            let y = exact(exact(mu * s) + exact(mv * c));
+            var total = 0.0;
+            for (var tap = 0u; tap < 5u; tap++) {
+                var tap_at = vec2<f32>(x, y);
+                if tap > 0u {
+                    let right = ((tap - 1u) & 1u) == 1u;
+                    let down = tap > 2u;
+                    tap_at.x = exact(x + select(-offset, offset, right));
+                    tap_at.y = exact(y + select(-offset, offset, down));
+                }
+                total += clamped(vec2<i32>(floor(tap_at)))[channel];
+            }
+            let value = clamp(total / 5.0, 0.0, 1.0);
+            let ink = 1.0 - value;
+            let touch = PI / 4.0;
+            var radius: f32;
+            if ink <= touch {
+                radius = cell * sqrt(ink / PI);
+            } else {
+                radius = cell * (0.5 + (ink - touch) / (1.0 - touch) * (0.70710677 - 0.5));
+            }
+            coverage = max(coverage, min(clamp(radius - d + 0.5, 0.0, 1.0), PI * radius * radius));
+        }
+    }
+    return coverage;
+}
+
+fn color_halftone(p: vec2<i32>) -> vec4<f32> {
+    let at = vec2<f32>(p) + vec2<f32>(0.5);
+    let ink = vec3<f32>(
+        halftone_coverage(at, 0u),
+        halftone_coverage(at, 1u),
+        halftone_coverage(at, 2u),
+    );
+    return vec4<f32>(vec3<f32>(1.0) - ink, texel(p).a);
+}
+
 // Every filter has its own entry point, and so its own pipeline: WARP, the
 // software D3D12 adapter, crashes running one that holds all of them.
 
@@ -1526,5 +1654,29 @@ fn cs_path_blur(@builtin(global_invocation_id) gid: vec3<u32>) {
     if inside_canvas(gid) {
         let p = vec2<i32>(gid.xy);
         store(p, path_blur(p));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_facet(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, facet(p));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_color_halftone(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, color_halftone(p));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_copy(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, texel(p));
     }
 }

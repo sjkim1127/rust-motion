@@ -20,6 +20,12 @@ pub(crate) fn radius(r: f32) -> f32 {
     }
 }
 
+/// The rows of Shape Blur's kernel as `(dy, first dx, last dx)`, relative to
+/// the output pixel. Every sample in them has the same weight.
+pub fn shape_blur_spans(r: f32, shape: BlurShape) -> Vec<(i32, i32, i32)> {
+    Spans::new(radius(r), shape_inside(shape)).rows
+}
+
 pub(crate) struct Prepared {
     spans: Spans,
 }

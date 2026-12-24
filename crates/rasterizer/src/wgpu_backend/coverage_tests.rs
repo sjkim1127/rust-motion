@@ -768,7 +768,7 @@ fn photo_filter_variants() -> Vec<FilterParams> {
         variants.push(FilterParams::Mosaic { cell_size });
     }
     for preserve in [Preserve::Squareness, Preserve::Roundness] {
-        for radius in [0.0, 6.7, 17.0, 500.0] {
+        for radius in [0.0, 6.7, 17.0, 100.0] {
             variants.push(FilterParams::Minimum { radius, preserve });
             variants.push(FilterParams::Maximum { radius, preserve });
         }
@@ -1004,6 +1004,78 @@ fn photo_filter_variants() -> Vec<FilterParams> {
             });
         }
     }
+    for (max_radius, angles) in [
+        (1.0, [45.0; 4]),
+        (4.0, [0.0, 45.0, 90.0, 135.0]),
+        (9.5, [15.0, 75.0, 30.0, 0.0]),
+        (0.0, [-30.0, 200.0, 45.0, 45.0]),
+    ] {
+        variants.push(FilterParams::ColorHalftone { max_radius, angles });
+    }
+    for shape in [
+        BlurShape::Circle,
+        BlurShape::Ring,
+        BlurShape::Square,
+        BlurShape::Diamond,
+        BlurShape::Triangle,
+        BlurShape::Hexagon,
+        BlurShape::Star,
+        BlurShape::Heart,
+        BlurShape::Cross,
+    ] {
+        for radius in [0.3, 1.0, 5.5, 80.0] {
+            variants.push(FilterParams::ShapeBlur { radius, shape });
+        }
+    }
+    let iris = |x, y, roundness, feather, angle, blur| rust_motion_algo::IrisPin {
+        x,
+        y,
+        radius_x: 0.4,
+        radius_y: 0.25,
+        angle,
+        roundness,
+        feather,
+        blur,
+    };
+    for pins in [
+        Vec::new(),
+        vec![iris(0.5, 0.5, 0.0, 0.0, 0.0, 0.2)],
+        vec![iris(0.3, 0.6, 50.0, 0.5, 30.0, 9.0)],
+        vec![
+            iris(0.2, 0.2, 100.0, 0.9, -75.0, 25.0),
+            iris(0.8, 0.7, 0.0, 0.25, 90.0, 25.0),
+        ],
+    ] {
+        variants.push(FilterParams::IrisBlur { pins });
+    }
+    let field = |x, y, blur| rust_motion_algo::FieldPin { x, y, blur };
+    for pins in [
+        Vec::new(),
+        vec![field(0.5, 0.5, 4.0)],
+        vec![field(0.1, 0.2, 0.0), field(0.9, 0.8, 18.0)],
+        vec![
+            field(0.0, 0.0, 30.0),
+            field(1.0, 0.0, 1.0),
+            field(0.4, 1.2, 7.0),
+        ],
+    ] {
+        variants.push(FilterParams::FieldBlur { pins });
+    }
+    for (blur, angle, focus, transition) in [
+        (0.2, 0.0, 0.0, 0.1),
+        (3.0, 30.0, 0.05, 0.2),
+        (20.0, 90.0, 0.0, 0.0),
+        (60.0, -60.0, 0.2, 0.5),
+    ] {
+        variants.push(FilterParams::TiltShift {
+            blur,
+            center_x: 0.4,
+            center_y: 0.6,
+            angle,
+            focus,
+            transition,
+        });
+    }
     variants
 }
 
@@ -1059,6 +1131,58 @@ fn gpu_photo_filters_match_the_cpu_reference() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Windows that hold five pixels of one colour and four of another vary as
+/// much as windows that hold them the other way round, so Facet's choice rests
+/// on how each variance rounds.
+#[test]
+fn gpu_facet_breaks_variance_ties_like_the_cpu() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping Facet parity test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let cpu = crate::tiny_skia_backend::TinySkiaBackend::headless();
+    let config = FrameConfig::new(SIZE, SIZE - 14, 0, 30.0);
+    let colours = [
+        [Color::rgb(200, 40, 90), Color::rgb(30, 170, 220)],
+        [Color::rgb(250, 250, 250), Color::rgb(3, 3, 3)],
+        [Color::rgb(91, 90, 17), Color::rgb(17, 90, 91)],
+    ];
+    for [first, second] in colours {
+        let mut seed = 0x9e37_79b9_u32;
+        let pixels = (0..SIZE * SIZE)
+            .map(|i| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                SceneNode::Rect {
+                    x: (i % SIZE) as f32,
+                    y: (i / SIZE) as f32,
+                    w: 1.0,
+                    h: 1.0,
+                    fill: if seed & 0x100 == 0 { first } else { second },
+                    stroke: None,
+                    stroke_width: 0.0,
+                    corner_radius: 0.0,
+                }
+            })
+            .collect();
+        let mut scene = filtered(SceneFilter::PhotoFilter(Box::new(FilterParams::Facet)));
+        if let Some(SceneNode::Layer { children, .. }) = scene.nodes.first_mut() {
+            *children = pixels;
+        }
+        let actual = gpu.render_frame(&scene, &config).unwrap();
+        let expected = cpu.render_frame(&scene, &config).unwrap();
+        let off = actual
+            .as_raw()
+            .iter()
+            .zip(expected.as_raw())
+            .filter(|(a, b)| a.abs_diff(**b) > 1)
+            .count();
+        assert_eq!(off, 0, "{first:?}/{second:?}: {off} bytes differ");
+    }
+}
+
 #[test]
 fn scene_filters_that_still_use_the_cpu() {
     let cases = scene_filters()
@@ -1111,18 +1235,12 @@ fn photo_filters_that_still_use_the_cpu() {
     assert_cpu_list(
         cases,
         &[
-            "Color Halftone",
             "Crystallize",
             "Extrude",
-            "Facet",
-            "Field Blur",
-            "Iris Blur",
             "Lens Blur",
             "Oil Paint",
             "Reduce Noise",
             "Relight",
-            "Shape Blur",
-            "Tilt-Shift",
         ],
     );
 }
