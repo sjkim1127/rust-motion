@@ -5,7 +5,7 @@
 //! result is identical. Filters that mix channels or depend on the pixel position
 //! are encoded as a list of operations that the point-colour kernel evaluates.
 
-use super::photo_ops::encode_photo_filter;
+use super::photo_ops::{encode_photo_filter, matte_values};
 use crate::scene::SceneFilter;
 use crate::tiny_skia_backend::filters::{apply_filter, filter_adjustment};
 use rust_motion_algo::FilterParams;
@@ -49,6 +49,7 @@ pub(crate) fn color_class(filter: &SceneFilter) -> Option<ColorClass> {
             FilterParams::Invert | FilterParams::Solarize => Some(ColorClass::Table),
             _ => encode_photo_filter(params).map(|_| ColorClass::Photo),
         },
+        SceneFilter::Matte { threshold, .. } => matte_values(*threshold).map(|_| ColorClass::Photo),
         // A wider Surface Blur than the small kernel reaches runs as the
         // photo filter, which is what the CPU runs for it at every radius.
         SceneFilter::SurfaceBlur { radius, threshold } if *radius > 16.0 && *threshold >= 0.0 => {

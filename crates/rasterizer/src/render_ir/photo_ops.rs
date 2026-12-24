@@ -505,6 +505,17 @@ fn oil_paint(
     Some(values)
 }
 
+/// The kind of the scene's Matte filter (`matte.wgsl`): `[kind, threshold
+/// distance]`.
+pub(crate) const MATTE_KIND: f32 = 51.0;
+
+/// What `matte.wgsl` reads for a matte of `threshold`.
+pub(crate) fn matte_values(threshold: f32) -> Option<Vec<f32>> {
+    threshold
+        .is_finite()
+        .then(|| vec![MATTE_KIND, threshold.clamp(0.0, 1.0) * 150.0])
+}
+
 /// The widest histogram window; Photoshop's dialogs stop at 500.
 const MAX_WINDOW_REACH: f32 = 1000.0;
 

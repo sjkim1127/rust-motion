@@ -802,6 +802,8 @@ pub(crate) enum ColorKernel {
     LensBlur,
     /// Oil Paint (`oil_paint.wgsl`).
     OilPaint,
+    /// The scene's Matte filter (`matte.wgsl`).
+    Matte,
 }
 
 /// The settings and the blur of each level in the values of a variable blur,
@@ -868,6 +870,9 @@ pub(crate) struct ColorPipelines {
     extrude_draw: wgpu::ComputePipeline,
     lens_sums: wgpu::ComputePipeline,
     lens_gather: wgpu::ComputePipeline,
+    /// The passes of Matte, which share the layout of Crystallize.
+    matte_border: wgpu::ComputePipeline,
+    matte_apply: wgpu::ComputePipeline,
 }
 
 impl ColorPipelines {
@@ -1064,6 +1069,12 @@ impl ColorPipelines {
         });
         let lens_sums = pipeline_with(&sums_layout, &lens_shader, "cs_sums");
         let lens_gather = pipeline_with(&gather_layout, &lens_shader, "cs_gather");
+        let matte_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rust_motion_matte_shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("matte.wgsl").into()),
+        });
+        let matte_border = pipeline_with(&crystallize_layout, &matte_shader, "cs_border");
+        let matte_apply = pipeline_with(&crystallize_layout, &matte_shader, "cs_apply");
         let channel_table = pipeline(&shader, "cs_channel_table");
         let point_color = pipeline(&shader, "cs_point_color");
         let photo_layout = pipeline_layout(&bind_group_layout);
@@ -1102,6 +1113,8 @@ impl ColorPipelines {
             crystallize_bind_group_layout,
             crystallize_sum,
             crystallize_fill,
+            matte_border,
+            matte_apply,
             extrude_cells,
             extrude_draw,
             lens_sums,
@@ -1390,17 +1403,25 @@ impl WgpuBackend {
                 );
                 return;
             }
-            ColorKernel::Crystallize => {
-                let (values, cells) = crystallize_values(values, width, height);
+            ColorKernel::Crystallize | ColorKernel::Matte => {
+                let matte = matches!(kernel, ColorKernel::Matte);
+                // Matte sums three channels of the border; Crystallize nine
+                // words for each cell at the edges.
+                let (values, words) = if matte {
+                    (values.to_vec(), 3)
+                } else {
+                    let (values, cells) = crystallize_values(values, width, height);
+                    (values, u64::from(cells) * 9)
+                };
                 let storage = buffer(
                     "compute_crystallize_values",
                     bytemuck_cast(&values),
                     wgpu::BufferUsages::STORAGE,
                 );
-                // Nine words for each cell, which start at zero.
+                // The sums start at zero.
                 let sums = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("compute_crystallize_sums"),
-                    size: u64::from(cells) * 9 * 4,
+                    size: words * 4,
                     usage: wgpu::BufferUsages::STORAGE,
                     mapped_at_creation: false,
                 });
@@ -1432,8 +1453,14 @@ impl WgpuBackend {
                         ],
                     })
                 };
-                for pipeline in [&pipelines.crystallize_sum, &pipelines.crystallize_fill] {
-                    dispatch_groups(pipeline, bind_group(), squares);
+                if matte {
+                    let longest = width.max(height).div_ceil(64);
+                    dispatch_groups(&pipelines.matte_border, bind_group(), [longest, 1]);
+                    dispatch_groups(&pipelines.matte_apply, bind_group(), squares);
+                } else {
+                    for pipeline in [&pipelines.crystallize_sum, &pipelines.crystallize_fill] {
+                        dispatch_groups(pipeline, bind_group(), squares);
+                    }
                 }
                 return;
             }

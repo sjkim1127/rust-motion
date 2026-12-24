@@ -4,9 +4,9 @@ use super::color::{has_photo_entry, variable_blur_levels, ColorKernel};
 use super::*;
 use crate::render_ir::color_ops::{CHANNEL_TABLE_LEN, POINT_OP_STRIDE};
 use crate::render_ir::photo_ops::{
-    CRYSTALLIZE_KIND, EXTRUDE_KIND, HISTOGRAM_KIND, LENS_BLUR_KIND, MORPHOLOGY_KIND, MOSAIC_KIND,
-    OIL_PAINT_KIND, REDUCE_NOISE_KIND, RELIGHT_KIND, SEPARABLE_BLUR_KIND, SHAPE_BLUR_KIND,
-    SHARPEN_KIND, VARIABLE_BLUR_KIND,
+    CRYSTALLIZE_KIND, EXTRUDE_KIND, HISTOGRAM_KIND, LENS_BLUR_KIND, MATTE_KIND, MORPHOLOGY_KIND,
+    MOSAIC_KIND, OIL_PAINT_KIND, REDUCE_NOISE_KIND, RELIGHT_KIND, SEPARABLE_BLUR_KIND,
+    SHAPE_BLUR_KIND, SHARPEN_KIND, VARIABLE_BLUR_KIND,
 };
 use crate::render_ir::{
     decode_lut3d_params, lower_scene_to_plan, shader_inline_opacity_supported, CapabilityFlags,
@@ -899,6 +899,9 @@ impl WgpuBackend {
                                 }
                                 _ if params.first() == Some(&REDUCE_NOISE_KIND) => {
                                     (ColorKernel::ReduceNoise, params.len() == 9)
+                                }
+                                _ if params.first() == Some(&MATTE_KIND) => {
+                                    (ColorKernel::Matte, params.len() == 2)
                                 }
                                 _ if params.first() == Some(&OIL_PAINT_KIND) => {
                                     (ColorKernel::OilPaint, params.len() == 18)

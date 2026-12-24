@@ -1241,6 +1241,23 @@ fn gpu_wide_surface_blur_matches_the_cpu() {
     );
 }
 
+/// The matte keys out the mean colour of the border of the canvas, and the
+/// temporal denoiser of the scene leaves a single frame as it is.
+#[test]
+fn gpu_matte_and_temporal_denoise_match_the_cpu() {
+    let mut filters = [0.0, 0.2, 0.5, 1.0]
+        .map(|threshold| SceneFilter::Matte {
+            threshold,
+            temporal_smooth: 0.5,
+        })
+        .to_vec();
+    filters.push(SceneFilter::TemporalDenoise {
+        strength: 0.5,
+        motion_threshold: 0.1,
+    });
+    assert_full_canvas_filter_parity(filters);
+}
+
 /// Windows that hold five pixels of one colour and four of another vary as
 /// much as windows that hold them the other way round, so Facet's choice rests
 /// on how each variance rounds.
@@ -1487,10 +1504,7 @@ fn scene_filters_that_still_use_the_cpu() {
         .into_iter()
         .map(|(name, filter)| (name.to_string(), filtered(filter)))
         .collect();
-    assert_cpu_list(
-        cases,
-        &["fractal_noise", "inpaint", "matte", "temporal_denoise"],
-    );
+    assert_cpu_list(cases, &["fractal_noise", "inpaint"]);
 }
 
 #[test]
