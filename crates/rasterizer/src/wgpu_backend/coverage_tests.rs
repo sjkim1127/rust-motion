@@ -1049,6 +1049,7 @@ fn gpu_photo_filters_match_the_cpu_reference() {
                 names.push(variant(&p));
             }
         }
+        let mut failed = Vec::new();
         for name in names {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["gpu_photo_filters_match_the_cpu_reference", "--nocapture"])
@@ -1056,8 +1057,12 @@ fn gpu_photo_filters_match_the_cpu_reference() {
                 .status()
                 .unwrap();
             let _ = writeln!(std::io::stderr(), "PROBE {name}: {status}");
+            if !status.success() {
+                failed.push(name);
+            }
         }
-        panic!("probe run");
+        assert!(failed.is_empty(), "{failed:?}");
+        return;
     }
     let cases = cases.filter(|p| only.as_ref().is_none_or(|name| *name == variant(p)));
     for (params, content) in cases.flat_map(|p| [(p.clone(), colour_tiles()), (p, islands())]) {

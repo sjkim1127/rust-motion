@@ -1229,59 +1229,302 @@ fn wind(p: vec2<i32>) -> vec4<f32> {
     return pixel;
 }
 
-fn filtered(p: vec2<i32>) -> vec4<f32> {
-    let centre = vec2<f32>(p) + vec2<f32>(0.5);
-    let half = vec2<f32>(canvas()) / 2.0;
-    switch u32(values[0]) {
-        case 1u: {
-            let pixel = texel(p);
-            return vec4<f32>(vec3<f32>(luma(pixel.rgb)), pixel.a);
-        }
-        case 2u: { return offset(p); }
-        case 3u: { return emboss(p); }
-        case 4u: { return find_edges(p); }
-        case 5u: { return bilinear(twirl(centre, half), EDGE_REPEAT); }
-        case 6u: { return bilinear(pinch(centre, half), EDGE_REPEAT); }
-        case 7u: { return bilinear(spherize(centre, half), EDGE_REPEAT); }
-        case 8u: { return bilinear(ripple(centre), EDGE_REPEAT); }
-        case 9u: { return bilinear(polar(centre, half), EDGE_REPEAT); }
-        case 10u: { return bilinear(wave(centre), u32(values[3])); }
-        case 11u: { return fragment(p); }
-        case 12u: { return deinterlace(p); }
-        case 13u: { return ntsc(texel(p)); }
-        case 14u: { return hsb_hsl(texel(p)); }
-        case 15u: { return color_to_alpha(texel(p)); }
-        case 16u: { return custom(p); }
-        case 17u: { return bilinear(shear(centre, half), u32(values[1])); }
-        case 18u: { return bilinear(zigzag(centre, half), EDGE_REPEAT); }
-        case 19u: { return add_noise(p); }
-        case 20u: { return mezzotint(p); }
-        case 21u: { return diffuse(p); }
-        case 22u: { return trace_contour(p); }
-        case 23u: { return pointillize(p); }
-        case 27u: { return motion(p); }
-        case 30u: { return tiles(p); }
-        case 31u: { return wind(p); }
-        case 32u: { return smart_blur(p); }
-        case 33u: { return radial_blur(centre); }
-        case 34u: { return fibers(p); }
-        case 35u: { return lens_flare(p); }
-        case 36u: { return lighting(p); }
-        case 37u: { return displace(p); }
-        case 38u: { return spin_blur(p); }
-        case 39u: { return path_blur(p); }
-        default: { return texel(p); }
+// Every filter has its own entry point, and so its own pipeline: WARP, the
+// software D3D12 adapter, crashes running one that holds all of them.
+
+fn centre_of(p: vec2<i32>) -> vec2<f32> {
+    return vec2<f32>(p) + vec2<f32>(0.5);
+}
+
+fn half_size() -> vec2<f32> {
+    return vec2<f32>(canvas()) / 2.0;
+}
+
+fn desaturate(p: vec2<i32>) -> vec4<f32> {
+    let pixel = texel(p);
+    return vec4<f32>(vec3<f32>(luma(pixel.rgb)), pixel.a);
+}
+
+fn inside_canvas(gid: vec3<u32>) -> bool {
+    return gid.x < size.width && gid.y < size.height;
+}
+
+// Quantizes a straight result like the CPU surface, then premultiplies in
+// integers.
+fn store(p: vec2<i32>, color: vec4<f32>) {
+    let q = vec4<u32>(floor(clamp(color, vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0 + 0.5));
+    let rgb = (q.rgb * q.a + vec3<u32>(127u)) / 255u;
+    textureStore(dst_tex, p, vec4<f32>(vec3<f32>(rgb), f32(q.a)) / 255.0);
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_desaturate(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, desaturate(p));
     }
 }
 
 @compute @workgroup_size(8, 8, 1)
-fn cs_photo(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if gid.x >= size.width || gid.y >= size.height {
-        return;
+fn cs_offset(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, offset(p));
     }
-    let p = vec2<i32>(gid.xy);
-    // Quantize the straight result like the CPU surface, then premultiply in integers.
-    let q = vec4<u32>(floor(clamp(filtered(p), vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0 + 0.5));
-    let rgb = (q.rgb * q.a + vec3<u32>(127u)) / 255u;
-    textureStore(dst_tex, p, vec4<f32>(vec3<f32>(rgb), f32(q.a)) / 255.0);
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_emboss(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, emboss(p));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_find_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, find_edges(p));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_twirl(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, bilinear(twirl(centre_of(p), half_size()), EDGE_REPEAT));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_pinch(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, bilinear(pinch(centre_of(p), half_size()), EDGE_REPEAT));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_spherize(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, bilinear(spherize(centre_of(p), half_size()), EDGE_REPEAT));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_ripple(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, bilinear(ripple(centre_of(p)), EDGE_REPEAT));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_polar(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, bilinear(polar(centre_of(p), half_size()), EDGE_REPEAT));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_wave(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, bilinear(wave(centre_of(p)), u32(values[3])));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_fragment(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, fragment(p));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_deinterlace(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, deinterlace(p));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_ntsc(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, ntsc(texel(p)));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_hsb_hsl(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, hsb_hsl(texel(p)));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_color_to_alpha(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, color_to_alpha(texel(p)));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_custom(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, custom(p));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_shear(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, bilinear(shear(centre_of(p), half_size()), u32(values[1])));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_zigzag(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, bilinear(zigzag(centre_of(p), half_size()), EDGE_REPEAT));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_add_noise(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, add_noise(p));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_mezzotint(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, mezzotint(p));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_diffuse(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, diffuse(p));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_trace_contour(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, trace_contour(p));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_pointillize(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, pointillize(p));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_motion(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, motion(p));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, tiles(p));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_wind(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, wind(p));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_smart_blur(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, smart_blur(p));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_radial_blur(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, radial_blur(centre_of(p)));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_fibers(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, fibers(p));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_lens_flare(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, lens_flare(p));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_lighting(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, lighting(p));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_displace(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, displace(p));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_spin_blur(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, spin_blur(p));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_path_blur(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, path_blur(p));
+    }
 }

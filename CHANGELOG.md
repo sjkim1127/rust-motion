@@ -131,7 +131,6 @@
 
 ### Fixed
 
-- **Path Blur sample count**: along a uniform path, some pixels took one more sample than others because of rounding, so rows that should match differed.
 - **GPU**: a stream larger than the adapter's texture limit now counts its frames as CPU fallbacks. They were not counted before.
 - **GPU text**: a frame with more text than the 2048² text atlas holds rendered entirely on the CPU. The fallback reason gave no hint of this ("scene contains GPU-unsupported nodes or effects"). Dense text at 4K hit this on every frame. The atlas now grows, up to 8192² and the adapter's texture limit.
 - **GPU**: a stream that failed or was cancelled with frames still in flight left their readback buffers mapped, and the next render on the same backend failed to submit.
@@ -192,7 +191,6 @@
 
 ### Fixed
 
-- **Path Blur sample count**: along a uniform path, some pixels took one more sample than others because of rounding, so rows that should match differed.
 - **Animation**: `KeyframeEase::influence` is always a percentage. 1% (and 0.5%) used to be read as 100% (50%); the minimum influence is now `MIN_INFLUENCE_PERCENT` (0.01%) (#235). `interpolate` no longer collapses strictly increasing ranges narrower than `f64::EPSILON` (#237).
 - **Captions**: the SRT parser keeps numeric-only text and text that contains `-->` (#236).
 - **Audio DSP**: `find_offset` keeps `lag` and `lag_fine` inside `SyncOptions::max_lag`, including for extreme bounds (#238).
@@ -247,7 +245,6 @@
 
 ### Fixed
 
-- **Path Blur sample count**: along a uniform path, some pixels took one more sample than others because of rounding, so rows that should match differed.
 - The pure-Rust encoder fallback writes a real MP4 container instead of a raw Annex-B stream, uses an exact frame-rate ratio and BT.709 limited-range colour, and maps `--preset`; the FFmpeg path now converts and tags BT.709 the same way.
 - Text glyphs are drawn at their em size. Previously they were about 27% too small relative to their advances, producing wide, uneven letter spacing.
 - Text inside a group follows the group's translation, scale, and rotation in the CPU backend.
@@ -285,7 +282,6 @@
 
 ### Fixed
 
-- **Path Blur sample count**: along a uniform path, some pixels took one more sample than others because of rounding, so rows that should match differed.
 - Isolated WebSocket seek and scrub state per connected client in `rust-motion serve`, preventing multi-client cross-talk (#74, #58).
 - Rejected out-of-range WebSocket seek values exceeding `u32::MAX` in `rust-motion serve` (#72).
 - Supported `i32::MIN` offsets in `SeriesSequence` calculations without integer overflow (#70).
@@ -313,7 +309,6 @@
 
 ### Fixed
 
-- **Path Blur sample count**: along a uniform path, some pixels took one more sample than others because of rounding, so rows that should match differed.
 - Native and GPU project renders preserve timeline clips, and saved project asset paths remain portable.
 - Browser timeline hooks are scoped to each clip, and overlapping clips composite at the requested frame size.
 - Partial exports honor their requested frame ranges and report progress; audio volume keyframes follow composition time.

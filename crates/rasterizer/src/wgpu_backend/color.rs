@@ -660,6 +660,55 @@ fn cs_point_color(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
+/// The entry points of `photo.wgsl` by the kind of filter they run.
+const PHOTO_ENTRIES: [(u16, &str); 34] = [
+    (1, "cs_desaturate"),
+    (2, "cs_offset"),
+    (3, "cs_emboss"),
+    (4, "cs_find_edges"),
+    (5, "cs_twirl"),
+    (6, "cs_pinch"),
+    (7, "cs_spherize"),
+    (8, "cs_ripple"),
+    (9, "cs_polar"),
+    (10, "cs_wave"),
+    (11, "cs_fragment"),
+    (12, "cs_deinterlace"),
+    (13, "cs_ntsc"),
+    (14, "cs_hsb_hsl"),
+    (15, "cs_color_to_alpha"),
+    (16, "cs_custom"),
+    (17, "cs_shear"),
+    (18, "cs_zigzag"),
+    (19, "cs_add_noise"),
+    (20, "cs_mezzotint"),
+    (21, "cs_diffuse"),
+    (22, "cs_trace_contour"),
+    (23, "cs_pointillize"),
+    (27, "cs_motion"),
+    (30, "cs_tiles"),
+    (31, "cs_wind"),
+    (32, "cs_smart_blur"),
+    (33, "cs_radial_blur"),
+    (34, "cs_fibers"),
+    (35, "cs_lens_flare"),
+    (36, "cs_lighting"),
+    (37, "cs_displace"),
+    (38, "cs_spin_blur"),
+    (39, "cs_path_blur"),
+];
+
+fn photo_entry(kind: f32) -> Option<usize> {
+    PHOTO_ENTRIES
+        .iter()
+        .position(|&(entry, _)| f32::from(entry) == kind)
+}
+
+/// Whether `photo.wgsl` has an entry point for filters of `kind`.
+pub(crate) fn has_photo_entry(kind: f32) -> bool {
+    photo_entry(kind).is_some()
+}
+
 /// Holds the row pass of a blur without losing precision.
 const ROWS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 
@@ -685,7 +734,10 @@ pub(crate) struct ColorPipelines {
     bind_group_layout: wgpu::BindGroupLayout,
     channel_table: wgpu::ComputePipeline,
     point_color: wgpu::ComputePipeline,
-    photo: wgpu::ComputePipeline,
+    photo_shader: wgpu::ShaderModule,
+    photo_layout: wgpu::PipelineLayout,
+    /// One pipeline for each of [`PHOTO_ENTRIES`], built when first used.
+    photo: [std::sync::OnceLock<wgpu::ComputePipeline>; PHOTO_ENTRIES.len()],
     /// The layout of the first blur pass, which writes a float texture.
     rows_bind_group_layout: wgpu::BindGroupLayout,
     blur_rows: wgpu::ComputePipeline,
@@ -704,6 +756,27 @@ pub(crate) struct ColorPipelines {
 }
 
 impl ColorPipelines {
+    /// The pipeline of the filters of `kind`.
+    fn photo(
+        &self,
+        device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
+        kind: f32,
+    ) -> Option<&wgpu::ComputePipeline> {
+        let index = photo_entry(kind)?;
+        let (_, entry_point) = PHOTO_ENTRIES.get(index)?;
+        Some(self.photo.get(index)?.get_or_init(|| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry_point),
+                layout: Some(&self.photo_layout),
+                module: &self.photo_shader,
+                entry_point,
+                compilation_options: Default::default(),
+                cache,
+            })
+        }))
+    }
+
     pub(crate) fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rust_motion_color_shader"),
@@ -805,12 +878,14 @@ impl ColorPipelines {
         let histogram = pipeline(&histogram_shader, "cs_histogram");
         let channel_table = pipeline(&shader, "cs_channel_table");
         let point_color = pipeline(&shader, "cs_point_color");
-        let photo = pipeline(&photo_shader, "cs_photo");
+        let photo_layout = pipeline_layout(&bind_group_layout);
         Self {
             bind_group_layout,
             channel_table,
             point_color,
-            photo,
+            photo_shader,
+            photo_layout,
+            photo: std::array::from_fn(|_| std::sync::OnceLock::new()),
             rows_bind_group_layout,
             blur_rows,
             blur_columns,
@@ -878,7 +953,16 @@ impl WgpuBackend {
         let pipeline = match kernel {
             ColorKernel::ChannelTable => &pipelines.channel_table,
             ColorKernel::PointColor => &pipelines.point_color,
-            ColorKernel::PhotoFilter => &pipelines.photo,
+            ColorKernel::PhotoFilter => {
+                let kind = values.first().copied().unwrap_or(0.0);
+                // The executor refuses kinds without an entry point.
+                let Some(pipeline) =
+                    pipelines.photo(&self.ctx.device, self.ctx.pipeline_cache(), kind)
+                else {
+                    return;
+                };
+                pipeline
+            }
             ColorKernel::Histogram => {
                 // One invocation per row.
                 dispatch_groups(

@@ -1,6 +1,6 @@
 //! Narrow [`RenderExecutor`] implementation for [`WgpuBackend`].
 
-use super::color::ColorKernel;
+use super::color::{has_photo_entry, ColorKernel};
 use super::*;
 use crate::render_ir::color_ops::{CHANNEL_TABLE_LEN, POINT_OP_STRIDE};
 use crate::render_ir::photo_ops::{
@@ -882,7 +882,10 @@ impl WgpuBackend {
                                         params.len() == *reach as usize + 5 + table
                                     }),
                                 ),
-                                _ => (ColorKernel::PhotoFilter, !params.is_empty()),
+                                _ => (
+                                    ColorKernel::PhotoFilter,
+                                    params.first().is_some_and(|kind| has_photo_entry(*kind)),
+                                ),
                             };
                             if !complete {
                                 return Err(ExecutionError::SubmissionFailed {
