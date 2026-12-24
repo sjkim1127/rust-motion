@@ -1,4 +1,5 @@
-//! The channel-table and point-colour compute kernels (see `render_ir::color_ops`).
+//! The compute kernels of the colour and photo filters (see `render_ir::color_ops`
+//! and `render_ir::photo_ops`).
 
 use super::types::bytemuck_cast;
 use super::{WgpuBackend, RENDER_FORMAT};
@@ -660,12 +661,17 @@ fn cs_point_color(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
+/// Holds the row pass of a blur without losing precision.
+const ROWS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+
 /// The entry points that share the colour bind group layout.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ColorKernel {
     ChannelTable,
     PointColor,
     PhotoFilter,
+    /// The two-pass blur of `separable.wgsl`.
+    SeparableBlur,
 }
 
 pub(crate) struct ColorPipelines {
@@ -673,6 +679,10 @@ pub(crate) struct ColorPipelines {
     channel_table: wgpu::ComputePipeline,
     point_color: wgpu::ComputePipeline,
     photo: wgpu::ComputePipeline,
+    /// The layout of the first blur pass, which writes a float texture.
+    rows_bind_group_layout: wgpu::BindGroupLayout,
+    blur_rows: wgpu::ComputePipeline,
+    blur_columns: wgpu::ComputePipeline,
 }
 
 impl ColorPipelines {
@@ -692,51 +702,66 @@ impl ColorPipelines {
             has_dynamic_offset: false,
             min_binding_size: None,
         };
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("compute_color_bgl"),
-            entries: &[
-                entry(
-                    0,
-                    wgpu::BindingType::Texture {
-                        multisampled: false,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    },
-                ),
-                entry(
-                    1,
-                    wgpu::BindingType::StorageTexture {
-                        access: wgpu::StorageTextureAccess::WriteOnly,
-                        format: RENDER_FORMAT,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                    },
-                ),
-                entry(2, buffer(wgpu::BufferBindingType::Uniform)),
-                entry(
-                    3,
-                    buffer(wgpu::BufferBindingType::Storage { read_only: true }),
-                ),
-            ],
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("compute_color_pipeline_layout"),
-            bind_group_layouts: &[&bind_group_layout],
-            push_constant_ranges: &[],
-        });
+        let bind_group_layout_writing = |format| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("compute_color_bgl"),
+                entries: &[
+                    entry(
+                        0,
+                        wgpu::BindingType::Texture {
+                            multisampled: false,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        },
+                    ),
+                    entry(
+                        1,
+                        wgpu::BindingType::StorageTexture {
+                            access: wgpu::StorageTextureAccess::WriteOnly,
+                            format,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                        },
+                    ),
+                    entry(2, buffer(wgpu::BufferBindingType::Uniform)),
+                    entry(
+                        3,
+                        buffer(wgpu::BufferBindingType::Storage { read_only: true }),
+                    ),
+                ],
+            })
+        };
+        let bind_group_layout = bind_group_layout_writing(RENDER_FORMAT);
+        let rows_bind_group_layout = bind_group_layout_writing(ROWS_FORMAT);
+        let pipeline_layout = |bind_group_layout| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("compute_color_pipeline_layout"),
+                bind_group_layouts: &[bind_group_layout],
+                push_constant_ranges: &[],
+            })
+        };
+        let layout = pipeline_layout(&bind_group_layout);
+        let rows_layout = pipeline_layout(&rows_bind_group_layout);
         let photo_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rust_motion_photo_shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("photo.wgsl").into()),
         });
-        let pipeline = |module: &wgpu::ShaderModule, entry_point| {
+        let blur_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rust_motion_separable_shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("separable.wgsl").into()),
+        });
+        let pipeline_with = |layout, module: &wgpu::ShaderModule, entry_point| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry_point),
-                layout: Some(&layout),
+                layout: Some(layout),
                 module,
                 entry_point,
                 compilation_options: Default::default(),
                 cache,
             })
         };
+        let pipeline = |module, entry_point| pipeline_with(&layout, module, entry_point);
+        let blur_rows = pipeline_with(&rows_layout, &blur_shader, "cs_rows");
+        let blur_columns = pipeline(&blur_shader, "cs_columns");
         let channel_table = pipeline(&shader, "cs_channel_table");
         let point_color = pipeline(&shader, "cs_point_color");
         let photo = pipeline(&photo_shader, "cs_photo");
@@ -745,6 +770,9 @@ impl ColorPipelines {
             channel_table,
             point_color,
             photo,
+            rows_bind_group_layout,
+            blur_rows,
+            blur_columns,
         }
     }
 }
@@ -786,41 +814,76 @@ impl WgpuBackend {
             bytemuck_cast(values),
             wgpu::BufferUsages::STORAGE,
         );
-        let bind_group = self
-            .ctx
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("compute_color_bg"),
-                layout: &pipelines.bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(src_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(dst_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: uniforms.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: storage.as_entire_binding(),
-                    },
-                ],
+        let bind_group = |layout, src, dst| {
+            self.ctx
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("compute_color_bg"),
+                    layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(src),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(dst),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: uniforms.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: storage.as_entire_binding(),
+                        },
+                    ],
+                })
+        };
+        let mut dispatch = |pipeline, bind_group: wgpu::BindGroup| {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("compute_color"),
+                timestamp_writes: None,
             });
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("compute_color"),
-            timestamp_writes: None,
-        });
-        pass.set_pipeline(match kernel {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        };
+        let pipeline = match kernel {
             ColorKernel::ChannelTable => &pipelines.channel_table,
             ColorKernel::PointColor => &pipelines.point_color,
             ColorKernel::PhotoFilter => &pipelines.photo,
-        });
-        pass.set_bind_group(0, &bind_group, &[]);
-        pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+            ColorKernel::SeparableBlur => {
+                let rows = self.ctx.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("compute_blur_rows"),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: ROWS_FORMAT,
+                    usage: wgpu::TextureUsages::STORAGE_BINDING
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                let rows = rows.create_view(&wgpu::TextureViewDescriptor::default());
+                dispatch(
+                    &pipelines.blur_rows,
+                    bind_group(&pipelines.rows_bind_group_layout, src_view, &rows),
+                );
+                dispatch(
+                    &pipelines.blur_columns,
+                    bind_group(&pipelines.bind_group_layout, &rows, dst_view),
+                );
+                return;
+            }
+        };
+        dispatch(
+            pipeline,
+            bind_group(&pipelines.bind_group_layout, src_view, dst_view),
+        );
     }
 }

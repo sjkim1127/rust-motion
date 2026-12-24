@@ -4,8 +4,8 @@
 //! the formulas of `rust_motion_algo`, which measures everything against the canvas.
 
 use rust_motion_algo::{
-    DiffuseMode, Distribution, FilterParams, HsbModel, MezzotintType, PolarMode, RippleSize,
-    SpherizeMode, UndefinedAreas, WaveType, ZigZagStyle,
+    blur_weights, DiffuseMode, Distribution, FilterParams, HsbModel, MezzotintType, PolarMode,
+    RippleSize, SpherizeMode, UndefinedAreas, WaveType, ZigZagStyle,
 };
 
 fn edge_code(undefined: UndefinedAreas) -> f32 {
@@ -14,6 +14,28 @@ fn edge_code(undefined: UndefinedAreas) -> f32 {
         UndefinedAreas::Repeat => 1.0,
         UndefinedAreas::Wrap => 2.0,
     }
+}
+
+/// The kind of the two-pass blurs, whose values are
+/// `[kind, reach, weights..., sums of the preceding weights...]`.
+pub(crate) const SEPARABLE_BLUR_KIND: f32 = 24.0;
+
+/// The widest blur the kernel takes: twice the largest texture side.
+const MAX_BLUR_REACH: usize = 32_768;
+
+fn separable_blur(params: &FilterParams) -> Option<Vec<f32>> {
+    let weights = blur_weights(params, MAX_BLUR_REACH)?;
+    let reach = weights.len() / 2;
+    let mut values = Vec::with_capacity(2 * weights.len() + 3);
+    values.extend([SEPARABLE_BLUR_KIND, reach as f32]);
+    values.extend_from_slice(&weights);
+    let mut sum = 0.0f64;
+    values.push(0.0);
+    values.extend(weights.iter().map(|&w| {
+        sum += f64::from(w);
+        sum as f32
+    }));
+    Some(values)
 }
 
 /// A seed as two values that `f32` holds exactly.
@@ -233,6 +255,7 @@ pub(crate) fn encode_photo_filter(params: &FilterParams) -> Option<Vec<f32>> {
             values.extend(background);
             values
         }
+        FilterParams::GaussianBlur { .. } | FilterParams::BoxBlur { .. } => separable_blur(params)?,
         _ => return None,
     };
     Some(values)

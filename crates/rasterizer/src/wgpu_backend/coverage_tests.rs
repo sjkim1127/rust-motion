@@ -756,6 +756,11 @@ fn photo_filter_variants() -> Vec<FilterParams> {
     ] {
         variants.push(FilterParams::Mezzotint { kind, seed: 77 });
     }
+    // Both kernel forms, and a reach wider than the canvas.
+    for radius in [0.0, 1.5, 4.0, 4.4, 9.0, 100.0] {
+        variants.push(FilterParams::GaussianBlur { radius });
+        variants.push(FilterParams::BoxBlur { radius });
+    }
     for mode in [DiffuseMode::DarkenOnly, DiffuseMode::LightenOnly] {
         variants.push(FilterParams::Diffuse {
             mode,
@@ -855,7 +860,6 @@ fn photo_filters_that_still_use_the_cpu() {
     assert_cpu_list(
         cases,
         &[
-            "Box Blur",
             "Color Halftone",
             "Crystallize",
             "Displace",
@@ -864,7 +868,6 @@ fn photo_filters_that_still_use_the_cpu() {
             "Facet",
             "Fibers",
             "Field Blur",
-            "Gaussian Blur",
             "High Pass",
             "Iris Blur",
             "Lens Blur",

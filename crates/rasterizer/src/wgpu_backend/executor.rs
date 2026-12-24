@@ -3,6 +3,7 @@
 use super::color::ColorKernel;
 use super::*;
 use crate::render_ir::color_ops::{CHANNEL_TABLE_LEN, POINT_OP_STRIDE};
+use crate::render_ir::photo_ops::SEPARABLE_BLUR_KIND;
 use crate::render_ir::{
     decode_lut3d_params, lower_scene_to_plan, shader_inline_opacity_supported, CapabilityFlags,
     ClearOp, ExecutionError, ExecutionPlan, ExecutionReport, ExecutorCapabilities, LowerOptions,
@@ -847,6 +848,13 @@ impl WgpuBackend {
                                     ColorKernel::PointColor,
                                     params.first().is_some_and(|count| {
                                         params.len() > *count as usize * POINT_OP_STRIDE
+                                    }),
+                                ),
+                                _ if params.first() == Some(&SEPARABLE_BLUR_KIND) => (
+                                    ColorKernel::SeparableBlur,
+                                    // Two arrays follow: the weights and their sums.
+                                    params.get(1).is_some_and(|reach| {
+                                        params.len() == 4 * *reach as usize + 5
                                     }),
                                 ),
                                 _ => (ColorKernel::PhotoFilter, !params.is_empty()),

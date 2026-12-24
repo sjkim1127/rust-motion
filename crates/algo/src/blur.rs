@@ -150,6 +150,50 @@ pub(crate) fn box_widths(params: &FilterParams) -> Option<Vec<usize>> {
     }
 }
 
+/// The one-dimensional kernel that Gaussian Blur and Box Blur apply along each axis, with samples
+/// beyond the image repeating its edge: the weights of offsets `-reach..=reach`, `2 * reach + 1`
+/// of them. A blur run as several box passes gives the weights of the passes combined.
+///
+/// Returns `None` for other filters, for a non-finite radius and for a reach over `max_reach`.
+pub fn blur_weights(params: &FilterParams, max_reach: usize) -> Option<Vec<f32>> {
+    let radius = match *params {
+        FilterParams::GaussianBlur { radius } | FilterParams::BoxBlur { radius } => radius,
+        _ => return None,
+    };
+    // No kernel reaches less than its radius; this also bounds the work below.
+    if !radius.is_finite() || f64::from(radius) - 0.5 > max_reach as f64 {
+        return None;
+    }
+    if let Some(boxes) = box_widths(params) {
+        let reach: usize = boxes.iter().map(|w| w / 2).sum();
+        if reach > max_reach {
+            return None;
+        }
+        let mut weights = vec![1.0f64];
+        for width in boxes {
+            // Convolving with a box is a running sum.
+            let mut next = vec![0.0f64; weights.len() + width - 1];
+            let mut sum = 0.0;
+            for (i, out) in next.iter_mut().enumerate() {
+                sum += weights.get(i).copied().unwrap_or(0.0);
+                if let Some(leaving) = i.checked_sub(width) {
+                    sum -= weights.get(leaving).copied().unwrap_or(0.0);
+                }
+                *out = sum / width as f64;
+            }
+            weights = next;
+        }
+        return Some(weights.into_iter().map(|w| w as f32).collect());
+    }
+    let weights = if matches!(params, FilterParams::GaussianBlur { .. }) {
+        gaussian_kernel(radius)
+    } else {
+        let r = radius.max(0.0).round() as usize;
+        vec![1.0 / (2 * r + 1) as f32; 2 * r + 1]
+    };
+    (weights.len() / 2 <= max_reach).then_some(weights)
+}
+
 /// Scratch buffers of one worker for [`box_blur`].
 #[derive(Default)]
 struct Scratch {
@@ -1408,5 +1452,40 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod weight_tests {
+    use super::*;
+
+    #[test]
+    fn blur_weights_match_the_box_passes() {
+        let mut src = Image::new(Rect::new(0, 0, 96, 96), 4);
+        for (i, v) in src.data.iter_mut().enumerate() {
+            *v = (i * 7919 % 256) as f32 / 255.0;
+        }
+        // Far enough from the edges that both read only real pixels.
+        let out = Rect::new(44, 44, 52, 52);
+        for params in [
+            FilterParams::GaussianBlur { radius: 9.0 },
+            FilterParams::BoxBlur { radius: 17.0 },
+        ] {
+            let weights = blur_weights(&params, 64).unwrap();
+            let boxes = box_widths(&params).unwrap();
+            let expected = box_passes(&src, out, true, &boxes);
+            let actual = conv_sep(&src, out, &weights, &weights, true);
+            for (a, e) in actual.iter().zip(&expected) {
+                assert!((a - e).abs() < 1e-4, "{params:?}: {a} != {e}");
+            }
+        }
+    }
+
+    #[test]
+    fn blur_weights_reject_a_reach_over_the_limit() {
+        for radius in [33.0, f32::MAX, f32::INFINITY, f32::NAN] {
+            assert!(blur_weights(&FilterParams::BoxBlur { radius }, 32).is_none());
+        }
+        assert!(blur_weights(&FilterParams::FindEdges, 32).is_none());
     }
 }
