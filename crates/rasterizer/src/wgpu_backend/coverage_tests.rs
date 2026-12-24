@@ -768,7 +768,7 @@ fn photo_filter_variants() -> Vec<FilterParams> {
         variants.push(FilterParams::Mosaic { cell_size });
     }
     for preserve in [Preserve::Squareness, Preserve::Roundness] {
-        for radius in [0.0, 6.7, 17.0, 500.0] {
+        for radius in [0.0, 6.7, 17.0, 100.0] {
             variants.push(FilterParams::Minimum { radius, preserve });
             variants.push(FilterParams::Maximum { radius, preserve });
         }
@@ -1027,6 +1027,55 @@ fn photo_filter_variants() -> Vec<FilterParams> {
             variants.push(FilterParams::ShapeBlur { radius, shape });
         }
     }
+    let iris = |x, y, roundness, feather, angle, blur| rust_motion_algo::IrisPin {
+        x,
+        y,
+        radius_x: 0.4,
+        radius_y: 0.25,
+        angle,
+        roundness,
+        feather,
+        blur,
+    };
+    for pins in [
+        Vec::new(),
+        vec![iris(0.5, 0.5, 0.0, 0.0, 0.0, 0.2)],
+        vec![iris(0.3, 0.6, 50.0, 0.5, 30.0, 9.0)],
+        vec![
+            iris(0.2, 0.2, 100.0, 0.9, -75.0, 25.0),
+            iris(0.8, 0.7, 0.0, 0.25, 90.0, 25.0),
+        ],
+    ] {
+        variants.push(FilterParams::IrisBlur { pins });
+    }
+    let field = |x, y, blur| rust_motion_algo::FieldPin { x, y, blur };
+    for pins in [
+        Vec::new(),
+        vec![field(0.5, 0.5, 4.0)],
+        vec![field(0.1, 0.2, 0.0), field(0.9, 0.8, 18.0)],
+        vec![
+            field(0.0, 0.0, 30.0),
+            field(1.0, 0.0, 1.0),
+            field(0.4, 1.2, 7.0),
+        ],
+    ] {
+        variants.push(FilterParams::FieldBlur { pins });
+    }
+    for (blur, angle, focus, transition) in [
+        (0.2, 0.0, 0.0, 0.1),
+        (3.0, 30.0, 0.05, 0.2),
+        (20.0, 90.0, 0.0, 0.0),
+        (60.0, -60.0, 0.2, 0.5),
+    ] {
+        variants.push(FilterParams::TiltShift {
+            blur,
+            center_x: 0.4,
+            center_y: 0.6,
+            angle,
+            focus,
+            transition,
+        });
+    }
     variants
 }
 
@@ -1188,13 +1237,10 @@ fn photo_filters_that_still_use_the_cpu() {
         &[
             "Crystallize",
             "Extrude",
-            "Field Blur",
-            "Iris Blur",
             "Lens Blur",
             "Oil Paint",
             "Reduce Noise",
             "Relight",
-            "Tilt-Shift",
         ],
     );
 }

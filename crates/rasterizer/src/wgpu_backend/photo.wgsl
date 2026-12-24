@@ -1672,3 +1672,11 @@ fn cs_color_halftone(@builtin(global_invocation_id) gid: vec3<u32>) {
         store(p, color_halftone(p));
     }
 }
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_copy(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if inside_canvas(gid) {
+        let p = vec2<i32>(gid.xy);
+        store(p, texel(p));
+    }
+}

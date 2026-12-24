@@ -4,10 +4,11 @@
 //! the formulas of `rust_motion_algo`, which measures everything against the canvas.
 
 use rust_motion_algo::{
-    blur_weights, motion_blur_taps, shape_blur_spans, BlurQuality, BlurShape, DiffuseMode,
-    Distribution, FilterParams, HsbModel, Image, LensType, Light, LightKind, MezzotintType,
-    PolarMode, Preserve, RadialMethod, RadialQuality, RippleSize, SmartBlurMode, SpherizeMode,
-    TextureChannel, TileFill, UndefinedAreas, WaveType, WindMethod, ZigZagStyle,
+    blur_weights, gauss_box_weights, motion_blur_taps, shape_blur_spans, BlurQuality, BlurShape,
+    DiffuseMode, Distribution, FieldPin, FilterParams, HsbModel, Image, IrisPin, LensType, Light,
+    LightKind, MezzotintType, PolarMode, Preserve, RadialMethod, RadialQuality, RippleSize,
+    SmartBlurMode, SpherizeMode, TextureChannel, TileFill, UndefinedAreas, WaveType, WindMethod,
+    ZigZagStyle,
 };
 
 fn edge_code(undefined: UndefinedAreas) -> f32 {
@@ -82,6 +83,104 @@ fn shape_blur(radius: f32, shape: BlurShape) -> Vec<f32> {
             .flat_map(|(dy, a, b)| [dy as f32, a as f32, b as f32]),
     );
     values
+}
+
+/// The kind of the variable blurs (`variable.wgsl`): `[kind, settings length,
+/// settings...]`, then the blur of each level in the layout of a separable
+/// blur. The settings are `[shape, largest sigma, pin count, pins...]`.
+pub(crate) const VARIABLE_BLUR_KIND: f32 = 43.0;
+
+/// The kind that leaves the layer as it is: `[kind]`.
+const COPY_KIND: f32 = 44.0;
+
+/// The blur levels above the sharp one, at sigmas that halve down from the
+/// largest.
+pub(crate) const VARIABLE_BLUR_LEVELS: usize = 6;
+
+/// The sigma of a blur amount, as `rust_motion_algo` takes it.
+fn sigma_of(blur: f32) -> f32 {
+    blur.clamp(0.0, 500.0) * 0.6
+}
+
+fn variable_blur(shape: f32, largest: f32, count: usize, pins: &[f32]) -> Option<Vec<f32>> {
+    if !largest.is_finite() || pins.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    if largest < 0.3 || count == 0 {
+        return Some(vec![COPY_KIND]);
+    }
+    let settings = 3 + pins.len();
+    let mut values = vec![VARIABLE_BLUR_KIND, settings as f32];
+    values.extend([shape, largest, count as f32]);
+    values.extend_from_slice(pins);
+    for level in (0..VARIABLE_BLUR_LEVELS).rev() {
+        let weights = gauss_box_weights(largest / (1u32 << level) as f32);
+        values.extend([SEPARABLE_BLUR_KIND, (weights.len() / 2) as f32]);
+        values.extend_from_slice(&weights);
+        let mut sum = 0.0f64;
+        values.push(0.0);
+        values.extend(weights.iter().map(|&w| {
+            sum += f64::from(w);
+            sum as f32
+        }));
+    }
+    Some(values)
+}
+
+fn tilt_shift(
+    blur: f32,
+    centre: (f32, f32),
+    angle: f32,
+    focus: f32,
+    transition: f32,
+) -> Option<Vec<f32>> {
+    let (s, c) = angle.to_radians().sin_cos();
+    let start = focus.max(0.0);
+    variable_blur(
+        0.0,
+        sigma_of(blur).max(0.0),
+        1,
+        &[
+            centre.0,
+            centre.1,
+            s,
+            c,
+            start,
+            start + transition.max(1e-3),
+        ],
+    )
+}
+
+fn iris_blur(pins: &[IrisPin]) -> Option<Vec<f32>> {
+    let largest = pins.iter().map(|p| sigma_of(p.blur)).fold(0.0, f32::max);
+    let values: Vec<f32> = pins
+        .iter()
+        .flat_map(|p| {
+            let angle = if p.angle.is_finite() { p.angle } else { 0.0 };
+            let (s, c) = angle.to_radians().sin_cos();
+            [
+                p.x,
+                p.y,
+                p.radius_x.max(1e-3),
+                p.radius_y.max(1e-3),
+                s,
+                c,
+                2.0 + p.roundness.clamp(0.0, 100.0) / 100.0 * 6.0,
+                p.feather.clamp(0.0, 0.999),
+                sigma_of(p.blur),
+            ]
+        })
+        .collect();
+    variable_blur(1.0, largest, pins.len(), &values)
+}
+
+fn field_blur(pins: &[FieldPin]) -> Option<Vec<f32>> {
+    let largest = pins.iter().map(|p| sigma_of(p.blur)).fold(0.0, f32::max);
+    let values: Vec<f32> = pins
+        .iter()
+        .flat_map(|p| [p.x, p.y, sigma_of(p.blur)])
+        .collect();
+    variable_blur(2.0, largest, pins.len(), &values)
 }
 
 /// The widest histogram window; Photoshop's dialogs stop at 500.
@@ -217,6 +316,16 @@ pub(crate) fn encode_photo_filter(params: &FilterParams) -> Option<Vec<f32>> {
         }
         FilterParams::FindEdges => vec![4.0],
         FilterParams::Facet => facet(),
+        FilterParams::TiltShift {
+            blur,
+            center_x,
+            center_y,
+            angle,
+            focus,
+            transition,
+        } => tilt_shift(blur, (center_x, center_y), angle, focus, transition)?,
+        FilterParams::IrisBlur { ref pins } => iris_blur(pins)?,
+        FilterParams::FieldBlur { ref pins } => field_blur(pins)?,
         FilterParams::ColorHalftone { max_radius, angles } => color_halftone(max_radius, angles)?,
         FilterParams::ShapeBlur { radius, shape } => shape_blur(radius, shape),
         FilterParams::Twirl { angle } if angle.is_finite() => vec![5.0, angle.to_radians()],

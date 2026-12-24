@@ -7,6 +7,8 @@ use wgpu::util::DeviceExt;
 
 /// Every formula mirrors `tiny_skia_backend::filters`, which works on 8-bit
 /// premultiplied pixels and rounds after each filter.
+use crate::render_ir::photo_ops::{SEPARABLE_BLUR_KIND, VARIABLE_BLUR_LEVELS};
+
 const COLOR_WGSL: &str = r#"
 struct Size {
     width: u32,
@@ -661,7 +663,7 @@ fn cs_point_color(@builtin(global_invocation_id) gid: vec3<u32>) {
 "#;
 
 /// The entry points of `photo.wgsl` by the kind of filter they run.
-const PHOTO_ENTRIES: [(u16, &str); 36] = [
+const PHOTO_ENTRIES: [(u16, &str); 37] = [
     (1, "cs_desaturate"),
     (2, "cs_offset"),
     (3, "cs_emboss"),
@@ -698,6 +700,7 @@ const PHOTO_ENTRIES: [(u16, &str); 36] = [
     (39, "cs_path_blur"),
     (40, "cs_facet"),
     (41, "cs_color_halftone"),
+    (44, "cs_copy"),
 ];
 
 fn photo_entry(kind: f32) -> Option<usize> {
@@ -780,6 +783,26 @@ pub(crate) enum ColorKernel {
     Histogram,
     /// The two-pass Shape Blur (`shape_blur.wgsl`).
     ShapeBlur,
+    /// Tilt-Shift, Iris Blur and Field Blur (`variable.wgsl`).
+    VariableBlur,
+}
+
+/// The settings and the blur of each level in the values of a variable blur,
+/// or `None` if the values are not laid out as `variable.wgsl` expects.
+pub(crate) fn variable_blur_levels(
+    values: &[f32],
+) -> Option<(&[f32], [&[f32]; VARIABLE_BLUR_LEVELS])> {
+    let length = *values.get(1)? as usize;
+    let settings = values.get(2..)?.get(..length)?;
+    let mut rest = values.get(2 + length..)?;
+    let mut levels: [&[f32]; VARIABLE_BLUR_LEVELS] = [&[]; VARIABLE_BLUR_LEVELS];
+    for level in &mut levels {
+        let reach = *rest.get(1)? as usize;
+        let (blur, after) = rest.split_at_checked(reach.checked_mul(4)?.checked_add(5)?)?;
+        *level = blur;
+        rest = after;
+    }
+    rest.is_empty().then_some((settings, levels))
 }
 
 pub(crate) struct ColorPipelines {
@@ -810,6 +833,11 @@ pub(crate) struct ColorPipelines {
     gather_bind_group_layout: wgpu::BindGroupLayout,
     shape_sums: wgpu::ComputePipeline,
     shape_gather: wgpu::ComputePipeline,
+    /// The layout of the pass that adds one level of a variable blur.
+    level_bind_group_layout: wgpu::BindGroupLayout,
+    variable_sharp: wgpu::ComputePipeline,
+    variable_level: wgpu::ComputePipeline,
+    variable_finish: wgpu::ComputePipeline,
 }
 
 impl ColorPipelines {
@@ -945,6 +973,15 @@ impl ColorPipelines {
         let gather_layout = pipeline_layout(&gather_bind_group_layout);
         let shape_sums = pipeline_with(&sums_layout, &shape_shader, "cs_sums");
         let shape_gather = pipeline_with(&gather_layout, &shape_shader, "cs_gather");
+        let level_bind_group_layout = bind_group_layout_writing(ROWS_FORMAT, flat, true);
+        let variable_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rust_motion_variable_blur_shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("variable.wgsl").into()),
+        });
+        let variable_sharp = pipeline_with(&rows_layout, &variable_shader, "cs_sharp");
+        let level_layout = pipeline_layout(&level_bind_group_layout);
+        let variable_level = pipeline_with(&level_layout, &variable_shader, "cs_level");
+        let variable_finish = pipeline(&variable_shader, "cs_finish");
         let channel_table = pipeline(&shader, "cs_channel_table");
         let point_color = pipeline(&shader, "cs_point_color");
         let photo_layout = pipeline_layout(&bind_group_layout);
@@ -971,6 +1008,10 @@ impl ColorPipelines {
             gather_bind_group_layout,
             shape_sums,
             shape_gather,
+            level_bind_group_layout,
+            variable_sharp,
+            variable_level,
+            variable_finish,
         }
     }
 }
@@ -1096,6 +1137,104 @@ impl WgpuBackend {
                     second,
                     bind_group_for(
                         device, layout, &rows, dst_view, &uniforms, &storage, original,
+                    ),
+                    squares,
+                );
+                return;
+            }
+            ColorKernel::VariableBlur => {
+                // The executor refuses values that are not laid out.
+                let Some((settings, levels)) = variable_blur_levels(values) else {
+                    return;
+                };
+                let float_texture = |label| {
+                    self.ctx
+                        .device
+                        .create_texture(&wgpu::TextureDescriptor {
+                            label: Some(label),
+                            size: wgpu::Extent3d {
+                                width,
+                                height,
+                                depth_or_array_layers: 1,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: ROWS_FORMAT,
+                            usage: wgpu::TextureUsages::STORAGE_BINDING
+                                | wgpu::TextureUsages::TEXTURE_BINDING,
+                            view_formats: &[],
+                        })
+                        .create_view(&wgpu::TextureViewDescriptor::default())
+                };
+                let rows = float_texture("compute_variable_rows");
+                let mut sum = float_texture("compute_variable_sum");
+                let mut next = float_texture("compute_variable_next");
+                // The blur of a level, its number and the settings.
+                let level_values = |blur: &[f32], level: usize| {
+                    let mut all = blur.to_vec();
+                    all.push(level as f32);
+                    all.extend_from_slice(settings);
+                    buffer(
+                        "compute_variable_values",
+                        bytemuck_cast(&all),
+                        wgpu::BufferUsages::STORAGE,
+                    )
+                };
+                let sharp = level_values(&[SEPARABLE_BLUR_KIND, 0.0, 1.0, 0.0, 1.0], 0);
+                dispatch_groups(
+                    &pipelines.variable_sharp,
+                    bind_group_for(
+                        device,
+                        &pipelines.rows_bind_group_layout,
+                        src_view,
+                        &sum,
+                        &uniforms,
+                        &sharp,
+                        None,
+                    ),
+                    squares,
+                );
+                for (level, blur) in (1..).zip(levels) {
+                    let values = level_values(blur, level);
+                    dispatch_groups(
+                        &pipelines.blur_rows,
+                        bind_group_for(
+                            device,
+                            &pipelines.rows_bind_group_layout,
+                            src_view,
+                            &rows,
+                            &uniforms,
+                            &values,
+                            None,
+                        ),
+                        squares,
+                    );
+                    dispatch_groups(
+                        &pipelines.variable_level,
+                        bind_group_for(
+                            device,
+                            &pipelines.level_bind_group_layout,
+                            &rows,
+                            &next,
+                            &uniforms,
+                            &values,
+                            Some(&sum),
+                        ),
+                        squares,
+                    );
+                    std::mem::swap(&mut sum, &mut next);
+                }
+                dispatch_groups(
+                    &pipelines.variable_finish,
+                    bind_group_for(
+                        device,
+                        &pipelines.bind_group_layout,
+                        &sum,
+                        dst_view,
+                        &uniforms,
+                        &storage,
+                        None,
                     ),
                     squares,
                 );

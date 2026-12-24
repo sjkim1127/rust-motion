@@ -150,6 +150,36 @@ pub(crate) fn box_widths(params: &FilterParams) -> Option<Vec<usize>> {
     }
 }
 
+/// The weights of box blurs of these odd widths run one after another.
+fn combined_box_weights(widths: &[usize]) -> Vec<f32> {
+    let mut weights = vec![1.0f64];
+    for &width in widths {
+        // Convolving with a box is a running sum.
+        let mut next = vec![0.0f64; weights.len() + width - 1];
+        let mut sum = 0.0;
+        for (i, out) in next.iter_mut().enumerate() {
+            sum += weights.get(i).copied().unwrap_or(0.0);
+            if let Some(leaving) = i.checked_sub(width) {
+                sum -= weights.get(leaving).copied().unwrap_or(0.0);
+            }
+            *out = sum / width as f64;
+        }
+        weights = next;
+    }
+    weights.into_iter().map(|w| w as f32).collect()
+}
+
+/// The one-dimensional kernel of the three box passes that stand for a Gaussian
+/// of `sigma` in the variable blurs (Tilt-Shift, Iris Blur and Field Blur), in
+/// the layout of [`blur_weights`]. Below a sigma of 0.3 they leave the image
+/// unchanged. `sigma` must be finite and at most a few thousand.
+pub fn gauss_box_weights(sigma: f32) -> Vec<f32> {
+    if sigma < 0.3 {
+        return vec![1.0];
+    }
+    combined_box_weights(&crate::fxutil::gauss_box_radii(sigma).map(|r| 2 * r + 1))
+}
+
 /// The one-dimensional kernel that Gaussian Blur and Box Blur apply along each axis, with samples
 /// beyond the image repeating its edge: the weights of offsets `-reach..=reach`, `2 * reach + 1`
 /// of them. A blur run as several box passes gives the weights of the passes combined. For High
@@ -174,21 +204,7 @@ pub fn blur_weights(params: &FilterParams, max_reach: usize) -> Option<Vec<f32>>
         if reach > max_reach {
             return None;
         }
-        let mut weights = vec![1.0f64];
-        for width in boxes {
-            // Convolving with a box is a running sum.
-            let mut next = vec![0.0f64; weights.len() + width - 1];
-            let mut sum = 0.0;
-            for (i, out) in next.iter_mut().enumerate() {
-                sum += weights.get(i).copied().unwrap_or(0.0);
-                if let Some(leaving) = i.checked_sub(width) {
-                    sum -= weights.get(leaving).copied().unwrap_or(0.0);
-                }
-                *out = sum / width as f64;
-            }
-            weights = next;
-        }
-        return Some(weights.into_iter().map(|w| w as f32).collect());
+        return Some(combined_box_weights(&boxes));
     }
     let weights = if matches!(params, FilterParams::BoxBlur { .. }) {
         let r = radius.max(0.0).round() as usize;
