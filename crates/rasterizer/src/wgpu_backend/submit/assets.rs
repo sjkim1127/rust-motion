@@ -56,17 +56,10 @@ impl WgpuBackend {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         // The CPU backend resamples media with a smooth filter; nearest
         // sampling would leave hard pixel steps wherever the image is scaled.
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("image_sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        let bind_group = self.image_bind_group(&view, &sampler, "image_bg");
+        let bind_group = self.image_bind_group(&view, &self.ctx.linear_sampler, "image_bg");
         let resource = Arc::new(GpuImageResource {
             _texture: texture,
             _view: view,
-            _sampler: sampler,
             bind_group,
             width: decoded.width(),
             height: decoded.height(),
