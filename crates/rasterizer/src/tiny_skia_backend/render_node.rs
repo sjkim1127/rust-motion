@@ -10,7 +10,7 @@ use tiny_skia::{
 
 use super::color_blend::{apply_opacity, composite_custom_psd_blend, tiny_skia_blend_mode};
 use super::filters::{apply_filter, make_shadow};
-use super::media::{draw_media, draw_video_media};
+use super::media::{draw_image, draw_media, draw_video_media};
 use super::shapes::{build_circle, build_rounded_rect, svgpath_to_tiny_skia};
 use super::visualizer::render_audio_visualizer;
 use super::RenderResources;
@@ -149,8 +149,9 @@ pub(crate) fn render_node(
             opacity: node_opacity,
         } => {
             let source = resources.images.load_with_policy(src, resources.security)?;
-            draw_media(
+            draw_image(
                 pixmap,
+                resources.images,
                 &source,
                 src,
                 *x,

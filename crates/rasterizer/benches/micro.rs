@@ -5,7 +5,8 @@
 //! - CPU (`rasterizer` group): `generate_fractal_noise_pixmap` for each noise algorithm,
 //!   optical glow, displacement map, directional motion blur, lens correction,
 //!   film emulation, radial blur (zoom/spin), `Scene3D`, motion-blur subframe accumulation,
-//!   and `TextLayoutEngine` paragraph layout.
+//!   `TextLayoutEngine` paragraph layout, and a 1080p frame of still images (opaque and with
+//!   transparency).
 //! - GPU vs CPU (`gpu_vfx_vs_cpu` group, `--features gpu` only): strict-GPU (`cpu_fallback_frames == 0`)
 //!   vs `TinySkiaBackend` at `256x256` for `Scene3D`, radial blur, directional/camera motion blur,
 //!   lens correction, displacement map, optical glow, film emulation, and complex nested
@@ -23,12 +24,13 @@
 use std::hint::black_box;
 use std::sync::Arc;
 
+use base64::Engine;
 use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion, Throughput};
 use rust_motion_rasterizer::algo::{FilterParams, RadialMethod, RadialQuality};
 use rust_motion_rasterizer::backend::{FrameConfig, RasterizerBackend};
 use rust_motion_rasterizer::film_emulation::apply_film_emulation;
 use rust_motion_rasterizer::lens_correction::apply_lens_correction;
-use rust_motion_rasterizer::scene::{Color, Scene, SceneNode};
+use rust_motion_rasterizer::scene::{Color, ImageFit, Scene, SceneNode};
 use rust_motion_rasterizer::tiny_skia_backend::filters::apply_photo_filter;
 use rust_motion_rasterizer::{
     accumulate_subframes, apply_directional_motion_blur, apply_displacement_map,
@@ -111,6 +113,53 @@ fn build_scene3d(width: f32, height: f32) -> Scene {
             opacity: 1.0,
         }],
     }
+}
+
+/// A `data:` URI of an 800x600 gradient, opaque or with a horizontal alpha ramp.
+fn image_data_uri(translucent: bool) -> String {
+    let image = image::RgbaImage::from_fn(800, 600, |x, y| {
+        let alpha = if translucent { x as u8 } else { 255 };
+        image::Rgba([x as u8, y as u8, (x + y) as u8, alpha])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("encode png");
+    let encoded = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+    format!("data:image/png;base64,{encoded}")
+}
+
+/// Twelve 400x300 images on a 1080p canvas.
+fn image_scene(src: &str) -> Scene {
+    let nodes = (0..12u32)
+        .map(|index| SceneNode::Image {
+            src: src.to_string(),
+            x: 60.0 + (index % 4) as f32 * 460.0,
+            y: 60.0 + (index / 4) as f32 * 330.0,
+            w: 400.0,
+            h: 300.0,
+            fit: ImageFit::Cover,
+            opacity: 1.0,
+        })
+        .collect();
+    Scene { nodes }
+}
+
+fn bench_images(c: &mut Criterion) {
+    let mut group = c.benchmark_group("rasterizer");
+    let cpu = TinySkiaBackend::default();
+    let config = FrameConfig::new(1920, 1080, 0, 30.0);
+    group.throughput(Throughput::Elements(1920 * 1080));
+    for (name, translucent) in [("opaque", false), ("alpha", true)] {
+        let scene = image_scene(&image_data_uri(translucent));
+        group.bench_function(BenchmarkId::new("images_1080p", name), |b| {
+            b.iter(|| {
+                cpu.render_frame(black_box(&scene), &config)
+                    .expect("images")
+            })
+        });
+    }
+    group.finish();
 }
 
 fn bench_rasterizer(c: &mut Criterion) {
@@ -576,5 +625,10 @@ fn bench_gpu_vfx_vs_cpu(c: &mut Criterion) {
 #[cfg(not(feature = "gpu"))]
 fn bench_gpu_vfx_vs_cpu(_c: &mut Criterion) {}
 
-criterion_group!(benches, bench_rasterizer, bench_gpu_vfx_vs_cpu);
+criterion_group!(
+    benches,
+    bench_rasterizer,
+    bench_images,
+    bench_gpu_vfx_vs_cpu
+);
 criterion_main!(benches);

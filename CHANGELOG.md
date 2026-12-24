@@ -64,6 +64,7 @@
 
 ### Changed
 
+- **Still images are much faster on the CPU renderer.** A resized image is now kept for later frames (within the image cache byte budget) instead of being resized again for every frame, and images drawn at full opacity on whole pixels are composited directly. The pixels are unchanged. `cargo bench -p rust-motion-rasterizer --bench micro -- images_1080p` (twelve 400x300 images on a 1080p frame, one thread, Apple M4 Pro, three alternating runs) went from 44.0–44.6 ms to 2.14–2.16 ms per frame for opaque images and from 44.4–44.5 ms to 2.39–2.41 ms for images with transparency. Most of the remaining time in this benchmark is looking up its `data:` URIs.
 - Text in the built-in typeface with a weight other than 400 is drawn with real lighter or heavier letters. Until now, bold text was the regular font thickened by one to three pixels, which filled the gaps in Hangul syllables and looked weak at large sizes. Bold text in font files is unchanged.
 - The repository moved to <https://github.com/rust-motion/rust-motion>, and `brew install rust-motion/tap/rust-motion` installs the CLI. Links and Git remotes that use the old address redirect.
 - The README, Quickstart and Hello World tutorial work from an installed binary without a checkout of the repository. The tutorial's Rhai script called functions that do not exist and is rewritten; tests now run the documented commands and scripts. The documented minimum Rust version is corrected from 1.80 to 1.92.
