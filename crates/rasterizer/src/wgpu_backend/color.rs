@@ -440,18 +440,17 @@ fn selective_color(base: u32, c: vec3<f32>) -> vec3<f32> {
         }
         let black = values[data + r * 4u + 3u] / 100.0;
         let amount = value3(data + r * 4u) / 100.0 + vec3<f32>(black);
-        for (var i = 0u; i < 3u; i++) {
-            let ink = 1.0 - c[i];
-            var d = amount[i];
-            if relative {
-                d *= ink;
-            } else if d > 0.0 {
-                d *= min(2.0 * (1.0 - ink), 1.0);
-            } else {
-                d *= min(2.0 * ink, 1.0);
-            }
-            delta[i] += d * weight;
+        // All three inks at once: FXC cannot compile writes to a component
+        // picked by a loop variable inside this loop.
+        let ink = vec3<f32>(1.0) - c;
+        var scale = ink;
+        if !relative {
+            let one = vec3<f32>(1.0);
+            let up = min(2.0 * (one - ink), one);
+            let down = min(2.0 * ink, one);
+            scale = select(down, up, amount > vec3<f32>(0.0));
         }
+        delta += amount * scale * weight;
     }
     return clamp(c - delta, vec3<f32>(0.0), vec3<f32>(1.0));
 }

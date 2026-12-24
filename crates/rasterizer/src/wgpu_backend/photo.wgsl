@@ -540,28 +540,26 @@ fn hash01(x: i32, y: i32, c: u32, seed: u32) -> f32 {
     return f32(h >> 8u) / 16777216.0;
 }
 
+// The noise of one channel of the pixel at `p`.
+fn channel_noise(p: vec2<i32>, c: u32) -> f32 {
+    let amount = values[1];
+    let channel = select(c, 0u, values[3] > 0.5);
+    let seed = seed_at(4u);
+    if values[2] > 0.5 {
+        let u1 = max(hash01(p.x, p.y, channel * 2u + 101u, seed), 1e-7);
+        let u2 = hash01(p.x, p.y, channel * 2u + 102u, seed);
+        return sqrt(-2.0 * log(u1)) * cos(TAU * u2) * amount * 0.5;
+    }
+    return (hash01(p.x, p.y, channel, seed) - 0.5) * 2.0 * amount;
+}
+
 fn add_noise(p: vec2<i32>) -> vec4<f32> {
-    var pixel = texel(p);
+    let pixel = texel(p);
     if pixel.a <= 0.0 {
         return pixel;
     }
-    let amount = values[1];
-    let gaussian = values[2] > 0.5;
-    let mono = values[3] > 0.5;
-    let seed = seed_at(4u);
-    for (var c = 0u; c < 3u; c++) {
-        let channel = select(c, 0u, mono);
-        var noise: f32;
-        if gaussian {
-            let u1 = max(hash01(p.x, p.y, channel * 2u + 101u, seed), 1e-7);
-            let u2 = hash01(p.x, p.y, channel * 2u + 102u, seed);
-            noise = sqrt(-2.0 * log(u1)) * cos(TAU * u2) * amount * 0.5;
-        } else {
-            noise = (hash01(p.x, p.y, channel, seed) - 0.5) * 2.0 * amount;
-        }
-        pixel[c] += noise;
-    }
-    return pixel;
+    let noise = vec3<f32>(channel_noise(p, 0u), channel_noise(p, 1u), channel_noise(p, 2u));
+    return vec4<f32>(pixel.rgb + noise, pixel.a);
 }
 
 fn floor_div(a: i32, b: i32) -> i32 {
@@ -601,12 +599,14 @@ fn mezzo_threshold(p: vec2<i32>, c: u32, seed: u32) -> f32 {
 }
 
 fn mezzotint(p: vec2<i32>) -> vec4<f32> {
-    var pixel = texel(p);
+    let pixel = texel(p);
     let seed = seed_at(2u);
-    for (var c = 0u; c < 3u; c++) {
-        pixel[c] = select(0.0, 1.0, pixel[c] > mezzo_threshold(p, c, seed));
-    }
-    return pixel;
+    let threshold = vec3<f32>(
+        mezzo_threshold(p, 0u, seed),
+        mezzo_threshold(p, 1u, seed),
+        mezzo_threshold(p, 2u, seed),
+    );
+    return vec4<f32>(select(vec3<f32>(0.0), vec3<f32>(1.0), pixel.rgb > threshold), pixel.a);
 }
 
 fn ring(i: u32) -> vec2<i32> {
@@ -659,17 +659,18 @@ fn above(p: vec2<i32>, c: u32) -> bool {
     return floor(clamped(p)[c] * 255.0 + 0.5) > values[1];
 }
 
-fn trace_contour(p: vec2<i32>) -> vec4<f32> {
+// The value of one channel of Trace Contour: 0 on the contour, 1 elsewhere.
+fn contour(p: vec2<i32>, c: u32) -> f32 {
     let upper = values[2] > 0.5;
-    var pixel = texel(p);
-    for (var c = 0u; c < 3u; c++) {
-        let me = above(p, c);
-        let line = me == upper
-            && (above(p + vec2<i32>(1, 0), c) != me || above(p + vec2<i32>(-1, 0), c) != me
-                || above(p + vec2<i32>(0, 1), c) != me || above(p + vec2<i32>(0, -1), c) != me);
-        pixel[c] = select(1.0, 0.0, line);
-    }
-    return pixel;
+    let me = above(p, c);
+    let line = me == upper
+        && (above(p + vec2<i32>(1, 0), c) != me || above(p + vec2<i32>(-1, 0), c) != me
+            || above(p + vec2<i32>(0, 1), c) != me || above(p + vec2<i32>(0, -1), c) != me);
+    return select(1.0, 0.0, line);
+}
+
+fn trace_contour(p: vec2<i32>) -> vec4<f32> {
+    return vec4<f32>(contour(p, 0u), contour(p, 1u), contour(p, 2u), texel(p).a);
 }
 
 // One jittered dot per cell over the background colour.
