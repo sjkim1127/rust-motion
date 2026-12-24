@@ -152,12 +152,17 @@ pub(crate) fn box_widths(params: &FilterParams) -> Option<Vec<usize>> {
 
 /// The one-dimensional kernel that Gaussian Blur and Box Blur apply along each axis, with samples
 /// beyond the image repeating its edge: the weights of offsets `-reach..=reach`, `2 * reach + 1`
-/// of them. A blur run as several box passes gives the weights of the passes combined.
+/// of them. A blur run as several box passes gives the weights of the passes combined. For High
+/// Pass, Unsharp Mask and Smart Sharpen it is the kernel of the blur they compare the image with.
 ///
 /// Returns `None` for other filters, for a non-finite radius and for a reach over `max_reach`.
 pub fn blur_weights(params: &FilterParams, max_reach: usize) -> Option<Vec<f32>> {
     let radius = match *params {
-        FilterParams::GaussianBlur { radius } | FilterParams::BoxBlur { radius } => radius,
+        FilterParams::GaussianBlur { radius }
+        | FilterParams::BoxBlur { radius }
+        | FilterParams::HighPass { radius }
+        | FilterParams::UnsharpMask { radius, .. }
+        | FilterParams::SmartSharpen { radius, .. } => radius,
         _ => return None,
     };
     // No kernel reaches less than its radius; this also bounds the work below.
@@ -185,11 +190,11 @@ pub fn blur_weights(params: &FilterParams, max_reach: usize) -> Option<Vec<f32>>
         }
         return Some(weights.into_iter().map(|w| w as f32).collect());
     }
-    let weights = if matches!(params, FilterParams::GaussianBlur { .. }) {
-        gaussian_kernel(radius)
-    } else {
+    let weights = if matches!(params, FilterParams::BoxBlur { .. }) {
         let r = radius.max(0.0).round() as usize;
         vec![1.0 / (2 * r + 1) as f32; 2 * r + 1]
+    } else {
+        gaussian_kernel(radius)
     };
     (weights.len() / 2 <= max_reach).then_some(weights)
 }

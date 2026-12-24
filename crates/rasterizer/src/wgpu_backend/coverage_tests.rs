@@ -773,6 +773,30 @@ fn photo_filter_variants() -> Vec<FilterParams> {
             variants.push(FilterParams::Maximum { radius, preserve });
         }
     }
+    for radius in [0.0, 2.5, 20.0] {
+        variants.push(FilterParams::HighPass { radius });
+    }
+    for (amount, radius, threshold) in [(150.0, 3.0, 0.0), (500.0, 1.2, 12.0), (80.0, 40.0, 3.0)] {
+        variants.push(FilterParams::UnsharpMask {
+            amount,
+            radius,
+            threshold,
+        });
+    }
+    variants.push(FilterParams::SmartSharpen {
+        amount: 220.0,
+        radius: 2.0,
+        reduce_noise: 40.0,
+    });
+    for (radius, threshold) in [(0.0, 30.0), (1.0, 4.0), (9.0, 60.0), (30.0, 255.0)] {
+        variants.push(FilterParams::SurfaceBlur { radius, threshold });
+    }
+    for radius in [0.0, 1.0, 7.0, 30.0] {
+        variants.push(FilterParams::Median { radius });
+    }
+    for (radius, threshold) in [(3.0, 10.0), (5.0, 0.0), (4.0, 64.0)] {
+        variants.push(FilterParams::DustAndScratches { radius, threshold });
+    }
     for mode in [DiffuseMode::DarkenOnly, DiffuseMode::LightenOnly] {
         variants.push(FilterParams::Diffuse {
             mode,
@@ -780,6 +804,19 @@ fn photo_filter_variants() -> Vec<FilterParams> {
         });
     }
     variants
+}
+
+/// A few tiles with transparency around and between them, away from most edges.
+fn islands() -> Vec<SceneNode> {
+    colour_tiles()
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| {
+            let (x, y) = (i % 16, i / 16);
+            (3..9).contains(&x) && (2..7).contains(&y) && (x != 6 || y != 4) || (x, y) == (14, 11)
+        })
+        .map(|(_, node)| node)
+        .collect()
 }
 
 /// Every photo filter that has a GPU kernel, on flat tiles with mixed alphas.
@@ -794,12 +831,13 @@ fn gpu_photo_filters_match_the_cpu_reference() {
     // Not square, so swapped axes cannot pass.
     let config = FrameConfig::new(SIZE, SIZE - 14, 0, 30.0);
     let mut failures = Vec::new();
-    for params in photo_filters().into_iter().chain(photo_filter_variants()) {
+    let cases = photo_filters().into_iter().chain(photo_filter_variants());
+    for (params, content) in cases.flat_map(|p| [(p.clone(), colour_tiles()), (p, islands())]) {
         let name = format!("{params:?}");
         let name = &name[..name.len().min(90)];
         let mut scene = filtered(SceneFilter::PhotoFilter(Box::new(params)));
         if let Some(SceneNode::Layer { children, .. }) = scene.nodes.first_mut() {
-            *children = colour_tiles();
+            *children = content;
         }
         let Ok(actual) = gpu.render_frame(&scene, &config) else {
             continue;
@@ -875,17 +913,14 @@ fn photo_filters_that_still_use_the_cpu() {
             "Color Halftone",
             "Crystallize",
             "Displace",
-            "Dust & Scratches",
             "Extrude",
             "Facet",
             "Fibers",
             "Field Blur",
-            "High Pass",
             "Iris Blur",
             "Lens Blur",
             "Lens Flare",
             "Lighting Effects",
-            "Median",
             "Oil Paint",
             "Path Blur",
             "Radial Blur",
@@ -893,12 +928,9 @@ fn photo_filters_that_still_use_the_cpu() {
             "Relight",
             "Shape Blur",
             "Smart Blur",
-            "Smart Sharpen",
             "Spin Blur",
-            "Surface Blur",
             "Tiles",
             "Tilt-Shift",
-            "Unsharp Mask",
             "Wind",
         ],
     );

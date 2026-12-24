@@ -676,6 +676,10 @@ pub(crate) enum ColorKernel {
     Mosaic,
     /// Minimum and Maximum (`morphology.wgsl`).
     Morphology,
+    /// The sharpening filters of `separable.wgsl`.
+    Sharpen,
+    /// Median, Dust & Scratches and Surface Blur (`histogram.wgsl`).
+    Histogram,
 }
 
 pub(crate) struct ColorPipelines {
@@ -694,6 +698,10 @@ pub(crate) struct ColorPipelines {
     straight: wgpu::ComputePipeline,
     widen: wgpu::ComputePipeline,
     extreme: wgpu::ComputePipeline,
+    /// The layout of the sharpening pass, which also reads the layer.
+    sharpen_bind_group_layout: wgpu::BindGroupLayout,
+    sharpen: wgpu::ComputePipeline,
+    histogram: wgpu::ComputePipeline,
 }
 
 impl ColorPipelines {
@@ -713,39 +721,41 @@ impl ColorPipelines {
             has_dynamic_offset: false,
             min_binding_size: None,
         };
-        let bind_group_layout_writing = |format, view_dimension| {
+        let texture = |view_dimension| wgpu::BindingType::Texture {
+            multisampled: false,
+            view_dimension,
+            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+        };
+        let bind_group_layout_writing = |format, view_dimension, extra: bool| {
+            let mut entries = vec![
+                entry(0, texture(view_dimension)),
+                entry(
+                    1,
+                    wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                ),
+                entry(2, buffer(wgpu::BufferBindingType::Uniform)),
+                entry(
+                    3,
+                    buffer(wgpu::BufferBindingType::Storage { read_only: true }),
+                ),
+            ];
+            if extra {
+                entries.push(entry(4, texture(wgpu::TextureViewDimension::D2)));
+            }
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("compute_color_bgl"),
-                entries: &[
-                    entry(
-                        0,
-                        wgpu::BindingType::Texture {
-                            multisampled: false,
-                            view_dimension,
-                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        },
-                    ),
-                    entry(
-                        1,
-                        wgpu::BindingType::StorageTexture {
-                            access: wgpu::StorageTextureAccess::WriteOnly,
-                            format,
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                        },
-                    ),
-                    entry(2, buffer(wgpu::BufferBindingType::Uniform)),
-                    entry(
-                        3,
-                        buffer(wgpu::BufferBindingType::Storage { read_only: true }),
-                    ),
-                ],
+                entries: &entries,
             })
         };
         let flat = wgpu::TextureViewDimension::D2;
-        let bind_group_layout = bind_group_layout_writing(RENDER_FORMAT, flat);
-        let rows_bind_group_layout = bind_group_layout_writing(ROWS_FORMAT, flat);
+        let bind_group_layout = bind_group_layout_writing(RENDER_FORMAT, flat, false);
+        let rows_bind_group_layout = bind_group_layout_writing(ROWS_FORMAT, flat, false);
         let levels_bind_group_layout =
-            bind_group_layout_writing(RENDER_FORMAT, wgpu::TextureViewDimension::D2Array);
+            bind_group_layout_writing(RENDER_FORMAT, wgpu::TextureViewDimension::D2Array, false);
         let pipeline_layout = |bind_group_layout| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("compute_color_pipeline_layout"),
@@ -756,6 +766,8 @@ impl ColorPipelines {
         let layout = pipeline_layout(&bind_group_layout);
         let rows_layout = pipeline_layout(&rows_bind_group_layout);
         let levels_layout = pipeline_layout(&levels_bind_group_layout);
+        let sharpen_bind_group_layout = bind_group_layout_writing(RENDER_FORMAT, flat, true);
+        let sharpen_layout = pipeline_layout(&sharpen_bind_group_layout);
         let photo_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rust_motion_photo_shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("photo.wgsl").into()),
@@ -786,6 +798,12 @@ impl ColorPipelines {
         let straight = pipeline(&morphology_shader, "cs_straight");
         let widen = pipeline(&morphology_shader, "cs_widen");
         let extreme = pipeline_with(&levels_layout, &morphology_shader, "cs_extreme");
+        let sharpen = pipeline_with(&sharpen_layout, &blur_shader, "cs_sharpen");
+        let histogram_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rust_motion_histogram_shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("histogram.wgsl").into()),
+        });
+        let histogram = pipeline(&histogram_shader, "cs_histogram");
         let channel_table = pipeline(&shader, "cs_channel_table");
         let point_color = pipeline(&shader, "cs_point_color");
         let photo = pipeline(&photo_shader, "cs_photo");
@@ -803,6 +821,9 @@ impl ColorPipelines {
             straight,
             widen,
             extreme,
+            sharpen_bind_group_layout,
+            sharpen,
+            histogram,
         }
     }
 }
@@ -845,22 +866,41 @@ impl WgpuBackend {
             wgpu::BufferUsages::STORAGE,
         );
         let device = &self.ctx.device;
-        let mut dispatch = |pipeline, bind_group: wgpu::BindGroup| {
+        let mut dispatch_groups = |pipeline, bind_group: wgpu::BindGroup, groups: [u32; 2]| {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("compute_color"),
                 timestamp_writes: None,
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bind_group, &[]);
-            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+            pass.dispatch_workgroups(groups[0], groups[1], 1);
         };
+        let squares = [width.div_ceil(8), height.div_ceil(8)];
         let pipeline = match kernel {
             ColorKernel::ChannelTable => &pipelines.channel_table,
             ColorKernel::PointColor => &pipelines.point_color,
             ColorKernel::PhotoFilter => &pipelines.photo,
-            ColorKernel::SeparableBlur | ColorKernel::Mosaic => {
+            ColorKernel::Histogram => {
+                // One invocation per row.
+                dispatch_groups(
+                    &pipelines.histogram,
+                    bind_group_for(
+                        device,
+                        &pipelines.bind_group_layout,
+                        src_view,
+                        dst_view,
+                        &uniforms,
+                        &storage,
+                        None,
+                    ),
+                    [height.div_ceil(16), 1],
+                );
+                return;
+            }
+            ColorKernel::SeparableBlur | ColorKernel::Mosaic | ColorKernel::Sharpen => {
                 let (first, second) = match kernel {
                     ColorKernel::Mosaic => (&pipelines.cell_rows, &pipelines.cell_columns),
+                    ColorKernel::Sharpen => (&pipelines.blur_rows, &pipelines.sharpen),
                     _ => (&pipelines.blur_rows, &pipelines.blur_columns),
                 };
                 let rows = self.ctx.device.create_texture(&wgpu::TextureDescriptor {
@@ -879,7 +919,7 @@ impl WgpuBackend {
                     view_formats: &[],
                 });
                 let rows = rows.create_view(&wgpu::TextureViewDescriptor::default());
-                dispatch(
+                dispatch_groups(
                     first,
                     bind_group_for(
                         device,
@@ -888,18 +928,20 @@ impl WgpuBackend {
                         &rows,
                         &uniforms,
                         &storage,
+                        None,
                     ),
+                    squares,
                 );
-                dispatch(
+                let (layout, original) = match kernel {
+                    ColorKernel::Sharpen => (&pipelines.sharpen_bind_group_layout, Some(src_view)),
+                    _ => (&pipelines.bind_group_layout, None),
+                };
+                dispatch_groups(
                     second,
                     bind_group_for(
-                        device,
-                        &pipelines.bind_group_layout,
-                        &rows,
-                        dst_view,
-                        &uniforms,
-                        &storage,
+                        device, layout, &rows, dst_view, &uniforms, &storage, original,
                     ),
+                    squares,
                 );
                 return;
             }
@@ -934,9 +976,18 @@ impl WgpuBackend {
                     })
                 };
                 let layout = &pipelines.bind_group_layout;
-                dispatch(
+                dispatch_groups(
                     &pipelines.straight,
-                    bind_group_for(device, layout, src_view, &level(0), &uniforms, &storage),
+                    bind_group_for(
+                        device,
+                        layout,
+                        src_view,
+                        &level(0),
+                        &uniforms,
+                        &storage,
+                        None,
+                    ),
+                    squares,
                 );
                 for index in 1..levels {
                     let step = buffer(
@@ -944,7 +995,7 @@ impl WgpuBackend {
                         bytemuck_cast(&[[width, height, 1 << (index - 1), 0]]),
                         wgpu::BufferUsages::UNIFORM,
                     );
-                    dispatch(
+                    dispatch_groups(
                         &pipelines.widen,
                         bind_group_for(
                             device,
@@ -953,14 +1004,16 @@ impl WgpuBackend {
                             &level(index),
                             &step,
                             &storage,
+                            None,
                         ),
+                        squares,
                     );
                 }
                 let all = texture.create_view(&wgpu::TextureViewDescriptor {
                     dimension: Some(wgpu::TextureViewDimension::D2Array),
                     ..Default::default()
                 });
-                dispatch(
+                dispatch_groups(
                     &pipelines.extreme,
                     bind_group_for(
                         device,
@@ -969,12 +1022,14 @@ impl WgpuBackend {
                         dst_view,
                         &uniforms,
                         &storage,
+                        None,
                     ),
+                    squares,
                 );
                 return;
             }
         };
-        dispatch(
+        dispatch_groups(
             pipeline,
             bind_group_for(
                 device,
@@ -983,12 +1038,15 @@ impl WgpuBackend {
                 dst_view,
                 &uniforms,
                 &storage,
+                None,
             ),
+            squares,
         );
     }
 }
 
-/// The four bindings every colour and filter kernel declares.
+/// The bindings of a colour or filter kernel: four, and a second texture for
+/// the sharpening pass.
 fn bind_group_for(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
@@ -996,27 +1054,35 @@ fn bind_group_for(
     dst: &wgpu::TextureView,
     size: &wgpu::Buffer,
     values: &wgpu::Buffer,
+    extra: Option<&wgpu::TextureView>,
 ) -> wgpu::BindGroup {
+    let mut entries = vec![
+        wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(src),
+        },
+        wgpu::BindGroupEntry {
+            binding: 1,
+            resource: wgpu::BindingResource::TextureView(dst),
+        },
+        wgpu::BindGroupEntry {
+            binding: 2,
+            resource: size.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 3,
+            resource: values.as_entire_binding(),
+        },
+    ];
+    if let Some(view) = extra {
+        entries.push(wgpu::BindGroupEntry {
+            binding: 4,
+            resource: wgpu::BindingResource::TextureView(view),
+        });
+    }
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("compute_color_bg"),
         layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(src),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(dst),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: size.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: values.as_entire_binding(),
-            },
-        ],
+        entries: &entries,
     })
 }

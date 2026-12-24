@@ -3,7 +3,9 @@
 use super::color::ColorKernel;
 use super::*;
 use crate::render_ir::color_ops::{CHANNEL_TABLE_LEN, POINT_OP_STRIDE};
-use crate::render_ir::photo_ops::{MORPHOLOGY_KIND, MOSAIC_KIND, SEPARABLE_BLUR_KIND};
+use crate::render_ir::photo_ops::{
+    HISTOGRAM_KIND, MORPHOLOGY_KIND, MOSAIC_KIND, SEPARABLE_BLUR_KIND, SHARPEN_KIND,
+};
 use crate::render_ir::{
     decode_lut3d_params, lower_scene_to_plan, shader_inline_opacity_supported, CapabilityFlags,
     ClearOp, ExecutionError, ExecutionPlan, ExecutionReport, ExecutorCapabilities, LowerOptions,
@@ -865,6 +867,20 @@ impl WgpuBackend {
                                     params
                                         .get(2)
                                         .is_some_and(|reach| params.len() == *reach as usize + 4),
+                                ),
+                                _ if params.first() == Some(&SHARPEN_KIND) => (
+                                    ColorKernel::Sharpen,
+                                    // The values of a blur, then three settings.
+                                    params.get(1).is_some_and(|reach| {
+                                        params.len() == 4 * *reach as usize + 8
+                                    }),
+                                ),
+                                _ if params.first() == Some(&HISTOGRAM_KIND) => (
+                                    ColorKernel::Histogram,
+                                    params.get(2).is_some_and(|reach| {
+                                        let table = if params[1] == 2.0 { 512 } else { 0 };
+                                        params.len() == *reach as usize + 5 + table
+                                    }),
                                 ),
                                 _ => (ColorKernel::PhotoFilter, !params.is_empty()),
                             };

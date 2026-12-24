@@ -27,6 +27,66 @@ pub(crate) const MOSAIC_KIND: f32 = 25.0;
 /// The kind of Minimum and Maximum: `[kind, is_maximum, reach, half widths...]`.
 pub(crate) const MORPHOLOGY_KIND: f32 = 26.0;
 
+/// The kind of High Pass, Unsharp Mask and Smart Sharpen: the values of a
+/// blur, then `[mode, amount, parameter]`.
+pub(crate) const SHARPEN_KIND: f32 = 28.0;
+
+/// The kind of Median, Dust & Scratches and Surface Blur:
+/// `[kind, mode, reach, tolerance, half widths...]`, then the table of Dust &
+/// Scratches.
+pub(crate) const HISTOGRAM_KIND: f32 = 29.0;
+
+/// The widest histogram window; Photoshop's dialogs stop at 500.
+const MAX_WINDOW_REACH: f32 = 1000.0;
+
+fn sharpen(params: &FilterParams, mode: f32, amount: f32, extra: f32) -> Option<Vec<f32>> {
+    if !amount.is_finite() || !extra.is_finite() {
+        return None;
+    }
+    let mut values = separable_blur(params)?;
+    values[0] = SHARPEN_KIND;
+    values.extend([mode, amount, extra]);
+    Some(values)
+}
+
+/// A window of `2 * reach + 1` rows, each `2 * half_width(dy) + 1` wide.
+fn histogram(mode: f32, radius: f32, tolerance: f32, disc: bool) -> Option<Vec<f32>> {
+    let reach = radius.max(0.0).round();
+    if !(radius.is_finite() && reach <= MAX_WINDOW_REACH) {
+        return None;
+    }
+    let r = reach as u32;
+    let mut values = vec![HISTOGRAM_KIND, mode, reach, tolerance];
+    values.extend((0..=r).map(|dy| {
+        if disc {
+            // The widest `dx` with `dx² + dy² <= r² + r`.
+            (r * r + r - dy * dy).isqrt() as f32
+        } else {
+            reach
+        }
+    }));
+    Some(values)
+}
+
+/// Median, replacing only pixels further than `threshold` levels from it.
+fn dust_and_scratches(radius: f32, threshold: f32) -> Option<Vec<f32>> {
+    if !threshold.is_finite() {
+        return None;
+    }
+    let mut values = histogram(2.0, radius, 0.0, true)?;
+    let limit = threshold / 255.0;
+    for own in 0..256u32 {
+        // Compared as `rust_motion_algo` compares them, rounding included.
+        let near = |median: &u32| (own as f32 / 255.0 - *median as f32 / 255.0).abs() <= limit;
+        let lowest = (0..256).find(near);
+        let highest = (0..256).rev().find(near);
+        // An empty range when no level is near enough.
+        values.push(lowest.map_or(256.0, |m| m as f32));
+        values.push(highest.map_or(-1.0, |m| m as f32));
+    }
+    Some(values)
+}
+
 /// The rows and columns of Minimum or Maximum. Rows and widths beyond
 /// [`MAX_BLUR_REACH`] lie outside any texture, so they are left out.
 fn morphology(radius: f32, preserve: Preserve, maximum: bool) -> Option<Vec<f32>> {
@@ -303,6 +363,29 @@ pub(crate) fn encode_photo_filter(params: &FilterParams) -> Option<Vec<f32>> {
                     .flat_map(|(dx, dy, weight)| [dx as f32, dy as f32, weight]),
             );
             values
+        }
+        FilterParams::HighPass { .. } => sharpen(params, 0.0, 0.0, 0.0)?,
+        FilterParams::UnsharpMask {
+            amount,
+            radius,
+            threshold,
+        } if radius >= 0.0 => sharpen(params, 1.0, amount / 100.0, threshold / 255.0)?,
+        FilterParams::SmartSharpen {
+            amount,
+            reduce_noise,
+            ..
+        } => sharpen(
+            params,
+            2.0,
+            amount / 100.0,
+            (reduce_noise / 100.0).clamp(0.0, 1.0),
+        )?,
+        FilterParams::SurfaceBlur { radius, threshold } if threshold.is_finite() => {
+            histogram(0.0, radius, threshold.max(1.0) / 255.0 * 2.5, false)?
+        }
+        FilterParams::Median { radius } => histogram(1.0, radius, 0.0, true)?,
+        FilterParams::DustAndScratches { radius, threshold } => {
+            dust_and_scratches(radius, threshold)?
         }
         _ => return None,
     };
