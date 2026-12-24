@@ -4579,9 +4579,9 @@ fn gpu_mixed_scene_uses_bounded_cpu_island_with_area_telemetry() {
     assert_eq!(wgpu.render_stats().gpu_frames, 1);
     assert_eq!(wgpu.render_stats().cpu_fallback_frames, 0);
     assert_eq!(wgpu.cpu_island_frames(), 1);
-    // The 64 px layer plus the 18 px halo of its surface blur on each side.
-    assert_eq!(wgpu.cpu_island_pixels(), 100 * 100);
-    assert_eq!(wgpu.cpu_island_upload_bytes(), 100 * 100 * 4);
+    // The 64 px layer plus the 129 px halo of its box blur, clipped to the canvas.
+    assert_eq!(wgpu.cpu_island_pixels(), 225 * 241);
+    assert_eq!(wgpu.cpu_island_upload_bytes(), 225 * 241 * 4);
 
     let max_diff = cpu_img
         .as_raw()
@@ -4813,11 +4813,8 @@ fn cpu_only_layer(x: f32, y: f32, side: f32, fill: Color) -> SceneNode {
         clip: None,
         mask: None,
         mask_mode: crate::scene::MaskMode::Alpha,
-        // Wider than the GPU surface blur supports.
-        filters: vec![crate::scene::SceneFilter::SurfaceBlur {
-            radius: 17.0,
-            threshold: 30.0,
-        }],
+        // Wider than the GPU box blur supports.
+        filters: vec![crate::scene::SceneFilter::BoxBlur { radius: 129.0 }],
         shadow: None,
         children: vec![SceneNode::Rect {
             x,

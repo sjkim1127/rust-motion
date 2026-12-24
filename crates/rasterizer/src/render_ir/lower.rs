@@ -42,6 +42,8 @@ impl Default for LowerOptions {
     }
 }
 
+mod tree;
+
 /// Canonical GPU shader blend code for a [`BlendMode`], shared by lowering,
 /// inline compilation, and offscreen `PassOp::Composite`.
 ///
@@ -971,68 +973,70 @@ fn gpu_offscreen_children_supported(nodes: &[SceneNode], opts: &LowerOptions) ->
             return false;
         }
     }
-    nodes.iter().all(|node| match node {
-        SceneNode::FractalNoise {
-            x,
-            y,
-            w,
-            h,
-            opacity,
-            ..
-        } => {
-            opts.capabilities
-                .contains(CapabilityFlags::PROCEDURAL_NOISE)
-                && [*x, *y, *w, *h, *opacity].iter().all(|v| v.is_finite())
-        }
-        SceneNode::Group { children, .. } | SceneNode::NullObject { children, .. } => {
-            gpu_offscreen_children_supported(children, opts)
-        }
-        SceneNode::Layer {
-            opacity,
-            blend_mode,
-            clip,
-            mask,
-            filters,
-            shadow: None,
-            children,
-            ..
-        } => {
-            let child_has_noise = nodes_contain_fractal_noise(children);
-            opacity.is_finite()
-                && (0.0..=1.0).contains(opacity)
-                && gpu_blend_mode_code(*blend_mode).is_some()
-                && clip.is_none()
-                && mask.is_none()
-                && (if child_has_noise {
-                    filters.is_empty()
-                } else {
-                    crate::render_ir::validate::layer_has_only_gpu_basic_effects(node)
-                        && inline_effects_exact(filters, children)
-                        && (if *blend_mode == BlendMode::Normal {
-                            *opacity >= 1.0
-                                || gpu_normal_texture_layer_supported(
-                                    children,
-                                    Transform::identity(),
-                                )
-                                || gpu_inline_blend_children(children)
-                        } else {
-                            filters.iter().all(|f| {
-                                matches!(
-                                    f,
-                                    SceneFilter::Opacity { amount }
-                                        if amount.is_finite() && (0.0..=1.0).contains(amount)
-                                )
-                            }) && gpu_inline_blend_children(children)
-                        })
-                })
-                && gpu_offscreen_children_supported(children, opts)
-        }
-        SceneNode::Layer { .. } => false,
-        other => {
-            let c = required_capabilities_for_nodes(std::slice::from_ref(other));
-            !c.contains(CapabilityFlags::SHADER_PASS) && c.missing(opts.capabilities).is_empty()
-        }
-    })
+    tree::path_masks(nodes) <= 1
+        && nodes.iter().all(tree::inline_exact)
+        && nodes.iter().all(|node| match node {
+            SceneNode::FractalNoise {
+                x,
+                y,
+                w,
+                h,
+                opacity,
+                ..
+            } => {
+                opts.capabilities
+                    .contains(CapabilityFlags::PROCEDURAL_NOISE)
+                    && [*x, *y, *w, *h, *opacity].iter().all(|v| v.is_finite())
+            }
+            SceneNode::Group { children, .. } | SceneNode::NullObject { children, .. } => {
+                gpu_offscreen_children_supported(children, opts)
+            }
+            SceneNode::Layer {
+                opacity,
+                blend_mode,
+                clip,
+                mask,
+                filters,
+                shadow: None,
+                children,
+                ..
+            } => {
+                let child_has_noise = nodes_contain_fractal_noise(children);
+                opacity.is_finite()
+                    && (0.0..=1.0).contains(opacity)
+                    && gpu_blend_mode_code(*blend_mode).is_some()
+                    && clip.is_none()
+                    && mask.is_none()
+                    && (if child_has_noise {
+                        filters.is_empty()
+                    } else {
+                        crate::render_ir::validate::layer_has_only_gpu_basic_effects(node)
+                            && inline_effects_exact(filters, children)
+                            && (if *blend_mode == BlendMode::Normal {
+                                *opacity >= 1.0
+                                    || gpu_normal_texture_layer_supported(
+                                        children,
+                                        Transform::identity(),
+                                    )
+                                    || gpu_inline_blend_children(children)
+                            } else {
+                                filters.iter().all(|f| {
+                                    matches!(
+                                        f,
+                                        SceneFilter::Opacity { amount }
+                                            if amount.is_finite() && (0.0..=1.0).contains(amount)
+                                    )
+                                }) && gpu_inline_blend_children(children)
+                            })
+                    })
+                    && gpu_offscreen_children_supported(children, opts)
+            }
+            SceneNode::Layer { .. } => false,
+            other => {
+                let c = required_capabilities_for_nodes(std::slice::from_ref(other));
+                !c.contains(CapabilityFlags::SHADER_PASS) && c.missing(opts.capabilities).is_empty()
+            }
+        })
 }
 
 fn resolve_lut3d_for_gpu(cube_content: &str) -> Option<crate::lut3d::Lut3d> {
@@ -1114,6 +1118,57 @@ fn mask_mode_code(mode: crate::scene::MaskMode) -> f32 {
     }
 }
 
+/// `Some(None)` for no shadow, `None` for one the GPU cannot draw.
+fn shadow_parts(
+    shadow: Option<&crate::scene::SceneShadow>,
+    opts: &LowerOptions,
+) -> Option<Option<GpuShadowParts>> {
+    let Some(s) = shadow else {
+        return Some(None);
+    };
+    if !opts
+        .capabilities
+        .contains(CapabilityFlags::EXTENDED_KERNELS)
+        || !s.blur_sigma.is_finite()
+        || !(0.0..=100.0).contains(&s.blur_sigma)
+        || !s.offset_x.is_finite()
+        || !s.offset_y.is_finite()
+    {
+        return None;
+    }
+    Some(Some(GpuShadowParts {
+        offset_x: s.offset_x.round(),
+        offset_y: s.offset_y.round(),
+        blur_radius: (s.blur_sigma * 1.5).ceil().clamp(0.0, 128.0) as u32,
+        color: [
+            f32::from(s.color.r) / 255.0,
+            f32::from(s.color.g) / 255.0,
+            f32::from(s.color.b) / 255.0,
+            f32::from(s.color.a) / 255.0,
+        ],
+    }))
+}
+
+/// Encode the parameters of the colour kernels, once the layer is known to need
+/// a surface of its own.
+fn fill_color_params(filters: &mut [GpuLayerFilter]) -> Option<()> {
+    for filter in filters {
+        if let GpuLayerFilter::Color {
+            class,
+            filters,
+            params,
+        } = filter
+        {
+            *params = match class {
+                ColorClass::Table => bake_channel_table(filters)?,
+                ColorClass::Point => encode_point_ops(filters),
+                ColorClass::Photo => photo_values(filters.first()?)?,
+            };
+        }
+    }
+    Some(())
+}
+
 struct GpuShadowParts {
     offset_x: f32,
     offset_y: f32,
@@ -1136,6 +1191,15 @@ struct GpuTrackMatteParts<'a> {
     target: &'a SceneNode,
     matte: &'a SceneNode,
     mode_code: f32,
+}
+
+fn matte_mode_code(mode: crate::scene::TrackMatteMode) -> f32 {
+    match mode {
+        crate::scene::TrackMatteMode::Alpha => MASK_MODE_ALPHA,
+        crate::scene::TrackMatteMode::AlphaInverted => MASK_MODE_ALPHA_INVERTED,
+        crate::scene::TrackMatteMode::Luma => MASK_MODE_LUMINANCE,
+        crate::scene::TrackMatteMode::LumaInverted => MASK_MODE_LUMINANCE_INVERTED,
+    }
 }
 
 fn gpu_track_matte_parts<'a>(
@@ -1161,12 +1225,7 @@ fn gpu_track_matte_parts<'a>(
     {
         return None;
     }
-    let mode_code = match mode {
-        crate::scene::TrackMatteMode::Alpha => MASK_MODE_ALPHA,
-        crate::scene::TrackMatteMode::AlphaInverted => MASK_MODE_ALPHA_INVERTED,
-        crate::scene::TrackMatteMode::Luma => MASK_MODE_LUMINANCE,
-        crate::scene::TrackMatteMode::LumaInverted => MASK_MODE_LUMINANCE_INVERTED,
-    };
+    let mode_code = matte_mode_code(*mode);
     Some(GpuTrackMatteParts {
         target: target.as_ref(),
         matte: matte.as_ref(),
@@ -1242,32 +1301,7 @@ fn gpu_offscreen_layer_parts<'a>(
     gpu_blend_mode_code(*blend_mode)?;
     let (filter_opacity, mut compute_filters) = parse_gpu_layer_filters(filters, opts)?;
 
-    let shadow_part = match shadow {
-        Some(s) => {
-            if !opts
-                .capabilities
-                .contains(CapabilityFlags::EXTENDED_KERNELS)
-                || !s.blur_sigma.is_finite()
-                || !(0.0..=100.0).contains(&s.blur_sigma)
-                || !s.offset_x.is_finite()
-                || !s.offset_y.is_finite()
-            {
-                return None;
-            }
-            Some(GpuShadowParts {
-                offset_x: s.offset_x.round(),
-                offset_y: s.offset_y.round(),
-                blur_radius: (s.blur_sigma * 1.5).ceil().clamp(0.0, 128.0) as u32,
-                color: [
-                    f32::from(s.color.r) / 255.0,
-                    f32::from(s.color.g) / 255.0,
-                    f32::from(s.color.b) / 255.0,
-                    f32::from(s.color.a) / 255.0,
-                ],
-            })
-        }
-        None => None,
-    };
+    let shadow_part = shadow_parts(shadow.as_ref(), opts)?;
 
     // Colour filters that the single-pass rasterizer reproduces exactly do not need
     // a surface of their own.
@@ -1275,7 +1309,8 @@ fn gpu_offscreen_layer_parts<'a>(
         .iter()
         .any(|f| matches!(f, GpuLayerFilter::Color { .. }));
     let has_compute_filter = if has_color_filter {
-        !inline_effects_exact(filters, children)
+        !super::validate::layer_has_only_gpu_basic_effects(node)
+            || !inline_effects_exact(filters, children)
             || compute_filters
                 .iter()
                 .any(|f| !matches!(f, GpuLayerFilter::Color { .. } | GpuLayerFilter::Opacity(_)))
@@ -1356,20 +1391,7 @@ fn gpu_offscreen_layer_parts<'a>(
         None => None,
     };
 
-    for filter in &mut compute_filters {
-        if let GpuLayerFilter::Color {
-            class,
-            filters,
-            params,
-        } = filter
-        {
-            *params = match class {
-                ColorClass::Table => bake_channel_table(filters)?,
-                ColorClass::Point => encode_point_ops(filters),
-                ColorClass::Photo => photo_values(filters.first()?)?,
-            };
-        }
-    }
+    fill_color_params(&mut compute_filters)?;
 
     Some(GpuOffscreenLayerParts {
         opacity: eff_opacity,
@@ -3795,6 +3817,7 @@ pub(crate) fn lower_scene_to_graph(
     // 7. Partition scenes with GPU compute blur layers and/or isolatable bounded CPU islands
     // (preserving painter order and falling back whole-frame if any node is non-isolatable).
     enum PartitionItem<'a> {
+        Tree(&'a SceneNode),
         GpuNode(&'a SceneNode),
         GpuOffscreenLayer(Box<GpuOffscreenLayerParts<'a>>),
         GpuTrackMatte(GpuTrackMatteParts<'a>),
@@ -3811,6 +3834,7 @@ pub(crate) fn lower_scene_to_graph(
     let mut has_bounded_island = false;
     let mut has_gpu_noise = false;
     let mut gpu_node_count = 0usize;
+    let mut path_masks = 0usize;
     let mut non_isolatable = false;
 
     for node in &scene.nodes {
@@ -3829,7 +3853,12 @@ pub(crate) fn lower_scene_to_graph(
             }
         } else {
             let node_caps = required_capabilities_for_nodes(std::slice::from_ref(node));
-            if node_caps.missing(opts.capabilities).is_empty() {
+            let own_path_masks = tree::path_masks(std::slice::from_ref(node));
+            if node_caps.missing(opts.capabilities).is_empty()
+                && tree::inline_exact(node)
+                && (own_path_masks == 0 || path_masks + own_path_masks == 1)
+            {
+                path_masks += own_path_masks;
                 gpu_node_count += 1;
                 items.push(PartitionItem::GpuNode(node));
             } else if let Some(parts) = gpu_noise_parts(node, opts, config.width, config.height)
@@ -3839,6 +3868,9 @@ pub(crate) fn lower_scene_to_graph(
                 if let Some(parts) = parts {
                     items.push(PartitionItem::GpuNoise(parts));
                 }
+            } else if tree::supported(node, opts) {
+                has_offscreen_layer = true;
+                items.push(PartitionItem::Tree(node));
             } else if opts
                 .capabilities
                 .contains(CapabilityFlags::OFFSCREEN_COMPOSITE.union(CapabilityFlags::CPU_ISLAND))
@@ -3988,6 +4020,40 @@ pub(crate) fn lower_scene_to_graph(
 
         for item in items {
             match item {
+                PartitionItem::Tree(node) => {
+                    flush_gpu(
+                        &mut graph,
+                        &mut pending_gpu,
+                        &mut output_initialized,
+                        &mut last_out_writer,
+                        &mut next_res_id,
+                        &mut next_pass_id,
+                    );
+                    ensure_output_initialized(
+                        &mut graph,
+                        &mut output_initialized,
+                        &mut last_out_writer,
+                        &mut next_pass_id,
+                    );
+                    last_out_writer = last_out_writer.map(|after| {
+                        tree::Tree {
+                            graph: &mut graph,
+                            opts,
+                            width: config.width,
+                            height: config.height,
+                            msaa,
+                            next_res_id: &mut next_res_id,
+                            next_pass_id: &mut next_pass_id,
+                        }
+                        .draw(
+                            std::slice::from_ref(node),
+                            &[],
+                            1.0,
+                            out,
+                            after,
+                        )
+                    });
+                }
                 PartitionItem::GpuNode(node) => {
                     pending_gpu.push(node.clone());
                 }

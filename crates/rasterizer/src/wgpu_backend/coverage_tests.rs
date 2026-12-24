@@ -2082,3 +2082,707 @@ fn photo_filters_second() -> Vec<FilterParams> {
         FilterParams::NtscColors,
     ]
 }
+
+/// A rectangle on whole pixels, which both renderers fill exactly.
+fn pane(x: i32, y: i32, w: i32, h: i32, alpha: u8) -> SceneNode {
+    SceneNode::Rect {
+        x: x as f32,
+        y: y as f32,
+        w: w as f32,
+        h: h as f32,
+        fill: Color::rgba(30, 220, 90, alpha),
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 0.0,
+    }
+}
+
+/// `node` nested in layers, groups, masks and mattes in each of the ways the
+/// GPU draws, over or beside `backdrop`.
+fn nestings(
+    node: &SceneNode,
+    backdrop: &dyn Fn() -> SceneNode,
+    turn: bool,
+) -> Vec<(&'static str, Vec<SceneNode>)> {
+    use crate::scene::*;
+    let layer = |opacity: f32,
+                 blend_mode: BlendMode,
+                 clip: Option<ClipRegion>,
+                 mask: Option<Vec<SceneNode>>,
+                 mask_mode: MaskMode,
+                 filters: Vec<SceneFilter>,
+                 shadow: Option<SceneShadow>,
+                 children: Vec<SceneNode>| SceneNode::Layer {
+        opacity,
+        blend_mode,
+        clip,
+        mask,
+        mask_mode,
+        filters,
+        shadow,
+        children,
+    };
+    let plain = |children| {
+        layer(
+            1.0,
+            BlendMode::Normal,
+            None,
+            None,
+            MaskMode::Alpha,
+            vec![],
+            None,
+            children,
+        )
+    };
+    let group = |sx: f32, rot: f32, opacity: f32, children| SceneNode::Group {
+        transform: Transform2D {
+            tx: 6.0,
+            ty: 3.0,
+            scale_x: sx,
+            scale_y: sx,
+            rotate_deg: rot,
+        },
+        opacity,
+        children,
+    };
+    let clip_rect = ClipRegion::Rect {
+        x: 5.0,
+        y: 5.0,
+        w: 40.0,
+        h: 40.0,
+        corner_radius: 4.0,
+    };
+    let six = || {
+        (0..6)
+            .map(|i| pane(i * 6, 4, 9, 30, 200))
+            .collect::<Vec<_>>()
+    };
+    let shadow = SceneShadow {
+        offset_x: 3.0,
+        offset_y: 3.0,
+        blur_sigma: 2.0,
+        color: Color::rgba(0, 0, 0, 180),
+    };
+    let blur = SceneFilter::Blur { sigma: 2.0 };
+    let gray = SceneFilter::Grayscale { amount: 1.0 };
+    let normal = BlendMode::Normal;
+    let alpha = MaskMode::Alpha;
+    let n = || vec![node.clone()];
+    let wrapped: Vec<(&str, Vec<SceneNode>)> = vec![
+        ("top", n()),
+        ("group", vec![group(1.0, 0.0, 1.0, n())]),
+        (
+            "group-turned",
+            vec![group(
+                if turn { 1.3 } else { 1.0 },
+                if turn { 20.0 } else { 0.0 },
+                0.7,
+                n(),
+            )],
+        ),
+        (
+            "null",
+            vec![SceneNode::NullObject {
+                id: None,
+                transform: Default::default(),
+                opacity: 0.8,
+                children: n(),
+            }],
+        ),
+        ("layer", vec![plain(n())]),
+        (
+            "layer-half",
+            vec![layer(0.5, normal, None, None, alpha, vec![], None, n())],
+        ),
+        (
+            "layer-multiply",
+            vec![
+                backdrop(),
+                layer(
+                    1.0,
+                    BlendMode::Multiply,
+                    None,
+                    None,
+                    alpha,
+                    vec![],
+                    None,
+                    n(),
+                ),
+            ],
+        ),
+        (
+            "layer-luminosity",
+            vec![
+                backdrop(),
+                layer(
+                    1.0,
+                    BlendMode::Luminosity,
+                    None,
+                    None,
+                    alpha,
+                    vec![],
+                    None,
+                    n(),
+                ),
+            ],
+        ),
+        (
+            "layer-passthrough",
+            vec![
+                backdrop(),
+                layer(
+                    0.7,
+                    BlendMode::PassThrough,
+                    None,
+                    None,
+                    alpha,
+                    vec![],
+                    None,
+                    n(),
+                ),
+            ],
+        ),
+        (
+            "layer-blur",
+            vec![layer(
+                1.0,
+                normal,
+                None,
+                None,
+                alpha,
+                vec![blur.clone()],
+                None,
+                n(),
+            )],
+        ),
+        (
+            "layer-gray",
+            vec![layer(
+                1.0,
+                normal,
+                None,
+                None,
+                alpha,
+                vec![gray.clone()],
+                None,
+                n(),
+            )],
+        ),
+        (
+            "layer-shadow",
+            vec![layer(
+                1.0,
+                normal,
+                None,
+                None,
+                alpha,
+                vec![],
+                Some(shadow.clone()),
+                n(),
+            )],
+        ),
+        (
+            "layer-clip",
+            vec![layer(
+                1.0,
+                normal,
+                Some(clip_rect.clone()),
+                None,
+                alpha,
+                vec![],
+                None,
+                n(),
+            )],
+        ),
+        (
+            "layer-mask",
+            vec![layer(
+                1.0,
+                normal,
+                None,
+                Some(vec![pane(12, 6, 30, 40, 255)]),
+                alpha,
+                vec![],
+                None,
+                n(),
+            )],
+        ),
+        (
+            "layer-mask6",
+            vec![layer(
+                1.0,
+                normal,
+                None,
+                Some(six()),
+                MaskMode::LuminanceInverted,
+                vec![],
+                None,
+                n(),
+            )],
+        ),
+        (
+            "as-mask",
+            vec![layer(
+                1.0,
+                normal,
+                None,
+                Some(n()),
+                alpha,
+                vec![],
+                None,
+                vec![pane(12, 6, 30, 40, 255)],
+            )],
+        ),
+        (
+            "as-mask-blur",
+            vec![layer(
+                1.0,
+                normal,
+                None,
+                Some(n()),
+                alpha,
+                vec![blur.clone()],
+                None,
+                vec![pane(12, 6, 30, 40, 255)],
+            )],
+        ),
+        (
+            // The group's opacity reaches the composite of the layer inside.
+            "faded-group-of-blur",
+            vec![group(
+                1.0,
+                0.0,
+                0.6,
+                vec![layer(
+                    1.0,
+                    normal,
+                    None,
+                    None,
+                    alpha,
+                    vec![blur.clone()],
+                    None,
+                    n(),
+                )],
+            )],
+        ),
+        (
+            "nested-in-blur",
+            vec![layer(
+                1.0,
+                normal,
+                None,
+                None,
+                alpha,
+                vec![blur.clone()],
+                None,
+                vec![
+                    backdrop(),
+                    layer(
+                        0.6,
+                        BlendMode::Screen,
+                        None,
+                        None,
+                        alpha,
+                        vec![gray.clone()],
+                        None,
+                        n(),
+                    ),
+                ],
+            )],
+        ),
+        (
+            "matte-target",
+            vec![SceneNode::TrackMatte {
+                target: Box::new(node.clone()),
+                matte: Box::new(pane(12, 6, 30, 40, 255)),
+                mode: TrackMatteMode::Alpha,
+            }],
+        ),
+        (
+            "matte-matte",
+            vec![SceneNode::TrackMatte {
+                target: Box::new(pane(12, 6, 30, 40, 255)),
+                matte: Box::new(node.clone()),
+                mode: TrackMatteMode::Luma,
+            }],
+        ),
+        (
+            "group-of-layer",
+            vec![group(1.0, 0.0, 0.8, vec![plain(n())])],
+        ),
+        (
+            "turned-group-of-blur",
+            vec![group(
+                1.2,
+                15.0,
+                1.0,
+                vec![layer(
+                    1.0,
+                    normal,
+                    None,
+                    None,
+                    alpha,
+                    vec![blur.clone()],
+                    None,
+                    n(),
+                )],
+            )],
+        ),
+    ];
+    wrapped
+}
+
+#[test]
+fn every_nesting_of_layers_runs_on_the_gpu() {
+    use crate::scene::*;
+    let dir = std::env::temp_dir().join("rust-motion-coverage");
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("nesting.png");
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 40, 90, 200]))
+        .save(&png)
+        .unwrap();
+    let rect = |x: f32, radius: f32| SceneNode::Rect {
+        x,
+        y: 8.0,
+        w: 30.0,
+        h: 30.0,
+        fill: Color::rgba(30, 220, 90, 200),
+        stroke: Some(Color::rgb(255, 0, 0)),
+        stroke_width: 2.0,
+        corner_radius: radius,
+    };
+    let stops = || {
+        vec![
+            GradientStop {
+                position: 0.0,
+                color: Color::rgb(240, 30, 40),
+            },
+            GradientStop {
+                position: 1.0,
+                color: Color::rgb(20, 200, 230),
+            },
+        ]
+    };
+    let stroke = rust_motion_paint::Stroke {
+        brush: rust_motion_paint::BrushSettings::default(),
+        points: vec![
+            rust_motion_paint::StrokePoint::new(8.0, 30.0, 0.5),
+            rust_motion_paint::StrokePoint::new(50.0, 34.0, 1.0),
+        ],
+    };
+    let vector = || {
+        let path = rust_motion_doc::Path::new(vec![rust_motion_doc::Subpath::polygon(&[
+            (16.0, 16.0),
+            (48.0, 16.0),
+            (30.0, 48.0),
+        ])]);
+        SceneNode::VectorShape {
+            path,
+            fill: Some(Color::rgb(230, 90, 60)),
+            stroke_color: None,
+            stroke_width: 0.0,
+            opacity: 1.0,
+        }
+    };
+    let nodes: Vec<(&str, SceneNode)> = vec![
+        ("rect", rect(4.0, 6.0)),
+        (
+            "circle",
+            SceneNode::Circle {
+                cx: 30.0,
+                cy: 30.0,
+                r: 18.0,
+                fill: Color::rgb(10, 20, 230),
+                stroke: None,
+                stroke_width: 0.0,
+            },
+        ),
+        (
+            "path",
+            SceneNode::Path {
+                d: "M 8 8 C 40 0 60 30 30 56 Z".into(),
+                fill: Some(Color::rgb(200, 200, 10)),
+                stroke: Some(Color::rgb(0, 0, 0)),
+                stroke_width: 2.0,
+                opacity: 0.8,
+            },
+        ),
+        (
+            "text",
+            SceneNode::Text {
+                x: 6.0,
+                y: 30.0,
+                content: "Ag".into(),
+                font_size: 24.0,
+                color: Color::rgb(0, 0, 0),
+                font_weight: 400,
+                font_sources: Vec::new(),
+            },
+        ),
+        (
+            "emoji",
+            SceneNode::Emoji {
+                emoji: "A".into(),
+                x: 8.0,
+                y: 8.0,
+                size: 32.0,
+                opacity: 1.0,
+            },
+        ),
+        (
+            "linear",
+            SceneNode::LinearGradient {
+                x: 4.0,
+                y: 4.0,
+                w: 50.0,
+                h: 40.0,
+                angle_deg: 30.0,
+                stops: stops(),
+            },
+        ),
+        (
+            "radial",
+            SceneNode::RadialGradient {
+                cx: 30.0,
+                cy: 30.0,
+                r: 25.0,
+                stops: stops(),
+            },
+        ),
+        (
+            "image",
+            SceneNode::Image {
+                src: png.to_string_lossy().into_owned(),
+                x: 8.0,
+                y: 8.0,
+                w: 40.0,
+                h: 30.0,
+                fit: ImageFit::Fill,
+                opacity: 0.9,
+            },
+        ),
+        (
+            "noise",
+            SceneNode::FractalNoise {
+                x: 4.0,
+                y: 4.0,
+                w: 40.0,
+                h: 40.0,
+                noise_type: Default::default(),
+                fractal_type: Default::default(),
+                contrast: 1.0,
+                brightness: 0.0,
+                complexity: 2,
+                scale_x: 20.0,
+                scale_y: 20.0,
+                evolution: 0.0,
+                seed: 1,
+                opacity: 0.8,
+            },
+        ),
+        (
+            "stroke",
+            SceneNode::AnimatedStroke {
+                stroke,
+                progress: 0.8,
+                color: None,
+                opacity: 0.9,
+            },
+        ),
+        ("vector", vector()),
+    ];
+    let mut cases: Vec<_> = nodes
+        .iter()
+        .flat_map(|(name, node)| {
+            nestings(node, &|| rect(20.0, 0.0), true)
+                .into_iter()
+                .map(move |(nesting, nodes)| (format!("{name}/{nesting}"), Scene { nodes }))
+        })
+        .collect();
+    // One raster pass holds one path mask and one path clip.
+    let path_masked = |d: &str, clip: bool| SceneNode::Layer {
+        opacity: 1.0,
+        blend_mode: BlendMode::Normal,
+        clip: clip.then(|| ClipRegion::Path { d: d.into() }),
+        mask: (!clip).then(|| {
+            vec![SceneNode::Path {
+                d: d.into(),
+                fill: Some(Color::WHITE),
+                stroke: None,
+                stroke_width: 0.0,
+                opacity: 1.0,
+            }]
+        }),
+        mask_mode: MaskMode::Alpha,
+        filters: vec![],
+        shadow: None,
+        children: vec![pane(4, 4, 40, 40, 255)],
+    };
+    for (name, clip) in [("two-path-masks", false), ("two-path-clips", true)] {
+        let nodes = vec![
+            path_masked("M 0 0 L 30 0 L 0 30 Z", clip),
+            path_masked("M 50 50 L 20 50 L 50 20 Z", clip),
+        ];
+        cases.push((name.to_string(), Scene { nodes }));
+    }
+    assert_cpu_list(cases, &[]);
+}
+
+/// Layers, groups and mattes nested in each other composite on the GPU as on
+/// the CPU. The content lies on whole pixels, so only the compositing differs.
+#[test]
+fn gpu_nested_layers_match_the_cpu() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping nested layer parity test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let cpu = crate::tiny_skia_backend::TinySkiaBackend::headless();
+    let config = FrameConfig::new(SIZE, SIZE, 0, 30.0);
+    let mut failures = Vec::new();
+    let node = pane(6, 10, 34, 28, 180);
+    for (nesting, nodes) in nestings(&node, &|| pane(20, 8, 30, 30, 230), false) {
+        let scene = Scene { nodes };
+        let expected = cpu.render_frame(&scene, &config).unwrap();
+        let actual = gpu.render_frame(&scene, &config).unwrap();
+        let max = actual
+            .as_raw()
+            .iter()
+            .zip(expected.as_raw())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        if max > 2 {
+            failures.push(format!("{nesting}: differs by {max}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A layer effect applies to the layer as a whole, so children that overlap
+/// must not be faded, blended or masked one at a time.
+#[test]
+fn gpu_overlapping_children_match_the_cpu() {
+    use crate::scene::*;
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping overlapping children parity test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let cpu = crate::tiny_skia_backend::TinySkiaBackend::headless();
+    let config = FrameConfig::new(SIZE, SIZE, 0, 30.0);
+
+    let layer = |opacity: f32,
+                 blend_mode: BlendMode,
+                 clip: Option<ClipRegion>,
+                 mask: Option<Vec<SceneNode>>| SceneNode::Layer {
+        opacity,
+        blend_mode,
+        clip,
+        mask,
+        mask_mode: MaskMode::Alpha,
+        filters: vec![],
+        shadow: None,
+        children: vec![pane(6, 6, 30, 30, 160), pane(18, 18, 30, 30, 160)],
+    };
+    let normal = BlendMode::Normal;
+    let cases = [
+        ("opacity", vec![layer(0.5, normal, None, None)]),
+        (
+            "multiply",
+            vec![
+                pane(12, 0, 24, SIZE as i32, 230),
+                layer(1.0, BlendMode::Multiply, None, None),
+            ],
+        ),
+        (
+            "mask",
+            vec![layer(
+                1.0,
+                normal,
+                None,
+                Some(vec![pane(0, 0, 40, 40, 128)]),
+            )],
+        ),
+        (
+            // A clip edge half way across a pixel, through the overlap.
+            "half-pixel-clip",
+            vec![layer(
+                1.0,
+                normal,
+                Some(ClipRegion::Rect {
+                    x: 24.5,
+                    y: 0.0,
+                    w: 30.0,
+                    h: 64.0,
+                    corner_radius: 0.0,
+                }),
+                None,
+            )],
+        ),
+        (
+            "group-of-faded-layer",
+            vec![SceneNode::Group {
+                transform: Transform2D::default(),
+                opacity: 1.0,
+                children: vec![layer(0.5, normal, None, None)],
+            }],
+        ),
+    ];
+
+    let mut failures = Vec::new();
+    for (name, nodes) in cases {
+        let scene = Scene { nodes };
+        let expected = cpu.render_frame(&scene, &config).unwrap();
+        let actual = gpu.render_frame(&scene, &config).unwrap();
+        let max = actual
+            .as_raw()
+            .iter()
+            .zip(expected.as_raw())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        if max > 2 {
+            failures.push(format!("{name}: differs by {max}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_layer_of_one_shape_runs_its_photo_filter_on_the_gpu() {
+    let cases = [
+        (
+            "surface-blur",
+            SceneFilter::SurfaceBlur {
+                radius: 17.0,
+                threshold: 30.0,
+            },
+        ),
+        (
+            "pinch",
+            SceneFilter::PhotoFilter(Box::new(rust_motion_algo::FilterParams::Pinch {
+                amount: 25.0,
+            })),
+        ),
+        ("high-pass", SceneFilter::HighPass { radius: 3.0 }),
+    ]
+    .into_iter()
+    .map(|(name, filter)| {
+        let scene = Scene {
+            nodes: vec![SceneNode::Layer {
+                opacity: 1.0,
+                blend_mode: crate::scene::BlendMode::Normal,
+                clip: None,
+                mask: None,
+                mask_mode: crate::scene::MaskMode::Alpha,
+                filters: vec![filter],
+                shadow: None,
+                children: vec![pane(8, 8, 32, 32, 255)],
+            }],
+        };
+        (name.to_string(), scene)
+    })
+    .collect();
+    assert_cpu_list(cases, &[]);
+}
