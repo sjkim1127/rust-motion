@@ -1267,6 +1267,7 @@ fn gpu_offscreen_layer_parts<'a>(
             && (0.0..=1.0).contains(opacity)
             && nodes_contain_fractal_noise(children)
             && gpu_offscreen_children_supported(children, opts)
+            && tree::inline_exact(node)
         {
             return Some(GpuOffscreenLayerParts {
                 // Group opacity applies to each child, not to the composite.

@@ -89,7 +89,7 @@
 
 ### Fixed
 
-- **`wgpu` layer effects on overlapping content**: a layer with an opacity below 1, a blend mode, a clip or a mask applied it to each primitive it drew, so overlapping children differed from the CPU reference, by up to 160 levels. Such a layer is now composited as a whole.
+- **`wgpu` layer effects on overlapping content**: a layer with an opacity below 1, a blend mode, a clip or a mask applied it to each primitive it drew, so overlapping children differed from the CPU reference, by up to 160 levels. Such a layer is now composited as a whole. The same applies to a layer faded by a group around it.
 
 - **Path Blur sample count**: along a uniform path, some pixels took one more sample than others because of rounding, so rows that should match differed.
 - **`wgpu` colour filters on overlapping content**: a layer with `Brightness` or `Contrast` above 1, `Saturation` above 1, `HueRotate`, `ColorGrading` or several colour filters was filtered primitive by primitive, which differs from the CPU reference where primitives overlap. Such layers are now filtered after compositing.

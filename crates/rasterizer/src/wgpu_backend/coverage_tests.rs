@@ -2721,6 +2721,42 @@ fn gpu_overlapping_children_match_the_cpu() {
             )],
         ),
         (
+            // The group's opacity isolates the otherwise plain layer in it.
+            "faded-group-of-plain-layer",
+            vec![SceneNode::Group {
+                transform: Transform2D::default(),
+                opacity: 0.5,
+                children: vec![layer(1.0, normal, None, None)],
+            }],
+        ),
+        (
+            // Noise passes draw their siblings with the group's opacity.
+            "faded-group-of-noise-and-plain-layer",
+            vec![SceneNode::Group {
+                transform: Transform2D::default(),
+                opacity: 0.5,
+                children: vec![
+                    SceneNode::FractalNoise {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 8.0,
+                        h: 8.0,
+                        noise_type: Default::default(),
+                        fractal_type: Default::default(),
+                        contrast: 1.0,
+                        brightness: 0.0,
+                        complexity: 2,
+                        scale_x: 20.0,
+                        scale_y: 20.0,
+                        evolution: 0.0,
+                        seed: 1,
+                        opacity: 1.0,
+                    },
+                    layer(1.0, normal, None, None),
+                ],
+            }],
+        ),
+        (
             "group-of-faded-layer",
             vec![SceneNode::Group {
                 transform: Transform2D::default(),

@@ -11,26 +11,29 @@ use crate::scene::{MaskMode, TrackMatteMode, Transform2D};
 /// instance it draws. That is the layer's effect only when nothing the layer
 /// draws overlaps, and only for the shapes and masks it knows.
 pub(super) fn inline_exact(node: &SceneNode) -> bool {
-    inline(node, true)
+    inline(node, true, true)
 }
 
 /// `aligned`: no group above rotates, shears or stretches unevenly, so a
-/// rectangle or circle mask keeps its shape.
-fn inline(node: &SceneNode, aligned: bool) -> bool {
+/// rectangle or circle mask keeps its shape. `opaque`: no group above fades,
+/// which would isolate a layer as its own opacity does.
+fn inline(node: &SceneNode, aligned: bool, opaque: bool) -> bool {
     match node {
         SceneNode::Group {
             transform,
+            opacity,
             children,
-            ..
         }
         | SceneNode::NullObject {
             transform,
+            opacity,
             children,
             ..
         } => {
             let aligned =
                 aligned && transform.rotate_deg == 0.0 && transform.scale_x == transform.scale_y;
-            children.iter().all(|child| inline(child, aligned))
+            let opaque = opaque && *opacity == 1.0;
+            children.iter().all(|child| inline(child, aligned, opaque))
         }
         SceneNode::Layer {
             opacity,
@@ -42,14 +45,16 @@ fn inline(node: &SceneNode, aligned: bool) -> bool {
             shadow,
             children,
         } => {
-            if !children.iter().all(|child| inline(child, aligned)) {
+            // A layer's content is drawn at full opacity, then faded as a whole.
+            if !children.iter().all(|child| inline(child, aligned, true)) {
                 return false;
             }
             // The noise passes composite their surroundings themselves.
             if nodes_contain_fractal_noise(children) {
                 return true;
             }
-            let faded = *opacity < 1.0
+            let faded = !opaque
+                || *opacity < 1.0
                 || filters
                     .iter()
                     .any(|f| matches!(f, SceneFilter::Opacity { amount } if *amount < 1.0));
