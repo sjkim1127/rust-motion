@@ -240,31 +240,40 @@ pub(super) fn render_frames_into_sink<F, B, E, S>(
     fps: f64,
     total: u32,
     started: Instant,
+    // Pays off when the sink spends CPU time of its own on each frame.
+    consume_on_own_thread: bool,
     sink: &mut S,
 ) -> Result<(), RasterError>
 where
     B: RasterizerBackend + Send + Sync,
     F: Fn(u32) -> Result<Scene, E> + Send + Sync,
     E: std::fmt::Display + Send,
-    S: FrameSink,
+    S: FrameSink + Send,
 {
     if backend.supports_streaming() {
-        backend.render_stream(
-            total,
-            &|frame| {
-                config.control.check(started)?;
-                let composition_frame = config.start_frame + frame * config.frame_step;
-                scene_fn(composition_frame).map_err(|error| RasterError::Frame {
-                    frame: composition_frame,
-                    reason: error.to_string(),
-                })
-            },
-            &|frame| {
-                let composition_frame = config.start_frame + frame * config.frame_step;
-                FrameConfig::new(width, height, composition_frame, fps)
-            },
-            sink,
-        )
+        let stream = |sink: &mut dyn FrameSink| {
+            backend.render_stream(
+                total,
+                &|frame| {
+                    config.control.check(started)?;
+                    let composition_frame = config.start_frame + frame * config.frame_step;
+                    scene_fn(composition_frame).map_err(|error| RasterError::Frame {
+                        frame: composition_frame,
+                        reason: error.to_string(),
+                    })
+                },
+                &|frame| {
+                    let composition_frame = config.start_frame + frame * config.frame_step;
+                    FrameConfig::new(width, height, composition_frame, fps)
+                },
+                sink,
+            )
+        };
+        if consume_on_own_thread && backend.streams_host_frames() {
+            consume_on_thread(sink, stream)
+        } else {
+            stream(sink)
+        }
     } else if backend.capabilities().browser_runtime {
         for frame in 0..total {
             config.control.check(started)?;
@@ -327,6 +336,7 @@ where
     E: std::fmt::Display + Send,
 {
     let mut sink = NativeH264FrameSink::new(config, output_width, output_height, started)?;
+    let encodes_on_cpu = sink.encodes_on_cpu();
     let render_result = render_frames_into_sink(
         backend,
         config,
@@ -337,6 +347,7 @@ where
         fps,
         total,
         started,
+        encodes_on_cpu,
         &mut sink,
     );
     if let Err(error) = render_result {
@@ -382,6 +393,7 @@ where
         fps,
         total,
         started,
+        false,
         &mut sink,
     );
     if let Err(error) = render_result {

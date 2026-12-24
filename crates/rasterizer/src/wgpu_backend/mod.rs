@@ -370,6 +370,16 @@ impl WgpuBackend {
         self.record_cpu_fallback_frames(frame, 1, reason)
     }
 
+    /// Before strict mode refuses a fallback, render `scene` on the CPU. A scene
+    /// that fails there too is broken (a missing font, say), and its own error
+    /// says why; calling it GPU-unsupported would send the caller the wrong way.
+    fn surface_scene_error(&self, scene: &Scene, config: &FrameConfig) -> Result<(), RasterError> {
+        if self.is_strict_gpu() {
+            self.fallback.render_frame(scene, config)?;
+        }
+        Ok(())
+    }
+
     /// Refuse a bounded CPU island in strict mode.
     fn check_cpu_island(&self, frame: u32, reason: &str) -> Result<(), RasterError> {
         if self.is_strict_gpu() {
@@ -617,6 +627,10 @@ impl RasterizerBackend for WgpuBackend {
     }
 
     fn supports_streaming(&self) -> bool {
+        true
+    }
+
+    fn streams_host_frames(&self) -> bool {
         true
     }
 
@@ -911,6 +925,7 @@ impl RasterizerBackend for WgpuBackend {
                         })?;
                         continue;
                     }
+                    self.surface_scene_error(&scene, &cfg)?;
                     self.record_cpu_fallback(cfg.frame, gpu_fallback_reason(&scene))?;
                     while pending.len() >= max_pending {
                         self.drain_front(&mut pending, &res, width, height, &mut scratch, sink)?;

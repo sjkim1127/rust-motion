@@ -114,6 +114,7 @@ impl WgpuBackend {
 
         let Some((commands, path_mask, asset_decode_ns)) = compiled else {
             let reason = gpu_fallback_reason(scene);
+            self.surface_scene_error(scene, config)?;
             self.record_cpu_fallback(config.frame, reason)?;
             let fb_start = if is_profiling {
                 Some(Instant::now())
@@ -484,6 +485,7 @@ impl WgpuBackend {
                     } else {
                         // Local pass-level CPU fallback if compile_scene_with_path_mask declines.
                         let reason = gpu_fallback_reason(&effective_scene);
+                        self.surface_scene_error(&effective_scene, config)?;
                         self.check_cpu_island(config.frame, reason)?;
                         let img = self.fallback.render_frame(
                             &effective_scene,
@@ -1214,6 +1216,7 @@ impl WgpuBackend {
                     bounds,
                     reason,
                 } => {
+                    self.surface_scene_error(scene, config)?;
                     self.check_cpu_island(config.frame, reason)?;
                     let Some(Surface::GpuTexture(dst_surf)) = surfaces.get(&dst_id) else {
                         return Err(ExecutionError::SubmissionFailed {
@@ -1666,6 +1669,7 @@ impl RenderExecutor for WgpuBackend {
                 reason,
             } = &pass.op
             {
+                self.surface_scene_error(scene, config)?;
                 self.record_cpu_fallback(config.frame, reason.as_str())?;
                 let is_profiling = self.is_profiling_enabled();
                 let frame_started = Instant::now();
@@ -1776,6 +1780,7 @@ impl RenderExecutor for WgpuBackend {
                         nodes: combined_nodes,
                     };
                     let reason = gpu_fallback_reason(&combined_scene);
+                    self.surface_scene_error(&combined_scene, config)?;
                     self.record_cpu_fallback(config.frame, reason)?;
                     let img = self.fallback.render_frame(&combined_scene, config)?;
                     return Ok((
