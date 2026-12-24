@@ -689,6 +689,41 @@ fn photo_filter_variants() -> Vec<FilterParams> {
         },
         wave(WaveType::Sine, UndefinedAreas::Transparent),
         wave(WaveType::Square, UndefinedAreas::Wrap),
+        FilterParams::DeInterlace {
+            eliminate_even: true,
+            interpolate: false,
+        },
+        FilterParams::DeInterlace {
+            eliminate_even: false,
+            interpolate: true,
+        },
+        FilterParams::HsbHsl {
+            input: HsbModel::Hsb,
+            output: HsbModel::Rgb,
+        },
+        FilterParams::HsbHsl {
+            input: HsbModel::Hsl,
+            output: HsbModel::Hsb,
+        },
+        FilterParams::Custom {
+            kernel: (0..25).map(|i| (i % 7) as f32 - 2.0).collect(),
+            scale: 11.0,
+            offset: -20.0,
+        },
+        FilterParams::Shear {
+            points: vec![[0.9, -0.6], [0.1, 0.2], [0.4, 0.9], [0.4, 0.1], [0.7, 0.0]],
+            undefined: UndefinedAreas::Wrap,
+        },
+        FilterParams::ZigZag {
+            amount: -80.0,
+            ridges: 6.0,
+            style: ZigZagStyle::OutFromCenter,
+        },
+        FilterParams::ZigZag {
+            amount: 100.0,
+            ridges: 3.0,
+            style: ZigZagStyle::AroundCenter,
+        },
     ]
 }
 
@@ -785,10 +820,7 @@ fn photo_filters_that_still_use_the_cpu() {
             "Add Noise",
             "Box Blur",
             "Color Halftone",
-            "Color to Alpha",
             "Crystallize",
-            "Custom",
-            "De-Interlace",
             "Diffuse",
             "Displace",
             "Dust & Scratches",
@@ -796,9 +828,7 @@ fn photo_filters_that_still_use_the_cpu() {
             "Facet",
             "Fibers",
             "Field Blur",
-            "Fragment",
             "Gaussian Blur",
-            "HSB/HSL",
             "High Pass",
             "Iris Blur",
             "Lens Blur",
@@ -810,7 +840,6 @@ fn photo_filters_that_still_use_the_cpu() {
             "Minimum",
             "Mosaic",
             "Motion Blur",
-            "NTSC Colors",
             "Oil Paint",
             "Path Blur",
             "Pointillize",
@@ -818,7 +847,6 @@ fn photo_filters_that_still_use_the_cpu() {
             "Reduce Noise",
             "Relight",
             "Shape Blur",
-            "Shear",
             "Smart Blur",
             "Smart Sharpen",
             "Spin Blur",
@@ -828,7 +856,6 @@ fn photo_filters_that_still_use_the_cpu() {
             "Trace Contour",
             "Unsharp Mask",
             "Wind",
-            "ZigZag",
         ],
     );
 }

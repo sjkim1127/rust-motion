@@ -229,6 +229,284 @@ fn find_edges(p: vec2<i32>) -> vec4<f32> {
     return vec4<f32>(vec3<f32>(1.0) - edge, texel(p).a);
 }
 
+// The mean of four samples 4 pixels away, weighted by alpha.
+fn fragment(p: vec2<i32>) -> vec4<f32> {
+    var sum = vec4<f32>(0.0);
+    for (var i = 0u; i < 4u; i++) {
+        var step = vec2<i32>(-4, 0);
+        switch i {
+            case 1u: { step = vec2<i32>(4, 0); }
+            case 2u: { step = vec2<i32>(0, -4); }
+            case 3u: { step = vec2<i32>(0, 4); }
+            default: {}
+        }
+        let sample = clamped(p + step);
+        sum += vec4<f32>(sample.rgb * sample.a, sample.a) * 0.25;
+    }
+    return unpremultiplied(sum);
+}
+
+fn unpremultiplied(c: vec4<f32>) -> vec4<f32> {
+    if c.a > 1e-7 {
+        return vec4<f32>(c.rgb / c.a, c.a);
+    }
+    return vec4<f32>(0.0, 0.0, 0.0, c.a);
+}
+
+fn deinterlace(p: vec2<i32>) -> vec4<f32> {
+    let eliminate_even = values[1] > 0.5;
+    // Line numbers count from one, so the first row is odd.
+    if (p.y % 2 == 0) == eliminate_even {
+        return texel(p);
+    }
+    let has_above = p.y > 0;
+    let has_below = p.y + 1 < canvas().y;
+    if !has_above && !has_below {
+        return texel(p);
+    }
+    var first = p.y - 1;
+    var second = p.y - 1;
+    if !has_above {
+        first = p.y + 1;
+        second = p.y + 1;
+    } else if values[2] > 0.5 && has_below {
+        second = p.y + 1;
+    }
+    let a = texel(vec2<i32>(p.x, first));
+    let b = texel(vec2<i32>(p.x, second));
+    let sum = vec4<f32>(a.rgb * a.a, a.a) * 0.5 + vec4<f32>(b.rgb * b.a, b.a) * 0.5;
+    return unpremultiplied(sum);
+}
+
+// Scales chroma in YIQ so that luma plus or minus chroma stays broadcast safe.
+fn ntsc(c: vec4<f32>) -> vec4<f32> {
+    let high = (120.0 - 7.5) / 92.5;
+    let low = (-20.0 - 7.5) / 92.5;
+    let y = luma(c.rgb);
+    var i = 0.595716 * c.r - 0.274453 * c.g - 0.321263 * c.b;
+    var q = 0.211456 * c.r - 0.522591 * c.g + 0.311135 * c.b;
+    let chroma = sqrt(i * i + q * q);
+    if chroma <= 1e-7 {
+        return c;
+    }
+    var k = 1.0;
+    if y + chroma > high {
+        k = min(k, max((high - y) / chroma, 0.0));
+    }
+    if y - chroma < low {
+        k = min(k, max((y - low) / chroma, 0.0));
+    }
+    if k >= 1.0 {
+        return c;
+    }
+    i *= k;
+    q *= k;
+    return vec4<f32>(
+        y + 0.9563 * i + 0.6210 * q,
+        y - 0.2721 * i - 0.6474 * q,
+        y - 1.1070 * i + 1.7046 * q,
+        c.a,
+    );
+}
+
+fn hue_of(c: vec3<f32>, high: f32, d: f32) -> f32 {
+    if d <= 0.0 {
+        return 0.0;
+    }
+    var h: f32;
+    if high == c.r {
+        h = (c.g - c.b) / d;
+        h -= floor(h / 6.0) * 6.0;
+    } else if high == c.g {
+        h = (c.b - c.r) / d + 2.0;
+    } else {
+        h = (c.r - c.g) / d + 4.0;
+    }
+    return h / 6.0;
+}
+
+fn from_hcm(h: f32, chroma: f32, m: f32) -> vec3<f32> {
+    let hp = (h - floor(h)) * 6.0;
+    let x = chroma * (1.0 - abs(hp - floor(hp / 2.0) * 2.0 - 1.0));
+    var c = vec3<f32>(chroma, 0.0, x);
+    switch i32(hp) {
+        case 0: { c = vec3<f32>(chroma, x, 0.0); }
+        case 1: { c = vec3<f32>(x, chroma, 0.0); }
+        case 2: { c = vec3<f32>(0.0, chroma, x); }
+        case 3: { c = vec3<f32>(0.0, x, chroma); }
+        case 4: { c = vec3<f32>(x, 0.0, chroma); }
+        default: {}
+    }
+    return c + vec3<f32>(m);
+}
+
+// Reads the channels as `values[1]` (RGB, HSB or HSL) and writes them as `values[2]`.
+fn hsb_hsl(pixel: vec4<f32>) -> vec4<f32> {
+    let input = u32(values[1]);
+    let output = u32(values[2]);
+    if input == output {
+        return pixel;
+    }
+    var rgb = pixel.rgb;
+    if input == 1u {
+        let chroma = rgb.z * rgb.y;
+        rgb = from_hcm(rgb.x, chroma, rgb.z - chroma);
+    } else if input == 2u {
+        let chroma = (1.0 - abs(2.0 * rgb.z - 1.0)) * rgb.y;
+        rgb = from_hcm(rgb.x, chroma, rgb.z - chroma / 2.0);
+    }
+    if output == 0u {
+        return vec4<f32>(rgb, pixel.a);
+    }
+    let high = max(rgb.r, max(rgb.g, rgb.b));
+    let low = min(rgb.r, min(rgb.g, rgb.b));
+    let d = high - low;
+    let h = hue_of(rgb, high, d);
+    if output == 1u {
+        var s = 0.0;
+        if high > 0.0 {
+            s = d / high;
+        }
+        return vec4<f32>(h, s, high, pixel.a);
+    }
+    let l = (high + low) / 2.0;
+    var s = 0.0;
+    if d > 0.0 {
+        s = d / max(1.0 - abs(2.0 * l - 1.0), 1e-7);
+    }
+    return vec4<f32>(h, clamp(s, 0.0, 1.0), l, pixel.a);
+}
+
+fn color_to_alpha(pixel: vec4<f32>) -> vec4<f32> {
+    let key = vec3<f32>(values[1], values[2], values[3]);
+    let transparency = values[4];
+    let opacity = values[5];
+    var a = 0.0;
+    for (var i = 0u; i < 3u; i++) {
+        let p = pixel[i];
+        let c = key[i];
+        if p > c {
+            a = max(a, select(1.0, (p - c) / (1.0 - c), c < 1.0));
+        } else if p < c {
+            a = max(a, select(1.0, (c - p) / c, c > 0.0));
+        }
+    }
+    a = clamp(a, 0.0, 1.0);
+    if a <= transparency {
+        a = 0.0;
+    } else if a >= opacity {
+        a = 1.0;
+    } else {
+        a = clamp((a - transparency) / (opacity - transparency), 0.0, 1.0);
+    }
+    if a >= 1.0 {
+        return pixel;
+    }
+    var rgb = key;
+    if a > 0.0 {
+        rgb = clamp(key + (pixel.rgb - key) / a, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    return vec4<f32>(rgb, pixel.a * max(a, 0.0));
+}
+
+// A 5x5 convolution of the colour channels.
+fn custom(p: vec2<i32>) -> vec4<f32> {
+    var sum = vec3<f32>(0.0);
+    var used = false;
+    for (var i = 0u; i < 25u; i++) {
+        let weight = values[3u + i];
+        if weight != 0.0 {
+            used = true;
+            sum += clamped(p + vec2<i32>(i32(i % 5u) - 2, i32(i / 5u) - 2)).rgb * weight;
+        }
+    }
+    let pixel = texel(p);
+    if !used {
+        return pixel;
+    }
+    return vec4<f32>(sum / values[1] + vec3<f32>(values[2]), pixel.a);
+}
+
+fn curve_point(i: u32) -> vec2<f32> {
+    return vec2<f32>(values[3u + i * 2u], values[4u + i * 2u]);
+}
+
+// Catmull-Rom through the sorted points, held constant beyond both ends.
+fn curve_at(t: f32) -> f32 {
+    let count = u32(values[2]);
+    if count == 0u {
+        return 0.0;
+    }
+    let last = count - 1u;
+    if count == 1u || t <= curve_point(0u).x {
+        return curve_point(0u).y;
+    }
+    if t >= curve_point(last).x {
+        return curve_point(last).y;
+    }
+    var i = 0u;
+    while i + 1u < last && t > curve_point(i + 1u).x {
+        i++;
+    }
+    let p1 = curve_point(i);
+    let p2 = curve_point(i + 1u);
+    let span = max(p2.x - p1.x, 1e-6);
+    let s = (t - p1.x) / span;
+    var m1 = p2.y - p1.y;
+    if i > 0u {
+        let p0 = curve_point(i - 1u);
+        m1 = (p2.y - p0.y) / max(p2.x - p0.x, 1e-6) * span;
+    }
+    var m2 = p2.y - p1.y;
+    if i + 2u <= last {
+        let p3 = curve_point(i + 2u);
+        m2 = (p3.y - p1.y) / max(p3.x - p1.x, 1e-6) * span;
+    }
+    let s2 = s * s;
+    let s3 = s2 * s;
+    return (2.0 * s3 - 3.0 * s2 + 1.0) * p1.y + (s3 - 2.0 * s2 + s) * m1
+        + (-2.0 * s3 + 3.0 * s2) * p2.y + (s3 - s2) * m2;
+}
+
+fn shear(p: vec2<f32>, half: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(p.x - curve_at(p.y / (half.y * 2.0)) * half.x, p.y);
+}
+
+fn zigzag(p: vec2<f32>, half: vec2<f32>) -> vec2<f32> {
+    let a = values[1];
+    let k = values[2];
+    let style = u32(values[3]);
+    let radius = min(half.x, half.y);
+    let d = p - half;
+    let r = length(d);
+    if r >= radius || r <= 0.0 || a == 0.0 {
+        return p;
+    }
+    let rn = r / radius;
+    let wave = sin(TAU * k * rn) * (1.0 - rn);
+    var radial = 0.0;
+    var angular = 0.0;
+    if style == 0u {
+        radial = a * wave * radius / (4.0 * k);
+    } else if style == 1u {
+        angular = a * wave * PI / (2.0 * k);
+    } else {
+        radial = a * wave * radius / (8.0 * k);
+        angular = a * wave * PI / (4.0 * k);
+    }
+    // As in `polar`, the axes are spelled out rather than left to `atan2`.
+    var theta: f32;
+    if d.y == 0.0 {
+        theta = select(0.0, PI, d.x < 0.0);
+    } else if d.x == 0.0 {
+        theta = select(PI * 0.5, -PI * 0.5, d.y < 0.0);
+    } else {
+        theta = atan2(d.y, d.x);
+    }
+    theta += angular;
+    return half + max(r + radial, 0.0) * vec2<f32>(cos(theta), sin(theta));
+}
+
 fn filtered(p: vec2<i32>) -> vec4<f32> {
     let centre = vec2<f32>(p) + vec2<f32>(0.5);
     let half = vec2<f32>(canvas()) / 2.0;
@@ -246,6 +524,14 @@ fn filtered(p: vec2<i32>) -> vec4<f32> {
         case 8u: { return bilinear(ripple(centre), EDGE_REPEAT); }
         case 9u: { return bilinear(polar(centre, half), EDGE_REPEAT); }
         case 10u: { return bilinear(wave(centre), u32(values[3])); }
+        case 11u: { return fragment(p); }
+        case 12u: { return deinterlace(p); }
+        case 13u: { return ntsc(texel(p)); }
+        case 14u: { return hsb_hsl(texel(p)); }
+        case 15u: { return color_to_alpha(texel(p)); }
+        case 16u: { return custom(p); }
+        case 17u: { return bilinear(shear(centre, half), u32(values[1])); }
+        case 18u: { return bilinear(zigzag(centre, half), EDGE_REPEAT); }
         default: { return texel(p); }
     }
 }

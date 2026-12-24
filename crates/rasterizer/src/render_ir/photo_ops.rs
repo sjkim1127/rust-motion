@@ -4,7 +4,8 @@
 //! the formulas of `rust_motion_algo`, which measures everything against the canvas.
 
 use rust_motion_algo::{
-    FilterParams, PolarMode, RippleSize, SpherizeMode, UndefinedAreas, WaveType,
+    FilterParams, HsbModel, PolarMode, RippleSize, SpherizeMode, UndefinedAreas, WaveType,
+    ZigZagStyle,
 };
 
 fn edge_code(undefined: UndefinedAreas) -> f32 {
@@ -108,6 +109,69 @@ pub(crate) fn encode_photo_filter(params: &FilterParams) -> Option<Vec<f32>> {
             }
             values
         }
+        FilterParams::Fragment => vec![11.0],
+        FilterParams::DeInterlace {
+            eliminate_even,
+            interpolate,
+        } => vec![
+            12.0,
+            f32::from(u8::from(eliminate_even)),
+            f32::from(u8::from(interpolate)),
+        ],
+        FilterParams::NtscColors => vec![13.0],
+        FilterParams::HsbHsl { input, output } => {
+            let model = |m: HsbModel| match m {
+                HsbModel::Rgb => 0.0,
+                HsbModel::Hsb => 1.0,
+                HsbModel::Hsl => 2.0,
+            };
+            vec![14.0, model(input), model(output)]
+        }
+        FilterParams::ColorToAlpha {
+            color: [r, g, b, _],
+            transparency_threshold,
+            opacity_threshold,
+        } if finite(&[r, g, b, transparency_threshold, opacity_threshold]) => {
+            vec![15.0, r, g, b, transparency_threshold, opacity_threshold]
+        }
+        FilterParams::Custom {
+            ref kernel,
+            scale,
+            offset,
+        } if finite(kernel) && finite(&[scale, offset]) => {
+            let mut values = vec![16.0, if scale == 0.0 { 1.0 } else { scale }, offset / 255.0];
+            values.extend((0..25).map(|i| kernel.get(i).copied().unwrap_or(0.0)));
+            values
+        }
+        FilterParams::Shear {
+            ref points,
+            undefined,
+        } if points.iter().all(|p| finite(p)) => {
+            // Sorted and merged as `rust_motion_algo` does before reading the curve.
+            let mut curve: Vec<[f32; 2]> = points
+                .iter()
+                .map(|p| [p[0].clamp(0.0, 1.0), p[1].clamp(-1.0, 1.0)])
+                .collect();
+            curve.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            curve.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-6);
+            let mut values = vec![17.0, edge_code(undefined), curve.len() as f32];
+            values.extend(curve.into_iter().flatten());
+            values
+        }
+        FilterParams::ZigZag {
+            amount,
+            ridges,
+            style,
+        } if finite(&[amount, ridges]) => vec![
+            18.0,
+            (amount / 100.0).clamp(-1.0, 1.0),
+            ridges.clamp(0.0, 20.0).max(0.5),
+            match style {
+                ZigZagStyle::OutFromCenter => 0.0,
+                ZigZagStyle::AroundCenter => 1.0,
+                ZigZagStyle::PondRipples => 2.0,
+            },
+        ],
         _ => return None,
     };
     Some(values)
