@@ -1,0 +1,1497 @@
+//! Which content the wgpu backend renders without the CPU.
+//!
+//! Every filter is rendered in strict GPU mode. The ones that still need the CPU are listed
+//! below; a filter that moves to the GPU must be removed from its list, so the lists only
+//! shrink. `WasmPlugin` is not listed: a WebAssembly plugin runs on the CPU by definition.
+
+use super::*;
+use crate::backend::{FrameConfig, RasterizerBackend};
+use crate::scene::{Color, GradientStop, Scene, SceneFilter, SceneNode};
+use rust_motion_algo::*;
+use rust_motion_color::adjust::{Adjustment, CurvePoint, HueRange, LevelsChannel, ToneSpace};
+
+const SIZE: u32 = 64;
+
+fn content() -> Vec<SceneNode> {
+    let stop = |position, r, g, b| GradientStop {
+        position,
+        color: Color::rgb(r, g, b),
+    };
+    vec![
+        SceneNode::LinearGradient {
+            x: 0.0,
+            y: 0.0,
+            w: SIZE as f32,
+            h: SIZE as f32,
+            angle_deg: 45.0,
+            stops: vec![stop(0.0, 240, 30, 40), stop(1.0, 20, 200, 230)],
+        },
+        SceneNode::Rect {
+            x: 12.0,
+            y: 16.0,
+            w: 36.0,
+            h: 28.0,
+            fill: Color::rgba(30, 220, 90, 180),
+            stroke: None,
+            stroke_width: 0.0,
+            corner_radius: 0.0,
+        },
+    ]
+}
+
+fn filtered(filter: SceneFilter) -> Scene {
+    Scene {
+        nodes: vec![SceneNode::Layer {
+            opacity: 1.0,
+            blend_mode: crate::scene::BlendMode::Normal,
+            clip: None,
+            mask: None,
+            mask_mode: crate::scene::MaskMode::Alpha,
+            filters: vec![filter],
+            shadow: None,
+            children: content(),
+        }],
+    }
+}
+
+/// The names of the cases that strict GPU mode refuses because they would use the CPU.
+fn cpu_cases(cases: Vec<(String, Scene)>) -> Option<Vec<String>> {
+    let Ok(backend) = WgpuBackend::new() else {
+        assert!(
+            !std::env::var("RUST_MOTION_REQUIRE_GPU").is_ok_and(|v| !v.is_empty() && v != "0"),
+            "RUST_MOTION_REQUIRE_GPU is set but no GPU adapter works"
+        );
+        println!("GPU backend unavailable; skipping coverage test");
+        return None;
+    };
+    let backend = backend.with_strict_gpu(true);
+    let config = FrameConfig::new(SIZE, SIZE, 0, 30.0);
+    let mut cpu = Vec::new();
+    for (name, scene) in cases {
+        if let Err(error) = backend.render_frame(&scene, &config) {
+            let message = error.to_string();
+            assert!(message.contains("strict GPU mode"), "{name}: {message}");
+            cpu.push(name);
+        }
+    }
+    cpu.sort();
+    cpu.dedup();
+    Some(cpu)
+}
+
+fn assert_cpu_list(cases: Vec<(String, Scene)>, expected: &[&str]) {
+    let Some(actual) = cpu_cases(cases) else {
+        return;
+    };
+    assert_eq!(actual, expected, "the set of CPU-rendered cases changed");
+}
+
+fn adjustments() -> Vec<Adjustment> {
+    let levels = LevelsChannel {
+        gamma: 1.4,
+        ..LevelsChannel::default()
+    };
+    let curve = vec![
+        CurvePoint {
+            input: 0.0,
+            output: 0.1,
+        },
+        CurvePoint {
+            input: 0.5,
+            output: 0.7,
+        },
+        CurvePoint {
+            input: 1.0,
+            output: 1.0,
+        },
+    ];
+    let mut ranges = HueRange::defaults();
+    ranges[0].hue = 40.0;
+    vec![
+        Adjustment::BrightnessContrast {
+            brightness: 30.0,
+            contrast: 20.0,
+            legacy: false,
+        },
+        Adjustment::Levels {
+            master: levels,
+            per_channel: Default::default(),
+            space: ToneSpace::Rgb,
+            black: LevelsChannel::default(),
+        },
+        Adjustment::Curves {
+            master: curve,
+            per_channel: Default::default(),
+            space: ToneSpace::Rgb,
+            black: Vec::new(),
+            pencil: false,
+        },
+        Adjustment::Exposure {
+            exposure: 0.8,
+            offset: 0.0,
+            gamma: 1.0,
+        },
+        Adjustment::Vibrance {
+            vibrance: 40.0,
+            saturation: 10.0,
+        },
+        Adjustment::HueSaturation {
+            hue: 30.0,
+            saturation: 20.0,
+            lightness: 0.0,
+            colorize: false,
+            ranges,
+        },
+        Adjustment::ColorBalance {
+            shadows: [20.0, 0.0, -10.0],
+            midtones: [0.0, 15.0, 0.0],
+            highlights: [-10.0, 0.0, 20.0],
+            preserve_luminosity: true,
+        },
+        Adjustment::BlackWhite {
+            weights: [40.0, 60.0, 40.0, 60.0, 20.0, 80.0],
+            tint: None,
+        },
+        Adjustment::PhotoFilter {
+            color: [0.9, 0.5, 0.1],
+            density: 0.5,
+            preserve_luminosity: true,
+        },
+        Adjustment::ChannelMixer {
+            matrix: [
+                [0.6, 0.3, 0.1, 0.0],
+                [0.1, 0.8, 0.1, 0.0],
+                [0.2, 0.2, 0.6, 0.0],
+            ],
+            monochrome: false,
+        },
+        Adjustment::ColorLookup {
+            name: "swap".into(),
+            lut: Some(std::sync::Arc::new(
+                (0..8)
+                    .flat_map(|i| [(i >> 2 & 1) as f32, (i >> 1 & 1) as f32, (i & 1) as f32])
+                    .collect(),
+            )),
+            size: 2,
+            tetrahedral: false,
+            dither: false,
+        },
+        Adjustment::Invert,
+        Adjustment::Posterize { levels: 4 },
+        Adjustment::Threshold { level: 0.5 },
+        Adjustment::GradientMap {
+            stops: vec![(0.0, [0.1, 0.0, 0.3]), (1.0, [1.0, 0.9, 0.4])],
+            reverse: false,
+            dither: false,
+        },
+        Adjustment::SelectiveColor {
+            relative: true,
+            adjustments: [[10.0, -20.0, 30.0, 0.0]; 9],
+        },
+    ]
+}
+
+/// Solid tiles of many colours and alphas: they rasterize identically on both
+/// backends, so any difference after filtering comes from the filter.
+fn colour_tiles() -> Vec<SceneNode> {
+    let mut seed = 0x2545_f491_u32;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (seed >> 24) as u8
+    };
+    (0..256_u32)
+        .map(|i| {
+            let (r, g, b) = (next(), next(), next());
+            let alpha = match i % 4 {
+                0 => 96,
+                1 => 180,
+                _ => 255,
+            };
+            let fill = match i {
+                0 => Color::rgb(0, 0, 0),
+                1 => Color::rgb(255, 255, 255),
+                2 => Color::rgb(128, 128, 128),
+                _ => Color::rgba(r, g, b, alpha),
+            };
+            SceneNode::Rect {
+                x: (i % 16) as f32 * 4.0,
+                y: (i / 16) as f32 * 4.0,
+                w: 4.0,
+                h: 4.0,
+                fill,
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: 0.0,
+            }
+        })
+        .collect()
+}
+
+/// Settings that reach the branches the sample adjustments leave out.
+fn adjustment_variants() -> Vec<Adjustment> {
+    let lut = |size: u32| {
+        let step = |v: u32| v as f32 / (size - 1) as f32;
+        let entries = (0..size.pow(3)).flat_map(|i| {
+            let (r, g, b) = (i % size, i / size % size, i / size / size);
+            [step(g), step(b) * step(b), 1.0 - step(r)]
+        });
+        Some(std::sync::Arc::new(entries.collect::<Vec<f32>>()))
+    };
+    let mut ranges = HueRange::defaults();
+    ranges[3].saturation = 60.0;
+    ranges[5].lightness = -40.0;
+    vec![
+        Adjustment::HueSaturation {
+            hue: -80.0,
+            saturation: -30.0,
+            lightness: 25.0,
+            colorize: false,
+            ranges: HueRange::defaults(),
+        },
+        Adjustment::HueSaturation {
+            hue: 0.0,
+            saturation: 0.0,
+            lightness: -15.0,
+            colorize: false,
+            ranges,
+        },
+        Adjustment::HueSaturation {
+            hue: 210.0,
+            saturation: 45.0,
+            lightness: 10.0,
+            colorize: true,
+            ranges: HueRange::defaults(),
+        },
+        Adjustment::Vibrance {
+            vibrance: -70.0,
+            saturation: -20.0,
+        },
+        Adjustment::Vibrance {
+            vibrance: 100.0,
+            saturation: 0.0,
+        },
+        Adjustment::BlackWhite {
+            weights: [120.0, -20.0, 40.0, 60.0, 200.0, 80.0],
+            tint: Some([0.85, 0.7, 0.45]),
+        },
+        Adjustment::PhotoFilter {
+            color: [0.1, 0.4, 0.95],
+            density: 0.8,
+            preserve_luminosity: false,
+        },
+        Adjustment::ChannelMixer {
+            matrix: [[0.3, 0.59, 0.11, 0.05], [0.0; 4], [0.0; 4]],
+            monochrome: true,
+        },
+        Adjustment::SelectiveColor {
+            relative: false,
+            adjustments: std::array::from_fn(|i| {
+                let v = i as f32 * 9.0 - 36.0;
+                [v, -v, v / 2.0, -v / 3.0]
+            }),
+        },
+        Adjustment::GradientMap {
+            stops: vec![
+                (0.2, [0.9, 0.1, 0.1]),
+                (0.5, [0.1, 0.8, 0.2]),
+                (0.8, [0.2, 0.2, 0.9]),
+            ],
+            reverse: true,
+            dither: true,
+        },
+        Adjustment::ColorLookup {
+            name: "trilinear".into(),
+            lut: lut(5),
+            size: 5,
+            tetrahedral: false,
+            dither: true,
+        },
+        Adjustment::ColorLookup {
+            name: "tetrahedral".into(),
+            lut: lut(4),
+            size: 4,
+            tetrahedral: true,
+            dither: false,
+        },
+    ]
+}
+
+#[test]
+fn gpu_colour_adjustments_match_the_cpu_reference() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping adjustment parity test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let cpu = crate::tiny_skia_backend::TinySkiaBackend::headless();
+    let config = FrameConfig::new(SIZE, SIZE, 0, 30.0);
+    let mut failures = Vec::new();
+    for adjustment in adjustments().into_iter().chain(adjustment_variants()) {
+        let name = format!("{adjustment:?}");
+        let name = &name[..name.len().min(90)];
+        let mut scene = filtered(SceneFilter::Adjustment(Box::new(adjustment)));
+        if let Some(SceneNode::Layer { children, .. }) = scene.nodes.first_mut() {
+            *children = colour_tiles();
+        }
+        let expected = cpu.render_frame(&scene, &config).unwrap();
+        match gpu.render_frame(&scene, &config) {
+            Ok(actual) => {
+                let max = actual
+                    .as_raw()
+                    .iter()
+                    .zip(expected.as_raw())
+                    .map(|(a, b)| a.abs_diff(*b))
+                    .max()
+                    .unwrap_or(0);
+                if max > 1 {
+                    failures.push(format!("{name}: differs by {max}"));
+                }
+            }
+            Err(error) => failures.push(format!("{name}: {error}")),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// `Levels` and `Curves` of CMYK and Lab documents.
+fn converted_space_adjustments() -> Vec<(&'static str, Adjustment)> {
+    let levels = LevelsChannel {
+        gamma: 1.4,
+        ..LevelsChannel::default()
+    };
+    vec![
+        (
+            "Levels (CMYK)",
+            Adjustment::Levels {
+                master: levels,
+                per_channel: Default::default(),
+                space: ToneSpace::Cmyk,
+                black: LevelsChannel::default(),
+            },
+        ),
+        (
+            "Curves (Lab)",
+            Adjustment::Curves {
+                master: Vec::new(),
+                per_channel: [
+                    vec![
+                        CurvePoint {
+                            input: 0.0,
+                            output: 0.2,
+                        },
+                        CurvePoint {
+                            input: 1.0,
+                            output: 1.0,
+                        },
+                    ],
+                    Vec::new(),
+                    Vec::new(),
+                ],
+                space: ToneSpace::Lab,
+                black: Vec::new(),
+                pencil: false,
+            },
+        ),
+    ]
+}
+
+fn scene_filters() -> Vec<(&'static str, SceneFilter)> {
+    use crate::motion_blur::TemporalFilterKernel;
+    use crate::vfx::{
+        DisplacementChannel, DisplacementWrap, FractalNoiseType, FractalType, GlowBlendMode,
+    };
+    vec![
+        ("blur", SceneFilter::Blur { sigma: 3.0 }),
+        ("brightness", SceneFilter::Brightness { amount: 1.3 }),
+        ("grayscale", SceneFilter::Grayscale { amount: 0.8 }),
+        ("opacity", SceneFilter::Opacity { amount: 0.5 }),
+        (
+            "chromatic_aberration",
+            SceneFilter::ChromaticAberration {
+                offset_x: 3.0,
+                offset_y: 1.0,
+                angle_rad: 0.4,
+            },
+        ),
+        (
+            "vignette",
+            SceneFilter::Vignette {
+                offset: 0.3,
+                darkness: 0.8,
+                roundness: 0.5,
+            },
+        ),
+        ("contrast", SceneFilter::Contrast { factor: 1.4 }),
+        ("saturation", SceneFilter::Saturation { factor: 1.6 }),
+        ("hue_rotate", SceneFilter::HueRotate { degrees: 70.0 }),
+        ("invert", SceneFilter::Invert { amount: 0.9 }),
+        (
+            "tint",
+            SceneFilter::Tint {
+                color: [200, 80, 20, 255],
+                amount: 0.6,
+            },
+        ),
+        (
+            "duotone",
+            SceneFilter::Duotone {
+                primary: [250, 220, 90, 255],
+                secondary: [20, 10, 80, 255],
+            },
+        ),
+        (
+            "color_grading",
+            SceneFilter::ColorGrading {
+                contrast: 1.2,
+                saturation: 1.3,
+                gamma: 1.4,
+                tint: Some([255, 180, 120, 100]),
+            },
+        ),
+        (
+            "color_key",
+            SceneFilter::ColorKey {
+                key_color: [30, 220, 90, 255],
+                similarity: 0.3,
+                smoothness: 0.2,
+                spill_suppression: 0.5,
+            },
+        ),
+        (
+            "camera_motion_blur",
+            SceneFilter::CameraMotionBlur {
+                shutter_angle: 180.0,
+                samples: 8,
+                shutter_phase: -90.0,
+                angle_deg: Some(20.0),
+                kernel: TemporalFilterKernel::Triangle,
+            },
+        ),
+        (
+            "directional_motion_blur",
+            SceneFilter::DirectionalMotionBlur {
+                angle_deg: 30.0,
+                length: 9.0,
+                samples: 8,
+                kernel: TemporalFilterKernel::Gaussian,
+            },
+        ),
+        (
+            "optical_glow",
+            SceneFilter::OpticalGlow {
+                threshold: 0.5,
+                radius: 8.0,
+                intensity: 1.0,
+                anamorphic_ratio: 1.0,
+                tint: None,
+                blend_mode: GlowBlendMode::Screen,
+            },
+        ),
+        (
+            "displacement_map",
+            SceneFilter::DisplacementMap {
+                channel_x: DisplacementChannel::Red,
+                channel_y: DisplacementChannel::Green,
+                max_horizontal: 6.0,
+                max_vertical: 6.0,
+                wrap_mode: DisplacementWrap::Clamp,
+                map_source: Some(vec![128; 4 * 4 * 4]),
+                map_width: 4,
+                map_height: 4,
+            },
+        ),
+        (
+            "fractal_noise",
+            SceneFilter::FractalNoise {
+                noise_type: FractalNoiseType::Perlin,
+                fractal_type: FractalType::Basic,
+                contrast: 1.0,
+                brightness: 0.0,
+                complexity: 3,
+                scale_x: 32.0,
+                scale_y: 32.0,
+                evolution: 0.0,
+                seed: 1,
+                blend_mode: crate::scene::BlendMode::Normal,
+                opacity: 0.5,
+            },
+        ),
+        (
+            "curves",
+            SceneFilter::Curves {
+                master: vec![[0.0, 0.1], [0.5, 0.7], [1.0, 1.0]],
+                red: Vec::new(),
+                green: Vec::new(),
+                blue: Vec::new(),
+            },
+        ),
+        (
+            "levels",
+            SceneFilter::Levels {
+                in_black: 0.1,
+                in_white: 0.9,
+                gamma: 1.3,
+                out_black: 0.05,
+                out_white: 0.95,
+            },
+        ),
+        (
+            "vibrance",
+            SceneFilter::Vibrance {
+                vibrance: 40.0,
+                saturation: 10.0,
+            },
+        ),
+        (
+            "color_balance",
+            SceneFilter::ColorBalance {
+                shadows: [20.0, 0.0, -10.0],
+                midtones: [0.0, 15.0, 0.0],
+                highlights: [-10.0, 0.0, 20.0],
+                preserve_luminosity: true,
+            },
+        ),
+        ("box_blur", SceneFilter::BoxBlur { radius: 3.0 }),
+        (
+            "radial_blur",
+            SceneFilter::RadialBlur {
+                amount: 20.0,
+                spin: true,
+                center_x: 0.5,
+                center_y: 0.5,
+            },
+        ),
+        (
+            "surface_blur",
+            SceneFilter::SurfaceBlur {
+                radius: 4.0,
+                threshold: 30.0,
+            },
+        ),
+        (
+            "surface_blur_wide",
+            SceneFilter::SurfaceBlur {
+                radius: 40.0,
+                threshold: 30.0,
+            },
+        ),
+        (
+            "unsharp_mask",
+            SceneFilter::UnsharpMask {
+                amount: 150.0,
+                radius: 2.0,
+                threshold: 2.0,
+            },
+        ),
+        (
+            "smart_sharpen",
+            SceneFilter::SmartSharpen {
+                amount: 100.0,
+                radius: 1.0,
+                reduce_noise: 20.0,
+            },
+        ),
+        ("high_pass", SceneFilter::HighPass { radius: 3.0 }),
+        ("twirl", SceneFilter::Twirl { angle: 90.0 }),
+        ("spherize", SceneFilter::Spherize { amount: 50.0 }),
+        ("pinch", SceneFilter::Pinch { amount: 50.0 }),
+        (
+            "ripple",
+            SceneFilter::Ripple {
+                amount: 100.0,
+                size: 10.0,
+            },
+        ),
+        (
+            "lut3d",
+            SceneFilter::Lut3D {
+                cube_content:
+                    "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n".into(),
+                amount: 0.8,
+                tetrahedral: false,
+            },
+        ),
+        (
+            "lens_correction",
+            SceneFilter::LensCorrection {
+                distortion: [0.05, 0.0, 0.0, 0.0],
+                vignette: [0.2, 0.0, 0.0],
+                tca: [1.0, 1.0],
+                center: [0.5, 0.5],
+            },
+        ),
+        (
+            "film_emulation",
+            SceneFilter::FilmEmulation {
+                grain_amount: 0.2,
+                grain_size: 1.5,
+                grain_roughness: 0.5,
+                grain_seed: 7,
+                halation_intensity: 0.4,
+                halation_threshold: 0.6,
+                halation_radius: 6.0,
+                halation_color: [255, 80, 30, 255],
+            },
+        ),
+        (
+            "matte",
+            SceneFilter::Matte {
+                threshold: 0.5,
+                temporal_smooth: 0.0,
+            },
+        ),
+        (
+            "inpaint",
+            SceneFilter::Inpaint {
+                hole_rect: [20.0, 20.0, 8.0, 8.0],
+                patch_radius: 3,
+            },
+        ),
+        (
+            "temporal_denoise",
+            SceneFilter::TemporalDenoise {
+                strength: 0.5,
+                motion_threshold: 0.1,
+            },
+        ),
+    ]
+}
+
+/// Settings that reach the modes the sample photo filters leave out.
+fn photo_filter_variants() -> Vec<FilterParams> {
+    let offset = |undefined| FilterParams::Offset {
+        horizontal: -9,
+        vertical: 70,
+        undefined,
+    };
+    let spherize = |amount, mode| FilterParams::Spherize { amount, mode };
+    let wave = |wave_type, undefined| FilterParams::Wave {
+        generators: 5,
+        wavelength_min: 9.0,
+        wavelength_max: 30.0,
+        amplitude_min: 2.0,
+        amplitude_max: 9.0,
+        wave_type,
+        undefined,
+        seed: 11,
+    };
+    let mut variants = vec![
+        offset(UndefinedAreas::Repeat),
+        offset(UndefinedAreas::Transparent),
+        spherize(80.0, SpherizeMode::Normal),
+        spherize(-45.0, SpherizeMode::VerticalOnly),
+        FilterParams::Pinch { amount: -70.0 },
+        FilterParams::Ripple {
+            amount: -300.0,
+            size: RippleSize::Large,
+        },
+        wave(WaveType::Sine, UndefinedAreas::Transparent),
+        wave(WaveType::Square, UndefinedAreas::Wrap),
+        FilterParams::DeInterlace {
+            eliminate_even: true,
+            interpolate: false,
+        },
+        FilterParams::DeInterlace {
+            eliminate_even: false,
+            interpolate: true,
+        },
+        FilterParams::HsbHsl {
+            input: HsbModel::Hsb,
+            output: HsbModel::Rgb,
+        },
+        FilterParams::HsbHsl {
+            input: HsbModel::Hsl,
+            output: HsbModel::Hsb,
+        },
+        FilterParams::Custom {
+            kernel: (0..25).map(|i| (i % 7) as f32 - 2.0).collect(),
+            scale: 11.0,
+            offset: -20.0,
+        },
+        FilterParams::Shear {
+            points: vec![[0.9, -0.6], [0.1, 0.2], [0.4, 0.9], [0.4, 0.1], [0.7, 0.0]],
+            undefined: UndefinedAreas::Wrap,
+        },
+        FilterParams::ZigZag {
+            amount: -80.0,
+            ridges: 6.0,
+            style: ZigZagStyle::OutFromCenter,
+        },
+        FilterParams::ZigZag {
+            amount: 100.0,
+            ridges: 3.0,
+            style: ZigZagStyle::AroundCenter,
+        },
+    ];
+    let noise = |distribution, monochromatic, seed| FilterParams::AddNoise {
+        amount: 60.0,
+        distribution,
+        monochromatic,
+        seed,
+    };
+    variants.extend([
+        noise(Distribution::Uniform, true, u32::MAX),
+        noise(Distribution::Gaussian, false, 0x9abc_def1),
+        FilterParams::TraceContour {
+            level: 77.5,
+            upper: false,
+        },
+        FilterParams::Pointillize {
+            cell_size: 11.0,
+            seed: u32::MAX - 5,
+            background: [0.5, 0.25, 0.75, 0.0],
+        },
+    ]);
+    for kind in [
+        MezzotintType::FineDots,
+        MezzotintType::MediumDots,
+        MezzotintType::CoarseDots,
+        MezzotintType::ShortLines,
+        MezzotintType::LongLines,
+        MezzotintType::ShortStrokes,
+        MezzotintType::MediumStrokes,
+        MezzotintType::LongStrokes,
+    ] {
+        variants.push(FilterParams::Mezzotint { kind, seed: 77 });
+    }
+    // Both kernel forms, and a reach wider than the canvas.
+    for radius in [0.0, 1.5, 4.0, 4.4, 9.0, 100.0] {
+        variants.push(FilterParams::GaussianBlur { radius });
+        variants.push(FilterParams::BoxBlur { radius });
+    }
+    for (angle, distance) in [(0.0, 0.2), (-57.0, 24.0), (90.0, 150.0)] {
+        variants.push(FilterParams::MotionBlur { angle, distance });
+    }
+    for cell_size in [1.0, 7.4, 23.0, 1000.0] {
+        variants.push(FilterParams::Mosaic { cell_size });
+    }
+    for preserve in [Preserve::Squareness, Preserve::Roundness] {
+        for radius in [0.0, 6.7, 17.0, 500.0] {
+            variants.push(FilterParams::Minimum { radius, preserve });
+            variants.push(FilterParams::Maximum { radius, preserve });
+        }
+    }
+    for radius in [0.0, 2.5, 20.0] {
+        variants.push(FilterParams::HighPass { radius });
+    }
+    for (amount, radius, threshold) in [(150.0, 3.0, 0.0), (500.0, 1.2, 12.0), (80.0, 40.0, 3.0)] {
+        variants.push(FilterParams::UnsharpMask {
+            amount,
+            radius,
+            threshold,
+        });
+    }
+    variants.push(FilterParams::SmartSharpen {
+        amount: 220.0,
+        radius: 2.0,
+        reduce_noise: 40.0,
+    });
+    for (radius, threshold) in [(0.0, 30.0), (1.0, 4.0), (9.0, 60.0), (30.0, 255.0)] {
+        variants.push(FilterParams::SurfaceBlur { radius, threshold });
+    }
+    for radius in [0.0, 1.0, 7.0, 30.0] {
+        variants.push(FilterParams::Median { radius });
+    }
+    for (radius, threshold) in [(3.0, 10.0), (5.0, 0.0), (4.0, 64.0)] {
+        variants.push(FilterParams::DustAndScratches { radius, threshold });
+    }
+    for mode in [DiffuseMode::DarkenOnly, DiffuseMode::LightenOnly] {
+        variants.push(FilterParams::Diffuse {
+            mode,
+            seed: u32::MAX,
+        });
+    }
+    // Every fill; whole, fractional and one-pixel tiles.
+    for (count, max_offset, fill) in [
+        (1, 40.0, TileFill::Background),
+        (5, 99.0, TileFill::Foreground),
+        (7, 30.0, TileFill::Inverse),
+        (40, 0.0, TileFill::Unaltered),
+        (99, 60.0, TileFill::Background),
+    ] {
+        variants.push(FilterParams::Tiles {
+            count,
+            max_offset,
+            fill,
+            foreground: [0.2, 0.9, 0.4, 1.0],
+            background: [0.7, 0.1, 0.3, 0.5],
+            seed: u32::MAX - 2,
+        });
+    }
+    // Sparse and dense windows, and thresholds that differences hit exactly.
+    for (radius, threshold, quality) in [
+        (0.5, 100.0, BlurQuality::Medium),
+        (4.0, 17.0, BlurQuality::High),
+        (30.0, 51.0, BlurQuality::Low),
+        (100.0, 85.0, BlurQuality::Medium),
+        (9.0, 0.0, BlurQuality::High),
+    ] {
+        for mode in [
+            SmartBlurMode::Normal,
+            SmartBlurMode::EdgeOnly,
+            SmartBlurMode::OverlayEdge,
+        ] {
+            variants.push(FilterParams::SmartBlur {
+                radius,
+                threshold,
+                quality,
+                mode,
+            });
+        }
+    }
+    // Every sample limit, no sweep, and a centre outside the canvas.
+    for (amount, quality, center_x, center_y) in [
+        (0.0, RadialQuality::Good, 0.5, 0.5),
+        (100.0, RadialQuality::Draft, 0.0, 1.0),
+        (7.0, RadialQuality::Good, 1.4, -0.2),
+        (100.0, RadialQuality::Best, 0.25, 0.75),
+    ] {
+        for method in [RadialMethod::Spin, RadialMethod::Zoom] {
+            variants.push(FilterParams::RadialBlur {
+                amount,
+                method,
+                quality,
+                center_x,
+                center_y,
+            });
+        }
+    }
+    for (variance, strength, seed) in [(1.0, 1.0, 0), (64.0, 64.0, u32::MAX), (23.5, 7.0, 91)] {
+        variants.push(FilterParams::Fibers {
+            variance,
+            strength,
+            seed,
+            foreground: [0.9, 0.2, 0.1, 1.0],
+            background: [0.1, 0.4, 0.8, 1.0],
+        });
+    }
+    // Every lens, centred, off centre and outside the canvas.
+    for lens in [
+        LensType::Zoom,
+        LensType::Prime35,
+        LensType::Prime105,
+        LensType::MoviePrime,
+    ] {
+        for (brightness, center_x, center_y) in
+            [(300.0, 0.5, 0.5), (140.0, 0.21, 0.8), (100.0, 1.3, -0.1)]
+        {
+            variants.push(FilterParams::LensFlare {
+                brightness,
+                center_x,
+                center_y,
+                lens,
+            });
+        }
+    }
+    let lit =
+        |lights: Vec<Light>, gloss, texture, height, white_is_high| FilterParams::LightingEffects {
+            lights,
+            gloss,
+            metallic: -40.0,
+            exposure: 25.0,
+            ambience: 30.0,
+            texture,
+            height,
+            white_is_high,
+        };
+    let light = |kind, color, intensity| Light {
+        kind,
+        x: 0.2,
+        y: 0.3,
+        z: 0.4,
+        target_x: 0.7,
+        target_y: 0.6,
+        angle: 135.0,
+        elevation: 35.0,
+        color,
+        intensity,
+        cone: 40.0,
+        hotspot: 60.0,
+        radius: 0.9,
+    };
+    let rig = vec![
+        light(LightKind::Spot, [1.0, 0.8, 0.6], 70.0),
+        light(LightKind::Point, [0.3, 0.5, 1.0], 55.0),
+        light(LightKind::Infinite, [0.6, 1.0, 0.4], -30.0),
+    ];
+    // Every bump source, with no, flat and strong relief.
+    for (gloss, texture, height, white_is_high) in [
+        (0.0, TextureChannel::None, 50.0, true),
+        (100.0, TextureChannel::Red, 100.0, true),
+        (-100.0, TextureChannel::Green, 40.0, false),
+        (40.0, TextureChannel::Blue, 100.0, false),
+        (60.0, TextureChannel::Alpha, 80.0, true),
+        (20.0, TextureChannel::Luminance, 0.0, true),
+        (75.0, TextureChannel::Luminance, 90.0, true),
+    ] {
+        variants.push(lit(rig.clone(), gloss, texture, height, white_is_high));
+    }
+    variants.push(lit(Vec::new(), 0.0, TextureChannel::None, 0.0, true));
+    // A varying map, stretched and tiled, with one and with four channels.
+    let gradient = |ch: usize, width: i32, height: i32| {
+        std::sync::Arc::new(Image {
+            rect: rust_motion_geom::Rect::new(0, 0, width, height),
+            ch,
+            data: (0..width as usize * height as usize * ch)
+                .map(|i| (i * 37 % 101) as f32 / 100.0)
+                .collect(),
+        })
+    };
+    for (stretch, undefined, map) in [
+        (true, UndefinedAreas::Repeat, Some(gradient(4, 7, 5))),
+        (
+            false,
+            UndefinedAreas::Transparent,
+            Some(gradient(4, 13, 11)),
+        ),
+        (false, UndefinedAreas::Wrap, Some(gradient(1, 40, 3))),
+        (true, UndefinedAreas::Transparent, Some(gradient(2, 1, 1))),
+        (true, UndefinedAreas::Wrap, None),
+    ] {
+        variants.push(FilterParams::Displace {
+            horizontal: 12.0,
+            vertical: -7.5,
+            stretch,
+            undefined,
+            map,
+        });
+    }
+    let pin = |x, y, radius_x, radius_y, angle, blur_angle| SpinPin {
+        x,
+        y,
+        radius_x,
+        radius_y,
+        angle,
+        blur_angle,
+    };
+    // Overlapping ellipses (the first wins), turned ones and every arc length.
+    for pins in [
+        vec![
+            pin(0.4, 0.5, 0.4, 0.2, 30.0, 40.0),
+            pin(0.6, 0.5, 0.5, 0.5, 0.0, 360.0),
+        ],
+        vec![pin(0.5, 0.5, 2.0, 1.5, -70.0, 0.0)],
+        vec![pin(1.1, -0.1, 0.9, 1.2, 200.0, 150.0)],
+        Vec::new(),
+    ] {
+        variants.push(FilterParams::SpinBlur { pins });
+    }
+    let path = |points: &[[f32; 2]], speed, taper| BlurPath {
+        points: points.to_vec(),
+        speed,
+        taper,
+    };
+    for paths in [
+        vec![path(&[[0.0, 0.5], [1.0, 0.5]], 30.0, 0.0)],
+        vec![
+            path(&[[0.1, 0.1], [0.5, 0.9], [0.9, 0.2]], 200.0, 100.0),
+            path(&[[0.8, 0.8], [0.2, 0.7]], -12.0, 40.0),
+        ],
+        vec![path(&[[0.5, 0.5]], 20.0, 0.0)],
+        vec![path(&[[0.5, 0.5], [0.5, 0.5]], 20.0, 0.0)],
+        Vec::new(),
+    ] {
+        variants.push(FilterParams::PathBlur { paths });
+    }
+    for method in [WindMethod::Wind, WindMethod::Blast, WindMethod::Stagger] {
+        for from_right in [false, true] {
+            variants.push(FilterParams::Wind {
+                method,
+                from_right,
+                seed: 0x8000_0005,
+            });
+        }
+    }
+    variants
+}
+
+/// A few tiles with transparency around and between them, away from most edges.
+fn islands() -> Vec<SceneNode> {
+    colour_tiles()
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| {
+            let (x, y) = (i % 16, i / 16);
+            (3..9).contains(&x) && (2..7).contains(&y) && (x != 6 || y != 4) || (x, y) == (14, 11)
+        })
+        .map(|(_, node)| node)
+        .collect()
+}
+
+/// Every photo filter that has a GPU kernel, on flat tiles with mixed alphas.
+#[test]
+fn gpu_photo_filters_match_the_cpu_reference() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping photo filter parity test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let cpu = crate::tiny_skia_backend::TinySkiaBackend::headless();
+    // Not square, so swapped axes cannot pass.
+    let config = FrameConfig::new(SIZE, SIZE - 14, 0, 30.0);
+    let mut failures = Vec::new();
+    let cases = photo_filters().into_iter().chain(photo_filter_variants());
+    for (params, content) in cases.flat_map(|p| [(p.clone(), colour_tiles()), (p, islands())]) {
+        let name = format!("{params:?}");
+        let name = &name[..name.len().min(90)];
+        let mut scene = filtered(SceneFilter::PhotoFilter(Box::new(params)));
+        if let Some(SceneNode::Layer { children, .. }) = scene.nodes.first_mut() {
+            *children = content;
+        }
+        let Ok(actual) = gpu.render_frame(&scene, &config) else {
+            continue;
+        };
+        let expected = cpu.render_frame(&scene, &config).unwrap();
+        let differences: Vec<u8> = actual
+            .as_raw()
+            .iter()
+            .zip(expected.as_raw())
+            .map(|(a, b)| a.abs_diff(*b))
+            .collect();
+        let max = differences.iter().copied().max().unwrap_or(0);
+        if max > 1 {
+            let off = differences.iter().filter(|d| **d > 1).count();
+            failures.push(format!("{name}: differs by {max} in {off} bytes"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn scene_filters_that_still_use_the_cpu() {
+    let cases = scene_filters()
+        .into_iter()
+        .map(|(name, filter)| (name.to_string(), filtered(filter)))
+        .collect();
+    assert_cpu_list(
+        cases,
+        &[
+            "fractal_noise",
+            "inpaint",
+            "matte",
+            "surface_blur_wide",
+            "temporal_denoise",
+        ],
+    );
+}
+
+#[test]
+fn adjustments_that_still_use_the_cpu() {
+    let named = |name: String, adjustment: Adjustment| {
+        (
+            name,
+            filtered(SceneFilter::Adjustment(Box::new(adjustment))),
+        )
+    };
+    let cases = adjustments()
+        .into_iter()
+        .map(|adjustment| named(adjustment.label().to_string(), adjustment))
+        .chain(
+            converted_space_adjustments()
+                .into_iter()
+                .map(|(name, adjustment)| named(name.to_string(), adjustment)),
+        )
+        .collect();
+    assert_cpu_list(cases, &["Curves (Lab)", "Levels (CMYK)"]);
+}
+
+#[test]
+fn photo_filters_that_still_use_the_cpu() {
+    let cases = photo_filters()
+        .into_iter()
+        .map(|params| {
+            (
+                params.label().to_string(),
+                filtered(SceneFilter::PhotoFilter(Box::new(params))),
+            )
+        })
+        .collect();
+    assert_cpu_list(
+        cases,
+        &[
+            "Color Halftone",
+            "Crystallize",
+            "Extrude",
+            "Facet",
+            "Field Blur",
+            "Iris Blur",
+            "Lens Blur",
+            "Oil Paint",
+            "Reduce Noise",
+            "Relight",
+            "Shape Blur",
+            "Tilt-Shift",
+        ],
+    );
+}
+
+// Sample parameters, as in the filter tests of `rust-motion-algo`.
+
+const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+fn map_image(v: [f32; 4]) -> std::sync::Arc<Image> {
+    let r = rust_motion_geom::Rect::new(0, 0, 8, 8);
+    std::sync::Arc::new(Image {
+        rect: r,
+        ch: 4,
+        data: (0..64).flat_map(|_| v).collect(),
+    })
+}
+
+fn photo_filters() -> Vec<FilterParams> {
+    let mut filters = photo_filters_first();
+    filters.extend(photo_filters_second());
+    filters
+}
+
+fn photo_filters_first() -> Vec<FilterParams> {
+    vec![
+        FilterParams::GaussianBlur { radius: 2.5 },
+        FilterParams::GaussianBlur { radius: 9.0 },
+        FilterParams::BoxBlur { radius: 2.0 },
+        FilterParams::BoxBlur { radius: 6.0 },
+        FilterParams::MotionBlur {
+            angle: 30.0,
+            distance: 7.0,
+        },
+        FilterParams::RadialBlur {
+            amount: 20.0,
+            method: RadialMethod::Spin,
+            quality: RadialQuality::Good,
+            center_x: 0.5,
+            center_y: 0.5,
+        },
+        FilterParams::RadialBlur {
+            amount: 30.0,
+            method: RadialMethod::Zoom,
+            quality: RadialQuality::Good,
+            center_x: 0.3,
+            center_y: 0.6,
+        },
+        FilterParams::SurfaceBlur {
+            radius: 3.0,
+            threshold: 20.0,
+        },
+        FilterParams::UnsharpMask {
+            amount: 150.0,
+            radius: 1.5,
+            threshold: 2.0,
+        },
+        FilterParams::SmartSharpen {
+            amount: 100.0,
+            radius: 1.0,
+            reduce_noise: 20.0,
+        },
+        FilterParams::HighPass { radius: 3.0 },
+        FilterParams::AddNoise {
+            amount: 25.0,
+            distribution: Distribution::Gaussian,
+            monochromatic: false,
+            seed: 3,
+        },
+        FilterParams::Median { radius: 2.0 },
+        FilterParams::DustAndScratches {
+            radius: 2.0,
+            threshold: 10.0,
+        },
+        FilterParams::Minimum {
+            radius: 1.0,
+            preserve: Preserve::Squareness,
+        },
+        FilterParams::Maximum {
+            radius: 2.0,
+            preserve: Preserve::Squareness,
+        },
+        FilterParams::Minimum {
+            radius: 2.5,
+            preserve: Preserve::Roundness,
+        },
+        FilterParams::Maximum {
+            radius: 3.0,
+            preserve: Preserve::Roundness,
+        },
+        FilterParams::Offset {
+            horizontal: 7,
+            vertical: -3,
+            undefined: UndefinedAreas::Wrap,
+        },
+        FilterParams::Mosaic { cell_size: 6.0 },
+        FilterParams::Emboss {
+            angle: 135.0,
+            height: 2.0,
+            amount: 100.0,
+        },
+        FilterParams::FindEdges,
+        FilterParams::Solarize,
+        FilterParams::Invert,
+        FilterParams::Desaturate,
+        FilterParams::Twirl { angle: 90.0 },
+        FilterParams::Pinch { amount: 50.0 },
+        FilterParams::Spherize {
+            amount: -60.0,
+            mode: SpherizeMode::HorizontalOnly,
+        },
+        FilterParams::Wave {
+            generators: 3,
+            wavelength_min: 5.0,
+            wavelength_max: 20.0,
+            amplitude_min: 1.0,
+            amplitude_max: 4.0,
+            wave_type: WaveType::Triangle,
+            undefined: UndefinedAreas::Repeat,
+            seed: 9,
+        },
+        FilterParams::Ripple {
+            amount: 200.0,
+            size: RippleSize::Small,
+        },
+        FilterParams::PolarCoordinates {
+            mode: PolarMode::RectangularToPolar,
+        },
+        FilterParams::PolarCoordinates {
+            mode: PolarMode::PolarToRectangular,
+        },
+    ]
+}
+
+fn photo_filters_second() -> Vec<FilterParams> {
+    vec![
+        FilterParams::ColorHalftone {
+            max_radius: 4.0,
+            angles: [108.0, 162.0, 90.0, 45.0],
+        },
+        FilterParams::Crystallize {
+            cell_size: 6.0,
+            seed: 1,
+        },
+        FilterParams::Facet,
+        FilterParams::Fragment,
+        FilterParams::Mezzotint {
+            kind: MezzotintType::MediumLines,
+            seed: 2,
+        },
+        FilterParams::Mezzotint {
+            kind: MezzotintType::GrainyDots,
+            seed: 2,
+        },
+        FilterParams::Pointillize {
+            cell_size: 5.0,
+            seed: 3,
+            background: WHITE,
+        },
+        FilterParams::Diffuse {
+            mode: DiffuseMode::Normal,
+            seed: 4,
+        },
+        FilterParams::Diffuse {
+            mode: DiffuseMode::Anisotropic,
+            seed: 4,
+        },
+        FilterParams::Extrude {
+            kind: ExtrudeType::Blocks,
+            size: 6.0,
+            depth: 20.0,
+            level_based: false,
+            solid_front: false,
+            mask_incomplete: false,
+            seed: 5,
+        },
+        FilterParams::Extrude {
+            kind: ExtrudeType::Pyramids,
+            size: 6.0,
+            depth: 30.0,
+            level_based: true,
+            solid_front: false,
+            mask_incomplete: true,
+            seed: 5,
+        },
+        FilterParams::OilPaint {
+            stylization: 3.0,
+            cleanliness: 4.0,
+            scale: 1.0,
+            bristle_detail: 5.0,
+            lighting: true,
+            angle: -60.0,
+            shine: 2.0,
+        },
+        FilterParams::Tiles {
+            count: 4,
+            max_offset: 20.0,
+            fill: TileFill::Background,
+            foreground: BLACK,
+            background: WHITE,
+            seed: 6,
+        },
+        FilterParams::TraceContour {
+            level: 128.0,
+            upper: true,
+        },
+        FilterParams::Wind {
+            method: WindMethod::Blast,
+            from_right: false,
+            seed: 7,
+        },
+        FilterParams::Wind {
+            method: WindMethod::Stagger,
+            from_right: true,
+            seed: 7,
+        },
+        FilterParams::Displace {
+            horizontal: 10.0,
+            vertical: 10.0,
+            stretch: true,
+            undefined: UndefinedAreas::Wrap,
+            map: Some(map_image([0.8, 0.3, 0.5, 1.0])),
+        },
+        FilterParams::Shear {
+            points: vec![[0.0, 0.0], [0.5, 0.3], [1.0, 0.0]],
+            undefined: UndefinedAreas::Repeat,
+        },
+        FilterParams::ZigZag {
+            amount: 50.0,
+            ridges: 4.0,
+            style: ZigZagStyle::PondRipples,
+        },
+        FilterParams::Fibers {
+            variance: 16.0,
+            strength: 4.0,
+            seed: 8,
+            foreground: BLACK,
+            background: WHITE,
+        },
+        FilterParams::LensFlare {
+            brightness: 100.0,
+            center_x: 0.3,
+            center_y: 0.3,
+            lens: LensType::Zoom,
+        },
+        FilterParams::LightingEffects {
+            lights: vec![Light::default()],
+            gloss: 0.0,
+            metallic: 0.0,
+            exposure: 0.0,
+            ambience: 10.0,
+            texture: TextureChannel::Luminance,
+            height: 50.0,
+            white_is_high: true,
+        },
+        FilterParams::Relight {
+            angle: 45.0,
+            elevation: 40.0,
+            intensity: 40.0,
+            ambient: 55.0,
+            warmth: 0.0,
+            softness: 25.0,
+        },
+        FilterParams::ReduceNoise {
+            strength: 6.0,
+            preserve_details: 60.0,
+            reduce_color_noise: 45.0,
+            sharpen_details: 25.0,
+            remove_jpeg_artifact: true,
+        },
+        FilterParams::SmartBlur {
+            radius: 3.0,
+            threshold: 40.0,
+            quality: BlurQuality::High,
+            mode: SmartBlurMode::Normal,
+        },
+        FilterParams::SmartBlur {
+            radius: 3.0,
+            threshold: 25.0,
+            quality: BlurQuality::Low,
+            mode: SmartBlurMode::OverlayEdge,
+        },
+        FilterParams::LensBlur {
+            radius: 4.0,
+            blades: 6,
+            curvature: 20.0,
+            rotation: 10.0,
+            depth: DepthSource::None,
+            focal_distance: 0.0,
+            invert_depth: false,
+            brightness: 30.0,
+            threshold: 200.0,
+            noise: 5.0,
+            distribution: Distribution::Uniform,
+            monochromatic: false,
+            seed: 9,
+            depth_map: None,
+        },
+        FilterParams::ShapeBlur {
+            radius: 3.0,
+            shape: BlurShape::Star,
+        },
+        FilterParams::TiltShift {
+            blur: 6.0,
+            center_x: 0.5,
+            center_y: 0.5,
+            angle: 0.0,
+            focus: 0.1,
+            transition: 0.2,
+        },
+        FilterParams::IrisBlur {
+            pins: vec![IrisPin {
+                blur: 6.0,
+                ..IrisPin::default()
+            }],
+        },
+        FilterParams::FieldBlur {
+            pins: vec![
+                FieldPin {
+                    x: 0.2,
+                    y: 0.2,
+                    blur: 0.0,
+                },
+                FieldPin {
+                    x: 0.8,
+                    y: 0.8,
+                    blur: 6.0,
+                },
+            ],
+        },
+        FilterParams::SpinBlur {
+            pins: vec![SpinPin {
+                blur_angle: 30.0,
+                ..SpinPin::default()
+            }],
+        },
+        FilterParams::PathBlur {
+            paths: vec![BlurPath {
+                points: vec![[0.1, 0.2], [0.9, 0.8]],
+                speed: 8.0,
+                taper: 30.0,
+            }],
+        },
+        FilterParams::Custom {
+            kernel: vec![
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0, 5.0, -1.0, 0.0, 0.0,
+                0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            ],
+            scale: 1.0,
+            offset: 0.0,
+        },
+        FilterParams::HsbHsl {
+            input: HsbModel::Rgb,
+            output: HsbModel::Hsl,
+        },
+        FilterParams::ColorToAlpha {
+            color: WHITE,
+            transparency_threshold: 0.0,
+            opacity_threshold: 1.0,
+        },
+        FilterParams::ColorToAlpha {
+            color: [0.5, 0.25, 0.75, 1.0],
+            transparency_threshold: 0.1,
+            opacity_threshold: 0.9,
+        },
+        FilterParams::DeInterlace {
+            eliminate_even: false,
+            interpolate: true,
+        },
+        FilterParams::NtscColors,
+    ]
+}

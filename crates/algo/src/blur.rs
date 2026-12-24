@@ -150,6 +150,55 @@ pub(crate) fn box_widths(params: &FilterParams) -> Option<Vec<usize>> {
     }
 }
 
+/// The one-dimensional kernel that Gaussian Blur and Box Blur apply along each axis, with samples
+/// beyond the image repeating its edge: the weights of offsets `-reach..=reach`, `2 * reach + 1`
+/// of them. A blur run as several box passes gives the weights of the passes combined. For High
+/// Pass, Unsharp Mask and Smart Sharpen it is the kernel of the blur they compare the image with.
+///
+/// Returns `None` for other filters, for a non-finite radius and for a reach over `max_reach`.
+pub fn blur_weights(params: &FilterParams, max_reach: usize) -> Option<Vec<f32>> {
+    let radius = match *params {
+        FilterParams::GaussianBlur { radius }
+        | FilterParams::BoxBlur { radius }
+        | FilterParams::HighPass { radius }
+        | FilterParams::UnsharpMask { radius, .. }
+        | FilterParams::SmartSharpen { radius, .. } => radius,
+        _ => return None,
+    };
+    // No kernel reaches less than its radius; this also bounds the work below.
+    if !radius.is_finite() || f64::from(radius) - 0.5 > max_reach as f64 {
+        return None;
+    }
+    if let Some(boxes) = box_widths(params) {
+        let reach: usize = boxes.iter().map(|w| w / 2).sum();
+        if reach > max_reach {
+            return None;
+        }
+        let mut weights = vec![1.0f64];
+        for width in boxes {
+            // Convolving with a box is a running sum.
+            let mut next = vec![0.0f64; weights.len() + width - 1];
+            let mut sum = 0.0;
+            for (i, out) in next.iter_mut().enumerate() {
+                sum += weights.get(i).copied().unwrap_or(0.0);
+                if let Some(leaving) = i.checked_sub(width) {
+                    sum -= weights.get(leaving).copied().unwrap_or(0.0);
+                }
+                *out = sum / width as f64;
+            }
+            weights = next;
+        }
+        return Some(weights.into_iter().map(|w| w as f32).collect());
+    }
+    let weights = if matches!(params, FilterParams::BoxBlur { .. }) {
+        let r = radius.max(0.0).round() as usize;
+        vec![1.0 / (2 * r + 1) as f32; 2 * r + 1]
+    } else {
+        gaussian_kernel(radius)
+    };
+    (weights.len() / 2 <= max_reach).then_some(weights)
+}
+
 /// Scratch buffers of one worker for [`box_blur`].
 #[derive(Default)]
 struct Scratch {
@@ -453,17 +502,11 @@ fn motion_offsets(angle: f32, distance: f32) -> Vec<(f32, f32)> {
         .collect()
 }
 
-/// Motion blur: the mean of bilinear samples along a line centred on the pixel. The offsets are the
-/// same for every pixel, so their bilinear taps are merged once into a fixed kernel, which is
-/// applied tap by tap to whole rows of a premultiplied window (the same premultiplied mean the
-/// per-sample loop takes, summed in another order).
-pub(crate) fn motion(src: &Image, out: Rect, ctx: &Ctx, angle: f32, distance: f32) -> Vec<f32> {
-    if distance.abs() < 0.5 {
-        return src.crop(out);
-    }
+/// The bilinear taps of [`motion_offsets`] merged into one kernel of (dx, dy, weight), in the
+/// order first seen.
+fn merged_motion_taps(angle: f32, distance: f32) -> Vec<(i32, i32, f32)> {
     let offs = motion_offsets(angle, distance);
     let k = 1.0 / offs.len() as f32;
-    // Merged taps (dx, dy, weight), in the order first seen.
     let mut taps: Vec<(i32, i32, f32)> = Vec::new();
     let mut slot = std::collections::HashMap::new();
     for &(ox, oy) in &offs {
@@ -486,6 +529,37 @@ pub(crate) fn motion(src: &Image, out: Rect, ctx: &Ctx, angle: f32, distance: f3
             taps[i].2 += w * k;
         }
     }
+    taps
+}
+
+/// The kernel Motion Blur applies, as taps of `(dx, dy, weight)` on the premultiplied image with
+/// samples beyond it repeating its edge. A distance under half a pixel leaves the image as it is,
+/// which is the single tap of weight one.
+///
+/// Returns `None` for a non-finite angle or distance and for a distance over `max_distance`.
+pub fn motion_blur_taps(
+    angle: f32,
+    distance: f32,
+    max_distance: f32,
+) -> Option<Vec<(i32, i32, f32)>> {
+    if !angle.is_finite() || !distance.is_finite() || distance.abs() > max_distance {
+        return None;
+    }
+    if distance.abs() < 0.5 {
+        return Some(vec![(0, 0, 1.0)]);
+    }
+    Some(merged_motion_taps(angle, distance))
+}
+
+/// Motion blur: the mean of bilinear samples along a line centred on the pixel. The offsets are the
+/// same for every pixel, so their bilinear taps are merged once into a fixed kernel, which is
+/// applied tap by tap to whole rows of a premultiplied window (the same premultiplied mean the
+/// per-sample loop takes, summed in another order).
+pub(crate) fn motion(src: &Image, out: Rect, ctx: &Ctx, angle: f32, distance: f32) -> Vec<f32> {
+    if distance.abs() < 0.5 {
+        return src.crop(out);
+    }
+    let taps = merged_motion_taps(angle, distance);
     let reach = taps
         .iter()
         .map(|t| t.0.abs().max(t.1.abs()))
@@ -1408,5 +1482,40 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod weight_tests {
+    use super::*;
+
+    #[test]
+    fn blur_weights_match_the_box_passes() {
+        let mut src = Image::new(Rect::new(0, 0, 96, 96), 4);
+        for (i, v) in src.data.iter_mut().enumerate() {
+            *v = (i * 7919 % 256) as f32 / 255.0;
+        }
+        // Far enough from the edges that both read only real pixels.
+        let out = Rect::new(44, 44, 52, 52);
+        for params in [
+            FilterParams::GaussianBlur { radius: 9.0 },
+            FilterParams::BoxBlur { radius: 17.0 },
+        ] {
+            let weights = blur_weights(&params, 64).unwrap();
+            let boxes = box_widths(&params).unwrap();
+            let expected = box_passes(&src, out, true, &boxes);
+            let actual = conv_sep(&src, out, &weights, &weights, true);
+            for (a, e) in actual.iter().zip(&expected) {
+                assert!((a - e).abs() < 1e-4, "{params:?}: {a} != {e}");
+            }
+        }
+    }
+
+    #[test]
+    fn blur_weights_reject_a_reach_over_the_limit() {
+        for radius in [33.0, f32::MAX, f32::INFINITY, f32::NAN] {
+            assert!(blur_weights(&FilterParams::BoxBlur { radius }, 32).is_none());
+        }
+        assert!(blur_weights(&FilterParams::FindEdges, 32).is_none());
     }
 }

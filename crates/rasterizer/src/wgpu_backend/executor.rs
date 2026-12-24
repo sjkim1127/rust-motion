@@ -1,17 +1,22 @@
 //! Narrow [`RenderExecutor`] implementation for [`WgpuBackend`].
 
+use super::color::{has_photo_entry, ColorKernel};
 use super::*;
+use crate::render_ir::color_ops::{CHANNEL_TABLE_LEN, POINT_OP_STRIDE};
+use crate::render_ir::photo_ops::{
+    HISTOGRAM_KIND, MORPHOLOGY_KIND, MOSAIC_KIND, SEPARABLE_BLUR_KIND, SHARPEN_KIND,
+};
 use crate::render_ir::{
     decode_lut3d_params, lower_scene_to_plan, shader_inline_opacity_supported, CapabilityFlags,
     ClearOp, ExecutionError, ExecutionPlan, ExecutionReport, ExecutorCapabilities, LowerOptions,
     PassId, PassOp, PixelFormat, RenderExecutor, ResourceId, DISPLACEMENT_HEADER_LEN,
-    KERNEL_APPLY_MASK, KERNEL_CHROMATIC_ABERRATION, KERNEL_COLOR_MATRIX, KERNEL_DISPLACEMENT_MAP,
-    KERNEL_DISTORT, KERNEL_FILM_GRAIN, KERNEL_GAUSSIAN_BLUR, KERNEL_HALATION_BLEND,
-    KERNEL_HALATION_BLUR, KERNEL_HALATION_EXTRACT, KERNEL_LENS_CORRECTION, KERNEL_LUT_3D,
-    KERNEL_MOTION_BLUR, KERNEL_OPTICAL_GLOW_ACC, KERNEL_OPTICAL_GLOW_BLEND,
-    KERNEL_OPTICAL_GLOW_EXTRACT, KERNEL_RADIAL_BLUR, KERNEL_RESAMPLE, KERNEL_SEPARABLE_BOX_BLUR_H,
-    KERNEL_SEPARABLE_BOX_BLUR_V, KERNEL_SHADOW_TINT, KERNEL_SHARPEN_COMBINE, KERNEL_SURFACE_BLUR,
-    RESAMPLE_MODE_BILINEAR,
+    KERNEL_APPLY_MASK, KERNEL_CHANNEL_TABLE, KERNEL_CHROMATIC_ABERRATION, KERNEL_COLOR_MATRIX,
+    KERNEL_DISPLACEMENT_MAP, KERNEL_DISTORT, KERNEL_FILM_GRAIN, KERNEL_GAUSSIAN_BLUR,
+    KERNEL_HALATION_BLEND, KERNEL_HALATION_BLUR, KERNEL_HALATION_EXTRACT, KERNEL_LENS_CORRECTION,
+    KERNEL_LUT_3D, KERNEL_MOTION_BLUR, KERNEL_OPTICAL_GLOW_ACC, KERNEL_OPTICAL_GLOW_BLEND,
+    KERNEL_OPTICAL_GLOW_EXTRACT, KERNEL_PHOTO_FILTER, KERNEL_POINT_COLOR, KERNEL_RADIAL_BLUR,
+    KERNEL_RESAMPLE, KERNEL_SEPARABLE_BOX_BLUR_H, KERNEL_SEPARABLE_BOX_BLUR_V, KERNEL_SHADOW_TINT,
+    KERNEL_SHARPEN_COMBINE, KERNEL_SURFACE_BLUR, RESAMPLE_MODE_BILINEAR,
 };
 use crate::scene::Color;
 use tiny_skia::Pixmap;
@@ -565,6 +570,9 @@ impl WgpuBackend {
                             | KERNEL_SEPARABLE_BOX_BLUR_V
                             | KERNEL_COLOR_MATRIX
                             | KERNEL_LUT_3D
+                            | KERNEL_CHANNEL_TABLE
+                            | KERNEL_POINT_COLOR
+                            | KERNEL_PHOTO_FILTER
                             | KERNEL_RESAMPLE
                             | KERNEL_APPLY_MASK
                             | KERNEL_SHADOW_TINT
@@ -831,6 +839,68 @@ impl WgpuBackend {
                                 src_surf.width,
                                 src_surf.height,
                                 &lut,
+                            );
+                        }
+                        KERNEL_CHANNEL_TABLE | KERNEL_POINT_COLOR | KERNEL_PHOTO_FILTER => {
+                            let (color_kernel, complete) = match kernel.as_str() {
+                                KERNEL_CHANNEL_TABLE => {
+                                    (ColorKernel::ChannelTable, params.len() == CHANNEL_TABLE_LEN)
+                                }
+                                KERNEL_POINT_COLOR => (
+                                    ColorKernel::PointColor,
+                                    params.first().is_some_and(|count| {
+                                        params.len() > *count as usize * POINT_OP_STRIDE
+                                    }),
+                                ),
+                                _ if params.first() == Some(&SEPARABLE_BLUR_KIND) => (
+                                    ColorKernel::SeparableBlur,
+                                    // Two arrays follow: the weights and their sums.
+                                    params.get(1).is_some_and(|reach| {
+                                        params.len() == 4 * *reach as usize + 5
+                                    }),
+                                ),
+                                _ if params.first() == Some(&MOSAIC_KIND) => {
+                                    (ColorKernel::Mosaic, params.len() == 2)
+                                }
+                                _ if params.first() == Some(&MORPHOLOGY_KIND) => (
+                                    ColorKernel::Morphology,
+                                    params
+                                        .get(2)
+                                        .is_some_and(|reach| params.len() == *reach as usize + 4),
+                                ),
+                                _ if params.first() == Some(&SHARPEN_KIND) => (
+                                    ColorKernel::Sharpen,
+                                    // The values of a blur, then three settings.
+                                    params.get(1).is_some_and(|reach| {
+                                        params.len() == 4 * *reach as usize + 8
+                                    }),
+                                ),
+                                _ if params.first() == Some(&HISTOGRAM_KIND) => (
+                                    ColorKernel::Histogram,
+                                    params.get(2).is_some_and(|reach| {
+                                        let table = if params[1] == 2.0 { 512 } else { 0 };
+                                        params.len() == *reach as usize + 5 + table
+                                    }),
+                                ),
+                                _ => (
+                                    ColorKernel::PhotoFilter,
+                                    params.first().is_some_and(|kind| has_photo_entry(*kind)),
+                                ),
+                            };
+                            if !complete {
+                                return Err(ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "colour kernel parameters are truncated".into(),
+                                });
+                            }
+                            self.encode_color_compute(
+                                &mut encoder,
+                                &src_surf.view,
+                                &dst_surf.view,
+                                src_surf.width,
+                                src_surf.height,
+                                color_kernel,
+                                params,
                             );
                         }
                         KERNEL_RESAMPLE => {
@@ -1719,6 +1789,7 @@ impl RenderExecutor for WgpuBackend {
             .union(CapabilityFlags::SHADER_PASS)
             .union(CapabilityFlags::COMPUTE_PASS)
             .union(CapabilityFlags::EXTENDED_KERNELS)
+            .union(CapabilityFlags::COLOR_KERNELS)
             .union(CapabilityFlags::COPY_OP)
             .union(CapabilityFlags::CPU_ISLAND)
             .union(CapabilityFlags::PROCEDURAL_NOISE);

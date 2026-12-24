@@ -10,6 +10,75 @@ use super::color_blend::{
     apply_adjustment_to_pixmap, composite_custom_psd_blend, tiny_skia_blend_mode,
 };
 
+/// The Photoshop-style adjustment a filter stands for, if it is one.
+pub(crate) fn filter_adjustment(
+    filter: &SceneFilter,
+) -> Option<rust_motion_color::adjust::Adjustment> {
+    use rust_motion_color::adjust::{Adjustment, CurvePoint, LevelsChannel, ToneSpace};
+    Some(match filter {
+        SceneFilter::Curves {
+            master,
+            red,
+            green,
+            blue,
+        } => {
+            let to_pts = |pts: &[[f32; 2]]| {
+                pts.iter()
+                    .map(|p| CurvePoint {
+                        input: p[0],
+                        output: p[1],
+                    })
+                    .collect()
+            };
+            Adjustment::Curves {
+                master: to_pts(master),
+                per_channel: [to_pts(red), to_pts(green), to_pts(blue)],
+                space: ToneSpace::Rgb,
+                black: Vec::new(),
+                pencil: false,
+            }
+        }
+        SceneFilter::Levels {
+            in_black,
+            in_white,
+            gamma,
+            out_black,
+            out_white,
+        } => Adjustment::Levels {
+            master: LevelsChannel {
+                in_black: *in_black,
+                in_white: *in_white,
+                gamma: *gamma,
+                out_black: *out_black,
+                out_white: *out_white,
+            },
+            per_channel: Default::default(),
+            space: ToneSpace::Rgb,
+            black: Default::default(),
+        },
+        SceneFilter::Vibrance {
+            vibrance,
+            saturation,
+        } => Adjustment::Vibrance {
+            vibrance: *vibrance,
+            saturation: *saturation,
+        },
+        SceneFilter::ColorBalance {
+            shadows,
+            midtones,
+            highlights,
+            preserve_luminosity,
+        } => Adjustment::ColorBalance {
+            shadows: *shadows,
+            midtones: *midtones,
+            highlights: *highlights,
+            preserve_luminosity: *preserve_luminosity,
+        },
+        SceneFilter::Adjustment(adjustment) => (**adjustment).clone(),
+        _ => return None,
+    })
+}
+
 pub(crate) fn apply_filter(
     pixmap: &mut Pixmap,
     filter: &SceneFilter,
@@ -637,74 +706,13 @@ pub(crate) fn apply_filter(
                 );
             }
         }
-        SceneFilter::Curves {
-            master,
-            red,
-            green,
-            blue,
-        } => {
-            let to_pts = |pts: &[[f32; 2]]| {
-                pts.iter()
-                    .map(|p| rust_motion_color::adjust::CurvePoint {
-                        input: p[0],
-                        output: p[1],
-                    })
-                    .collect()
-            };
-            let adj = rust_motion_color::adjust::Adjustment::Curves {
-                master: to_pts(&master),
-                per_channel: [to_pts(&red), to_pts(&green), to_pts(&blue)],
-                space: rust_motion_color::adjust::ToneSpace::Rgb,
-                black: Vec::new(),
-                pencil: false,
-            };
-            apply_adjustment_to_pixmap(pixmap, &adj);
-        }
-        SceneFilter::Levels {
-            in_black,
-            in_white,
-            gamma,
-            out_black,
-            out_white,
-        } => {
-            let ch = rust_motion_color::adjust::LevelsChannel {
-                in_black,
-                in_white,
-                gamma,
-                out_black,
-                out_white,
-            };
-            let adj = rust_motion_color::adjust::Adjustment::Levels {
-                master: ch,
-                per_channel: Default::default(),
-                space: rust_motion_color::adjust::ToneSpace::Rgb,
-                black: Default::default(),
-            };
-            apply_adjustment_to_pixmap(pixmap, &adj);
-        }
-        SceneFilter::Vibrance {
-            vibrance,
-            saturation,
-        } => {
-            let adj = rust_motion_color::adjust::Adjustment::Vibrance {
-                vibrance,
-                saturation,
-            };
-            apply_adjustment_to_pixmap(pixmap, &adj);
-        }
-        SceneFilter::ColorBalance {
-            shadows,
-            midtones,
-            highlights,
-            preserve_luminosity,
-        } => {
-            let adj = rust_motion_color::adjust::Adjustment::ColorBalance {
-                shadows,
-                midtones,
-                highlights,
-                preserve_luminosity,
-            };
-            apply_adjustment_to_pixmap(pixmap, &adj);
+        filter @ (SceneFilter::Curves { .. }
+        | SceneFilter::Levels { .. }
+        | SceneFilter::Vibrance { .. }
+        | SceneFilter::ColorBalance { .. }) => {
+            if let Some(adj) = filter_adjustment(&filter) {
+                apply_adjustment_to_pixmap(pixmap, &adj);
+            }
         }
         SceneFilter::Adjustment(adj) => {
             apply_adjustment_to_pixmap(pixmap, &adj);

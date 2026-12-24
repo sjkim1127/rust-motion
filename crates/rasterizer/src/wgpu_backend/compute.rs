@@ -916,6 +916,7 @@ pub(crate) struct GpuComputePipelines {
     pipeline_layout: OnceLock<wgpu::PipelineLayout>,
     basic: OnceLock<BasicComputePipelines>,
     lut3d: OnceLock<Lut3dPipelines>,
+    color: OnceLock<super::color::ColorPipelines>,
     resample_pipeline: OnceLock<wgpu::ComputePipeline>,
     apply_mask: OnceLock<ApplyMaskPipelines>,
     extra_fx: OnceLock<ExtraFxPipelines>,
@@ -931,6 +932,7 @@ impl GpuComputePipelines {
             pipeline_layout: OnceLock::new(),
             basic: OnceLock::new(),
             lut3d: OnceLock::new(),
+            color: OnceLock::new(),
             resample_pipeline: OnceLock::new(),
             apply_mask: OnceLock::new(),
             extra_fx: OnceLock::new(),
@@ -1025,6 +1027,15 @@ impl GpuComputePipelines {
                 color_matrix_pipeline,
             }
         })
+    }
+
+    pub(crate) fn color(
+        &self,
+        device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> &super::color::ColorPipelines {
+        self.color
+            .get_or_init(|| super::color::ColorPipelines::new(device, cache))
     }
 
     pub(crate) fn lut3d(

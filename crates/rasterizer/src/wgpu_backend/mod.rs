@@ -2,8 +2,9 @@
 #![cfg(feature = "gpu")]
 
 pub(crate) mod adapter;
+pub(crate) mod color;
 pub(crate) mod compile;
-pub(crate) mod compute;
+mod compute;
 pub(crate) mod context;
 pub(crate) mod executor;
 pub(crate) mod metrics;
@@ -14,6 +15,8 @@ pub(crate) mod submit;
 pub(crate) mod types;
 pub(crate) mod vfx_compute;
 
+#[cfg(test)]
+mod coverage_tests;
 #[cfg(test)]
 mod sandbox_tests;
 #[cfg(test)]
