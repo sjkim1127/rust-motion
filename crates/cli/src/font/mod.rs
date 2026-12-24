@@ -1,4 +1,10 @@
-//! `rust-motion font` — write the built-in typeface to a font file.
+//! `rust-motion font` — write the built-in typeface to a font file, and convert other fonts.
+
+mod convert;
+mod reduce;
+mod sfnt;
+#[cfg(test)]
+mod tests;
 
 use crate::args::FontCommands;
 use anyhow::Context as _;
@@ -49,5 +55,12 @@ pub fn run(command: &FontCommands) -> anyhow::Result<FontOutput> {
                 }),
             })
         }
+        FontCommands::Convert {
+            input,
+            output,
+            face,
+            text,
+            text_file,
+        } => convert::run(input, output, *face, text.as_deref(), text_file),
     }
 }

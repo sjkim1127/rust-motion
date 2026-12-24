@@ -3407,6 +3407,7 @@ dependencies = [
  "rust-motion-shapes",
  "rust-motion-typeface",
  "rust-motion-vex",
+ "rustybuzz",
  "serde",
  "serde_json",
  "sha2",

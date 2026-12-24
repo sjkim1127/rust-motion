@@ -153,6 +153,34 @@ async fn main() -> anyhow::Result<()> {
                 Err(error) => return Err(error),
             }
         }
+        Commands::Skill { command } => {
+            use rust_motion_cli::skill;
+            let json_mode = cli.json || std::env::var_os("RUST_MOTION_JSON").is_some();
+            match skill::run(command) {
+                Ok(None) if json_mode => println!("{}", serde_json::json!({"skill": skill::SKILL})),
+                Ok(None) => print!("{}", skill::SKILL),
+                Ok(Some(installed)) if json_mode => println!(
+                    "{}",
+                    serde_json::json!({
+                        "ok": true,
+                        "path": installed.path,
+                        "changed": installed.changed,
+                    })
+                ),
+                Ok(Some(installed)) if installed.changed => {
+                    println!("Installed the skill in {}", installed.path.display());
+                }
+                Ok(Some(installed)) => {
+                    println!("{} is already up to date", installed.path.display());
+                }
+                Err(error) if json_mode => {
+                    let error = format!("{error:#}");
+                    println!("{}", serde_json::json!({"ok": false, "error": error}));
+                    std::process::exit(rust_motion_cli::EXIT_GENERAL_ERROR);
+                }
+                Err(error) => return Err(error),
+            }
+        }
         Commands::Remotion { node, command } => {
             let json_mode = cli.json || std::env::var_os("RUST_MOTION_JSON").is_some();
             match rust_motion_cli::remotion::execute_remotion(node, command) {

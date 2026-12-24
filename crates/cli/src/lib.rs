@@ -20,6 +20,7 @@ pub mod render;
 #[cfg(feature = "rhai")]
 pub mod rhai_runtime;
 pub mod serve;
+pub mod skill;
 pub mod studio;
 pub mod validate;
 pub mod vector;

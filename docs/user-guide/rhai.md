@@ -148,6 +148,12 @@ Font files may be `.ttf`, `.otf`, `.ttc`, `.woff` or `.woff2` up to 128 MiB (the
 rust-motion render --script captions.rhai --sandbox-root . --sandbox-root /System/Library/Fonts
 ```
 
+Large fonts can be reduced to the characters that a video uses, which makes them small enough to keep next to the script (see [`font convert`](cli.md#310-font)):
+
+```bash
+rust-motion font convert NotoSansKR-Regular.otf --text-file captions.rhai --output fonts/captions.ttf
+```
+
 ## Math
 
 Besides Rhai's standard functions (`floor`, `ceiling`, `round`, `abs`, `min`, `max`, `sqrt`, `sin`, `cos`, `atan`, `PI()`, `**` and the rest), the engine adds `ceil`, `pow`, `atan2`, and `floor`/`ceil`/`round` on integers, along with `clamp`, `interpolate`, `spring` and `random`.

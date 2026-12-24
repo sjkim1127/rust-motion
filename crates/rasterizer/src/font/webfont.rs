@@ -16,6 +16,14 @@ use std::io::{Cursor, Read, Write};
 const WOFF1_SIGNATURE: &[u8; 4] = b"wOFF";
 const WOFF2_SIGNATURE: &[u8; 4] = b"wOF2";
 
+/// Unpacks a WOFF or WOFF2 file to the TrueType or OpenType font inside it, and returns other
+/// files unchanged. Files and fonts over 128 MiB are errors.
+pub fn unpack_web_font(
+    bytes: Vec<u8>,
+) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
+    Ok(decode_webfont(bytes)?)
+}
+
 pub(super) fn decode_webfont(bytes: Vec<u8>) -> Result<Vec<u8>, FontDataError> {
     if bytes.len() as u64 > MAX_FONT_BYTES {
         return Err(FontDataError::TooLarge {
