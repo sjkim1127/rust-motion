@@ -1231,6 +1231,16 @@ fn gpu_photo_filters_match_the_cpu_reference() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A Surface Blur filter of the scene wider than the small kernel reaches.
+#[test]
+fn gpu_wide_surface_blur_matches_the_cpu() {
+    assert_full_canvas_filter_parity(
+        [(17.0, 30.0), (40.0, 0.0), (100.0, 120.0)]
+            .map(|(radius, threshold)| SceneFilter::SurfaceBlur { radius, threshold })
+            .to_vec(),
+    );
+}
+
 /// Windows that hold five pixels of one colour and four of another vary as
 /// much as windows that hold them the other way round, so Facet's choice rests
 /// on how each variance rounds.
@@ -1283,9 +1293,19 @@ fn gpu_facet_breaks_variance_ties_like_the_cpu() {
     }
 }
 
-/// Compares a photo filter over content that covers the whole canvas, where
-/// the filters that work in cells read up to and beyond its edges.
+/// Compares a photo filter over content that covers the whole canvas.
 fn assert_full_canvas_parity(params: Vec<FilterParams>) {
+    assert_full_canvas_filter_parity(
+        params
+            .into_iter()
+            .map(|params| SceneFilter::PhotoFilter(Box::new(params)))
+            .collect(),
+    );
+}
+
+/// Compares a filter over content that covers the whole canvas, where
+/// the filters that work in cells read up to and beyond its edges.
+fn assert_full_canvas_filter_parity(filters: Vec<SceneFilter>) {
     let Ok(gpu) = WgpuBackend::new() else {
         println!("GPU backend unavailable; skipping full canvas parity test");
         return;
@@ -1293,9 +1313,9 @@ fn assert_full_canvas_parity(params: Vec<FilterParams>) {
     let gpu = gpu.with_strict_gpu(true);
     let cpu = crate::tiny_skia_backend::TinySkiaBackend::headless();
     let config = FrameConfig::new(163, 107, 0, 30.0);
-    for params in params {
-        let label = format!("{params:?}");
-        let mut scene = filtered(SceneFilter::PhotoFilter(Box::new(params)));
+    for filter in filters {
+        let label = format!("{filter:?}");
+        let mut scene = filtered(filter);
         if let Some(SceneNode::Layer { children, .. }) = scene.nodes.first_mut() {
             // The tiles stretched over the whole canvas.
             *children = colour_tiles()
@@ -1469,13 +1489,7 @@ fn scene_filters_that_still_use_the_cpu() {
         .collect();
     assert_cpu_list(
         cases,
-        &[
-            "fractal_noise",
-            "inpaint",
-            "matte",
-            "surface_blur_wide",
-            "temporal_denoise",
-        ],
+        &["fractal_noise", "inpaint", "matte", "temporal_denoise"],
     );
 }
 

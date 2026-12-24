@@ -49,6 +49,15 @@ pub(crate) fn color_class(filter: &SceneFilter) -> Option<ColorClass> {
             FilterParams::Invert | FilterParams::Solarize => Some(ColorClass::Table),
             _ => encode_photo_filter(params).map(|_| ColorClass::Photo),
         },
+        // A wider Surface Blur than the small kernel reaches runs as the
+        // photo filter, which is what the CPU runs for it at every radius.
+        SceneFilter::SurfaceBlur { radius, threshold } if *radius > 16.0 && *threshold >= 0.0 => {
+            encode_photo_filter(&FilterParams::SurfaceBlur {
+                radius: *radius,
+                threshold: *threshold,
+            })
+            .map(|_| ColorClass::Photo)
+        }
         SceneFilter::Vibrance {
             vibrance,
             saturation,

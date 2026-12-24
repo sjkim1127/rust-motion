@@ -1402,6 +1402,12 @@ fn gpu_offscreen_layer_parts<'a>(
                 ColorClass::Point => encode_point_ops(filters),
                 ColorClass::Photo => match filters.first()? {
                     SceneFilter::PhotoFilter(params) => encode_photo_filter(params)?,
+                    &SceneFilter::SurfaceBlur { radius, threshold } => {
+                        encode_photo_filter(&rust_motion_algo::FilterParams::SurfaceBlur {
+                            radius,
+                            threshold,
+                        })?
+                    }
                     _ => return None,
                 },
             };
