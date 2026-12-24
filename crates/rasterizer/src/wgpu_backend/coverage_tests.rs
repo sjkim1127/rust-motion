@@ -1033,48 +1033,12 @@ fn gpu_photo_filters_match_the_cpu_reference() {
     let config = FrameConfig::new(SIZE, SIZE - 14, 0, 30.0);
     let mut failures = Vec::new();
     let cases = photo_filters().into_iter().chain(photo_filter_variants());
-    let variant = |p: &FilterParams| {
-        format!("{p:?}")
-            .split([' ', '{', '('])
-            .next()
-            .unwrap_or("")
-            .to_string()
-    };
-    let only = std::env::var("RM_PROBE").ok();
-    if only.is_none() && cfg!(windows) {
-        use std::io::Write;
-        let mut names: Vec<String> = Vec::new();
-        for p in cases {
-            if !names.contains(&variant(&p)) {
-                names.push(variant(&p));
-            }
-        }
-        let mut failed = Vec::new();
-        for name in names {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["gpu_photo_filters_match_the_cpu_reference", "--nocapture"])
-                .env("RM_PROBE", &name)
-                .status()
-                .unwrap();
-            let _ = writeln!(std::io::stderr(), "PROBE {name}: {status}");
-            if !status.success() {
-                failed.push(name);
-            }
-        }
-        assert!(failed.is_empty(), "{failed:?}");
-        return;
-    }
-    let cases = cases.filter(|p| only.as_ref().is_none_or(|name| *name == variant(p)));
     for (params, content) in cases.flat_map(|p| [(p.clone(), colour_tiles()), (p, islands())]) {
         let name = format!("{params:?}");
         let name = &name[..name.len().min(90)];
         let mut scene = filtered(SceneFilter::PhotoFilter(Box::new(params)));
         if let Some(SceneNode::Layer { children, .. }) = scene.nodes.first_mut() {
             *children = content;
-        }
-        {
-            use std::io::Write;
-            let _ = writeln!(std::io::stderr(), "DEBUG case {name}");
         }
         let Ok(actual) = gpu.render_frame(&scene, &config) else {
             continue;
