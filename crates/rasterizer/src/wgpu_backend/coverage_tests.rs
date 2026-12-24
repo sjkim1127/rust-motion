@@ -803,6 +803,32 @@ fn photo_filter_variants() -> Vec<FilterParams> {
             seed: u32::MAX,
         });
     }
+    // Every fill; whole, fractional and one-pixel tiles.
+    for (count, max_offset, fill) in [
+        (1, 40.0, TileFill::Background),
+        (5, 99.0, TileFill::Foreground),
+        (7, 30.0, TileFill::Inverse),
+        (40, 0.0, TileFill::Unaltered),
+        (99, 60.0, TileFill::Background),
+    ] {
+        variants.push(FilterParams::Tiles {
+            count,
+            max_offset,
+            fill,
+            foreground: [0.2, 0.9, 0.4, 1.0],
+            background: [0.7, 0.1, 0.3, 0.5],
+            seed: u32::MAX - 2,
+        });
+    }
+    for method in [WindMethod::Wind, WindMethod::Blast, WindMethod::Stagger] {
+        for from_right in [false, true] {
+            variants.push(FilterParams::Wind {
+                method,
+                from_right,
+                seed: 0x8000_0005,
+            });
+        }
+    }
     variants
 }
 
@@ -929,9 +955,7 @@ fn photo_filters_that_still_use_the_cpu() {
             "Shape Blur",
             "Smart Blur",
             "Spin Blur",
-            "Tiles",
             "Tilt-Shift",
-            "Wind",
         ],
     );
 }

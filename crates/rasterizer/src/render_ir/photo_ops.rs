@@ -5,8 +5,8 @@
 
 use rust_motion_algo::{
     blur_weights, motion_blur_taps, DiffuseMode, Distribution, FilterParams, HsbModel,
-    MezzotintType, PolarMode, Preserve, RippleSize, SpherizeMode, UndefinedAreas, WaveType,
-    ZigZagStyle,
+    MezzotintType, PolarMode, Preserve, RippleSize, SpherizeMode, TileFill, UndefinedAreas,
+    WaveType, WindMethod, ZigZagStyle,
 };
 
 fn edge_code(undefined: UndefinedAreas) -> f32 {
@@ -346,6 +346,47 @@ pub(crate) fn encode_photo_filter(params: &FilterParams) -> Option<Vec<f32>> {
             let mut values = vec![23.0, cell_size.max(2.0)];
             values.extend(seed_halves(seed));
             values.extend(background);
+            values
+        }
+        FilterParams::Tiles {
+            count,
+            max_offset,
+            fill,
+            foreground,
+            background,
+            seed,
+        } if max_offset.is_finite() && finite(&foreground) && finite(&background) => {
+            let mut values = vec![
+                30.0,
+                count.clamp(1, 99) as f32,
+                max_offset.clamp(0.0, 99.0) / 100.0,
+                match fill {
+                    TileFill::Background => 0.0,
+                    TileFill::Foreground => 1.0,
+                    TileFill::Inverse => 2.0,
+                    TileFill::Unaltered => 3.0,
+                },
+            ];
+            values.extend(seed_halves(seed));
+            values.extend(foreground);
+            values.extend(background);
+            values
+        }
+        FilterParams::Wind {
+            method,
+            from_right,
+            seed,
+        } => {
+            let mut values = vec![
+                31.0,
+                match method {
+                    WindMethod::Wind => 0.0,
+                    WindMethod::Blast => 1.0,
+                    WindMethod::Stagger => 2.0,
+                },
+                f32::from(u8::from(from_right)),
+            ];
+            values.extend(seed_halves(seed));
             values
         }
         FilterParams::GaussianBlur { .. } | FilterParams::BoxBlur { .. } => separable_blur(params)?,

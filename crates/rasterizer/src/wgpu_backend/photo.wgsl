@@ -708,6 +708,89 @@ fn motion(p: vec2<i32>) -> vec4<f32> {
     return unpremultiplied(sum);
 }
 
+// Square tiles of the canvas, each shifted by a random offset; later tiles are
+// drawn on top.
+fn tiles(p: vec2<i32>) -> vec4<f32> {
+    let limit = vec2<f32>(canvas());
+    let side = max(min(limit.x, limit.y) / values[1], 1.0);
+    let reach = values[2] * side;
+    let seed = seed_at(4u);
+    let f = vec2<f32>(p) + vec2<f32>(0.5);
+    let grid = vec2<i32>(floor(f / side));
+    var found = false;
+    var shift = vec2<f32>(0.0);
+    // Row-major order, so the last tile found is the topmost.
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let cell = grid + vec2<i32>(dx, dy);
+            let corner = vec2<f32>(cell) * side;
+            if any(cell < vec2<i32>(0)) || any(corner >= limit) {
+                continue;
+            }
+            let random = vec2<f32>(
+                hash01(cell.x, cell.y, 31u, seed),
+                hash01(cell.x, cell.y, 32u, seed),
+            );
+            let offset = (random * 2.0 - 1.0) * reach;
+            let local = f - offset - corner;
+            if all(local >= vec2<f32>(0.0)) && all(local < vec2<f32>(side)) {
+                found = true;
+                shift = offset;
+            }
+        }
+    }
+    if found {
+        return clamped(vec2<i32>(floor(f - shift)));
+    }
+    switch u32(values[3]) {
+        case 0u: { return vec4<f32>(values[10], values[11], values[12], values[13]); }
+        case 1u: { return vec4<f32>(values[6], values[7], values[8], values[9]); }
+        case 2u: {
+            let pixel = texel(p);
+            return vec4<f32>(vec3<f32>(1.0) - pixel.rgb, pixel.a);
+        }
+        default: { return texel(p); }
+    }
+}
+
+// Streaks trailing downwind from edges, or (Stagger) shifted row segments.
+fn wind(p: vec2<i32>) -> vec4<f32> {
+    let method = u32(values[1]);
+    let d = select(1, -1, values[2] > 0.5);
+    let seed = seed_at(3u);
+    if method == 2u {
+        let segment = 8 + i32(hash01(0, p.y, 41u, seed) * 32.0);
+        let phase = i32(hash01(1, p.y, 42u, seed) * f32(segment));
+        let h = hash01(floor_div(p.x * d + phase, segment), p.y, 43u, seed);
+        return clamped(vec2<i32>(p.x - d * i32(h * h * 12.0), p.y));
+    }
+    let longest = select(16, 40, method == 1u);
+    let strength = select(4.0, 8.0, method == 1u);
+    var best = 0.0;
+    var source = p.x;
+    for (var k = 1; k <= longest; k++) {
+        let s = p.x - d * k;
+        let h = hash01(s, p.y, 44u, seed);
+        let length = max(h * h * f32(longest), 1.0);
+        if f32(k) > length {
+            continue;
+        }
+        let here = luma(clamped(vec2<i32>(s, p.y)).rgb);
+        let before = luma(clamped(vec2<i32>(s - d, p.y)).rgb);
+        let contrast = min(abs(here - before) * strength, 1.0);
+        let weight = contrast * (1.0 - f32(k) / (length + 1.0));
+        if weight > best {
+            best = weight;
+            source = s;
+        }
+    }
+    var pixel = texel(p);
+    if best > 0.0 {
+        pixel += (clamped(vec2<i32>(source, p.y)) - pixel) * best;
+    }
+    return pixel;
+}
+
 fn filtered(p: vec2<i32>) -> vec4<f32> {
     let centre = vec2<f32>(p) + vec2<f32>(0.5);
     let half = vec2<f32>(canvas()) / 2.0;
@@ -739,6 +822,8 @@ fn filtered(p: vec2<i32>) -> vec4<f32> {
         case 22u: { return trace_contour(p); }
         case 23u: { return pointillize(p); }
         case 27u: { return motion(p); }
+        case 30u: { return tiles(p); }
+        case 31u: { return wind(p); }
         default: { return texel(p); }
     }
 }
