@@ -502,7 +502,9 @@ pub(crate) fn path(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPath]) -> Vec
         }
         let (ux, uy) = (dx / m, dy / m);
         // Samples ~1.5 px apart (bilinear fills the gaps), capped for very long blurs.
-        let steps = ((len / 1.5).ceil() as usize + 1).clamp(2, 64);
+        // `len` carries the rounding of the weights: without the margin, a whole
+        // number of steps would take one more sample on some pixels only.
+        let steps = ((len / 1.5 - 1e-3).ceil() as usize + 1).clamp(2, 64);
         acc[..n].fill(0.0);
         for j in 0..steps {
             let o = len * (j as f32 / (steps - 1) as f32 - 0.5);

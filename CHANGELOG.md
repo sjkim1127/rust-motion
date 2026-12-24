@@ -11,7 +11,7 @@
 
 ### Added
 
-- **Colour filters on the GPU**: `ColorKey`, `Curves`, `Levels`, `ColorBalance` and the `Brightness/Contrast`, `Exposure`, `Invert`, `Posterize`, `Levels`, `Curves` and `Color Balance` adjustments, plus `Vibrance`, `HueSaturation`, `ChannelMixer`, `PhotoFilter`, `BlackWhite`, `SelectiveColor`, `Threshold`, `GradientMap` and `ColorLookup`, now run as `wgpu` compute kernels instead of on the CPU, and colour filters can be chained with blur and the other compute filters. `Levels` and `Curves` in CMYK or Lab space stay on the CPU. The `PhotoFilter` variants `Invert`, `Solarize`, `Desaturate`, `Offset`, `Emboss`, `FindEdges`, `Twirl`, `Pinch`, `Spherize`, `Ripple`, `PolarCoordinates`, `Wave`, `Fragment`, `DeInterlace`, `NtscColors`, `HsbHsl`, `ColorToAlpha`, `Custom`, `Shear`, `ZigZag`, `AddNoise`, `Mezzotint`, `Diffuse`, `TraceContour`, `Pointillize`, `GaussianBlur`, `BoxBlur`, `MotionBlur`, `Mosaic`, `Minimum`, `Maximum`, `HighPass`, `UnsharpMask`, `SmartSharpen`, `SurfaceBlur`, `Median`, `DustAndScratches`, `Tiles`, `Wind`, `SmartBlur`, `RadialBlur`, `Fibers`, `LensFlare`, `LightingEffects` and `Displace` run on the GPU as well. Channel-independent filters use a table baked by the CPU filter itself, so their results match it exactly.
+- **Colour filters on the GPU**: `ColorKey`, `Curves`, `Levels`, `ColorBalance` and the `Brightness/Contrast`, `Exposure`, `Invert`, `Posterize`, `Levels`, `Curves` and `Color Balance` adjustments, plus `Vibrance`, `HueSaturation`, `ChannelMixer`, `PhotoFilter`, `BlackWhite`, `SelectiveColor`, `Threshold`, `GradientMap` and `ColorLookup`, now run as `wgpu` compute kernels instead of on the CPU, and colour filters can be chained with blur and the other compute filters. `Levels` and `Curves` in CMYK or Lab space stay on the CPU. The `PhotoFilter` variants `Invert`, `Solarize`, `Desaturate`, `Offset`, `Emboss`, `FindEdges`, `Twirl`, `Pinch`, `Spherize`, `Ripple`, `PolarCoordinates`, `Wave`, `Fragment`, `DeInterlace`, `NtscColors`, `HsbHsl`, `ColorToAlpha`, `Custom`, `Shear`, `ZigZag`, `AddNoise`, `Mezzotint`, `Diffuse`, `TraceContour`, `Pointillize`, `GaussianBlur`, `BoxBlur`, `MotionBlur`, `Mosaic`, `Minimum`, `Maximum`, `HighPass`, `UnsharpMask`, `SmartSharpen`, `SurfaceBlur`, `Median`, `DustAndScratches`, `Tiles`, `Wind`, `SmartBlur`, `RadialBlur`, `Fibers`, `LensFlare`, `LightingEffects`, `Displace`, `SpinBlur` and `PathBlur` run on the GPU as well. Channel-independent filters use a table baked by the CPU filter itself, so their results match it exactly.
 - **Metal NV12 output and pooled surfaces**: hardware H.264 export through VideoToolbox converts frames from RGBA to NV12 in one Metal compute pass into pooled `IOSurface`-backed pixel buffers (`acquire_nv12_pixel_buffer`), and the Metal backend pools its shared textures and instance buffers. Effects that have no Metal kernel are rendered as CPU islands.
 - **GPU `Scene3D`, advanced VFX compute filters (`RadialBlur`, `DirectionalMotionBlur`, `CameraMotionBlur`, `LensCorrection`, `DisplacementMap`, `OpticalGlow`, `FilmEmulation`), and complex nested `FractalNoise`**:
   - `wgpu_backend::compile::nodes` now compiles `SceneNode::Scene3D` natively (`CapabilityFlags::RASTER_2D_MESH`, Painter's depth-sorted faces using `evaluate_face_color`, wireframe and subtle edge strokes matching `tiny-skia`). Promoted `mixed/scene3d_between_2d` from `Cpu` to `Native`, bringing the `wgpu` conformance suite to **112/112 pass** on Apple M4 Pro Metal.
@@ -86,6 +86,7 @@
 
 ### Fixed
 
+- **Path Blur sample count**: along a uniform path, some pixels took one more sample than others because of rounding, so rows that should match differed.
 - **`wgpu` colour filters on overlapping content**: a layer with `Brightness` or `Contrast` above 1, `Saturation` above 1, `HueRotate`, `ColorGrading` or several colour filters was filtered primitive by primitive, which differs from the CPU reference where primitives overlap. Such layers are now filtered after compositing.
 - **GPU rendering that differed from the CPU reference or failed**: blend layers drawn after a blur, LUT, noise or CPU-rendered segment now blend with the content below; `FractalNoise` next to overlapping translucent layers, in a track matte or in a layer mask no longer fails or leaves the GPU; groups that contain noise keep flips and per-child opacity; `VectorShape` contours that overlap are unioned, sharp stroke corners are mitered as on the CPU, and shapes reaching far outside the canvas no longer allocate memory for their full bounds; an `Opacity` filter ahead of a glow, halation, sharpen, surface blur or LUT is applied in order; `Ripple` sizes above 15 and up to 20, film grain seeds above 2^24 and inverted shapes with an opacity above 1 match the CPU.
 - **CPU renderer**: a `VectorShape` with an opacity above 1 no longer writes colour values larger than alpha.
@@ -130,6 +131,7 @@
 
 ### Fixed
 
+- **Path Blur sample count**: along a uniform path, some pixels took one more sample than others because of rounding, so rows that should match differed.
 - **GPU**: a stream larger than the adapter's texture limit now counts its frames as CPU fallbacks. They were not counted before.
 - **GPU text**: a frame with more text than the 2048² text atlas holds rendered entirely on the CPU. The fallback reason gave no hint of this ("scene contains GPU-unsupported nodes or effects"). Dense text at 4K hit this on every frame. The atlas now grows, up to 8192² and the adapter's texture limit.
 - **GPU**: a stream that failed or was cancelled with frames still in flight left their readback buffers mapped, and the next render on the same backend failed to submit.
@@ -190,6 +192,7 @@
 
 ### Fixed
 
+- **Path Blur sample count**: along a uniform path, some pixels took one more sample than others because of rounding, so rows that should match differed.
 - **Animation**: `KeyframeEase::influence` is always a percentage. 1% (and 0.5%) used to be read as 100% (50%); the minimum influence is now `MIN_INFLUENCE_PERCENT` (0.01%) (#235). `interpolate` no longer collapses strictly increasing ranges narrower than `f64::EPSILON` (#237).
 - **Captions**: the SRT parser keeps numeric-only text and text that contains `-->` (#236).
 - **Audio DSP**: `find_offset` keeps `lag` and `lag_fine` inside `SyncOptions::max_lag`, including for extreme bounds (#238).
@@ -244,6 +247,7 @@
 
 ### Fixed
 
+- **Path Blur sample count**: along a uniform path, some pixels took one more sample than others because of rounding, so rows that should match differed.
 - The pure-Rust encoder fallback writes a real MP4 container instead of a raw Annex-B stream, uses an exact frame-rate ratio and BT.709 limited-range colour, and maps `--preset`; the FFmpeg path now converts and tags BT.709 the same way.
 - Text glyphs are drawn at their em size. Previously they were about 27% too small relative to their advances, producing wide, uneven letter spacing.
 - Text inside a group follows the group's translation, scale, and rotation in the CPU backend.
@@ -281,6 +285,7 @@
 
 ### Fixed
 
+- **Path Blur sample count**: along a uniform path, some pixels took one more sample than others because of rounding, so rows that should match differed.
 - Isolated WebSocket seek and scrub state per connected client in `rust-motion serve`, preventing multi-client cross-talk (#74, #58).
 - Rejected out-of-range WebSocket seek values exceeding `u32::MAX` in `rust-motion serve` (#72).
 - Supported `i32::MIN` offsets in `SeriesSequence` calculations without integer overflow (#70).
@@ -308,6 +313,7 @@
 
 ### Fixed
 
+- **Path Blur sample count**: along a uniform path, some pixels took one more sample than others because of rounding, so rows that should match differed.
 - Native and GPU project renders preserve timeline clips, and saved project asset paths remain portable.
 - Browser timeline hooks are scoped to each clip, and overlapping clips composite at the requested frame size.
 - Partial exports honor their requested frame ranges and report progress; audio volume keyframes follow composition time.
