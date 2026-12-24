@@ -20,8 +20,8 @@
 <p align="center">
   <a href="https://github.com/rust-motion/rust-motion/actions/workflows/ci.yml"><img src="https://github.com/rust-motion/rust-motion/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="#许可证"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-4ec9b0?style=flat-square" alt="License" /></a>
-  <img src="https://img.shields.io/badge/version-1.3.0-6c63ff?style=flat-square" alt="Version 1.3.0" />
-  <a href="docs/specifications/stability.md"><img src="https://img.shields.io/badge/API-SemVer%201.x-22c55e?style=flat-square" alt="SemVer 1.x" /></a>
+  <img src="https://img.shields.io/badge/version-2.0.0-6c63ff?style=flat-square" alt="Version 2.0.0" />
+  <a href="docs/specifications/stability.md"><img src="https://img.shields.io/badge/API-SemVer%202.x-22c55e?style=flat-square" alt="SemVer 2.x" /></a>
 </p>
 
 <p align="center">
@@ -64,7 +64,7 @@ Rust Motion 不是 Remotion 的即插即用替代品。两者做出了不同的�
 
 ## 状态
 
-Rust Motion 遵循 [SemVer 1.x](docs/specifications/stability.md)。
+Rust Motion 遵循 [SemVer 2.x](docs/specifications/stability.md)。
 
 **稳定(Stable):** `Scene` / `SceneNode` 类型,`SceneEmitter` 及时间容器(`SceneSequence`、`SceneSeries`、`SceneLoop`、`SceneTransitionSeries`),项目 schema,渲染器 API,CLI 命令 `render`、`render-project`、`validate`、`inspect`、`doctor`、`probe`、`serve`,以及 Python 绑定。
 
@@ -92,8 +92,6 @@ cargo install --locked rust-motion-cli
 # Homebrew (macOS, Linux x86-64)
 brew install rust-motion/tap/rust-motion
 ```
-
-> **1.3.0 尚未包含:** `--codec lossless`、`rust-motion remotion`、`rust-motion vector` 和字体回退列表位于 `main`,将随下一个版本发布。如需立即使用,请从源码构建:`cargo install --locked --git https://github.com/rust-motion/rust-motion rust-motion-cli`。
 
 ### 库
 

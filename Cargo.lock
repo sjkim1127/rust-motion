@@ -3284,7 +3284,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-aacenc"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "rust-motion-media-core",
@@ -3294,7 +3294,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-affinity"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "crc32fast",
  "criterion",
@@ -3305,7 +3305,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-algo"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "rayon",
@@ -3319,7 +3319,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-animation"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "approx",
  "criterion",
@@ -3328,7 +3328,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-apv"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "rayon",
@@ -3337,14 +3337,14 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-audio-dsp"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
 ]
 
 [[package]]
 name = "rust-motion-bitstream"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "proptest",
@@ -3352,7 +3352,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-captions"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "rust-motion-composition",
@@ -3364,14 +3364,14 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-cfb"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
 ]
 
 [[package]]
 name = "rust-motion-charts"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "quick-xml",
@@ -3384,7 +3384,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-cli"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3423,7 +3423,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-cms"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "rayon",
@@ -3431,7 +3431,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-color"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "rust-motion-cms",
@@ -3440,7 +3440,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-composition"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "rust-motion-animation",
@@ -3454,7 +3454,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-dng"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "rayon",
@@ -3464,7 +3464,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-doc"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "rust-motion-color",
@@ -3476,7 +3476,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-geom"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "serde",
@@ -3484,7 +3484,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-h264dec"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "rust-motion-bitstream",
@@ -3494,7 +3494,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-h264enc"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "rayon",
@@ -3503,7 +3503,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-hevc"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "rayon",
@@ -3513,7 +3513,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-inpaint"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "rayon",
@@ -3521,7 +3521,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-lensdb"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "quick-xml",
@@ -3530,7 +3530,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-mcp"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "base64 0.23.1",
  "criterion",
@@ -3544,7 +3544,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-media"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "hound",
@@ -3562,7 +3562,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-media-container"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "rust-motion-h264enc",
@@ -3574,7 +3574,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-media-core"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "serde",
@@ -3583,7 +3583,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-media-hwaccel"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "rust-motion-h264enc",
@@ -3595,14 +3595,14 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-mxf"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
 ]
 
 [[package]]
 name = "rust-motion-noise"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "serde",
@@ -3610,7 +3610,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-paint"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "rust-motion-color",
@@ -3622,7 +3622,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-paths"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "serde",
@@ -3631,7 +3631,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-plugins"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "rayon",
@@ -3647,7 +3647,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-project"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "reqwest",
@@ -3661,7 +3661,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-psd"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "flate2",
@@ -3674,7 +3674,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-python"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "pyo3",
  "rust-motion-animation",
@@ -3690,7 +3690,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-raster"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "proptest",
@@ -3700,7 +3700,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-rasterizer"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "ab_glyph",
  "base64 0.23.1",
@@ -3758,7 +3758,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-renderer"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "axum",
  "bytes",
@@ -3779,7 +3779,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-rmlc"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "proptest",
@@ -3788,7 +3788,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-shapes"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "rust-motion-composition",
@@ -3800,7 +3800,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-tablet"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "block2",
  "criterion",
@@ -3815,7 +3815,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-transitions"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "rust-motion-animation",
@@ -3826,7 +3826,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-typeface"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "ttf-parser",
@@ -3834,7 +3834,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-vector"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "rayon",
@@ -3846,7 +3846,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-vex"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "criterion",
  "serde",
@@ -3856,7 +3856,7 @@ dependencies = [
 
 [[package]]
 name = "rust-motion-wasm"
-version = "1.3.0"
+version = "2.0.0"
 dependencies = [
  "console_error_panic_hook",
  "criterion",
@@ -5740,7 +5740,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "1.3.0"
+version = "2.0.0"
 
 [[package]]
 name = "y4m"
