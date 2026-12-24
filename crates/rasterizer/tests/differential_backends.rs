@@ -184,6 +184,28 @@ fn diff_stats(a: &RgbaImage, b: &RgbaImage) -> (u8, f64) {
     (max_diff, sum as f64 / ra.len().max(1) as f64)
 }
 
+/// The largest difference over the pixels of flat areas of `reference`, whose
+/// eight neighbours have the same colour. There no edge is near, so coverage
+/// plays no part.
+#[cfg(all(target_os = "macos", feature = "metal"))]
+fn max_diff_in_flat_areas(reference: &RgbaImage, other: &RgbaImage) -> u8 {
+    let mut max_diff = 0;
+    for y in 1..reference.height() - 1 {
+        for x in 1..reference.width() - 1 {
+            let centre = reference.get_pixel(x, y);
+            let flat = (y - 1..=y + 1)
+                .all(|v| (x - 1..=x + 1).all(|u| reference.get_pixel(u, v) == centre));
+            if flat {
+                let pixel = other.get_pixel(x, y);
+                for (a, b) in centre.0.iter().zip(pixel.0) {
+                    max_diff = max_diff.max(a.abs_diff(b));
+                }
+            }
+        }
+    }
+    max_diff
+}
+
 fn render_order_corpus<B: RasterizerBackend>(backend: &B) -> Vec<Vec<RgbaImage>> {
     let seq = [0u32, 1, 2, 3, 4];
     let rev = [4u32, 3, 2, 1, 0];
@@ -275,10 +297,20 @@ fn metal_matches_cpu_and_wgpu_and_is_order_deterministic() {
     for kind in 0..3 {
         let (label, _) = corpus_scene(kind, 0);
         for f in 0..5 {
-            let (max_diff, mean_diff) = diff_stats(&cpu_outputs[kind][f], &metal_outputs[kind][f]);
+            let (cpu, metal) = (&cpu_outputs[kind][f], &metal_outputs[kind][f]);
+            let (max_diff, mean_diff) = diff_stats(cpu, metal);
+            // Metal anti-aliases analytic shapes by their distance field, as
+            // WGPU does, so their edges differ from tiny-skia's coverage.
+            // Away from edges, and in the other scenes everywhere, the two
+            // must agree to one level.
+            let (strict, mean_limit) = if kind == 0 {
+                (max_diff_in_flat_areas(cpu, metal), 0.25)
+            } else {
+                (max_diff, 1.0)
+            };
             assert!(
-                max_diff <= 1,
-                "Metal vs CPU diverged on '{label}' frame {f}: max_diff={max_diff}, mean_abs_diff={mean_diff:.3}"
+                strict <= 1 && mean_diff <= mean_limit,
+                "Metal vs CPU diverged on '{label}' frame {f}: max_diff={max_diff}, outside edges {strict}, mean_abs_diff={mean_diff:.3} (limit {mean_limit})"
             );
         }
     }
