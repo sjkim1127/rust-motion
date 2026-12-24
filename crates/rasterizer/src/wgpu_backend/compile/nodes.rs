@@ -311,23 +311,25 @@ pub(crate) fn compile_nodes(
                 if stops.is_empty() {
                     continue;
                 }
-                let mut instance = gradient_instance(stops, opacity, transform)?;
-                instance.kind_data[0] = 2;
-                instance.bounds = [*x, *y, *w, *h];
-                instance.shape_bounds = instance.bounds;
-                instance.params[2] = *angle_deg;
-                output.push(DrawCommand::Analytic { instance });
+                for mut instance in gradient_instances(stops, opacity, transform)? {
+                    instance.kind_data[0] = 2;
+                    instance.bounds = [*x, *y, *w, *h];
+                    instance.shape_bounds = instance.bounds;
+                    instance.params[2] = *angle_deg;
+                    output.push(DrawCommand::Analytic { instance });
+                }
             }
 
             SceneNode::RadialGradient { cx, cy, r, stops } => {
                 if stops.is_empty() {
                     continue;
                 }
-                let mut instance = gradient_instance(stops, opacity, transform)?;
-                instance.kind_data[0] = 3;
-                instance.bounds = [cx - r, cy - r, r * 2.0, r * 2.0];
-                instance.shape_bounds = instance.bounds;
-                output.push(DrawCommand::Analytic { instance });
+                for mut instance in gradient_instances(stops, opacity, transform)? {
+                    instance.kind_data[0] = 3;
+                    instance.bounds = [cx - r, cy - r, r * 2.0, r * 2.0];
+                    instance.shape_bounds = instance.bounds;
+                    output.push(DrawCommand::Analytic { instance });
+                }
             }
 
             SceneNode::Image {

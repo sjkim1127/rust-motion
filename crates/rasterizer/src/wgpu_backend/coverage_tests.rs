@@ -3382,3 +3382,76 @@ fn text_larger_than_the_atlas_runs_on_the_gpu() {
         assert!(inked > 0 && inked < (width * height / 2) as usize);
     }
 }
+
+/// Gradients with more stops than one instance carries are drawn as runs of
+/// stops. Translucent colours show a pixel drawn twice or not at all, and the
+/// hard edges sit where one run ends and the next begins.
+#[test]
+fn gradients_with_many_stops_match_the_cpu() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping coverage test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let cpu = crate::tiny_skia_backend::TinySkiaBackend::headless();
+    let stops = |count: usize, hard_edges: &[usize]| -> Vec<GradientStop> {
+        let mut positions: Vec<f32> = (0..count)
+            .map(|i| 0.1 + 0.8 * i as f32 / (count - 1) as f32)
+            .collect();
+        for &edge in hard_edges {
+            positions[edge] = positions[edge - 1];
+        }
+        positions
+            .iter()
+            .enumerate()
+            .map(|(i, &position)| GradientStop {
+                position,
+                color: Color::rgba(
+                    if i % 2 == 0 { 240 } else { 20 },
+                    (i * 29 % 256) as u8,
+                    if i % 3 == 0 { 220 } else { 40 },
+                    160,
+                ),
+            })
+            .collect()
+    };
+    let config = FrameConfig::new(256, 256, 0, 30.0);
+    for count in [16, 17, 31, 32, 64] {
+        let hard: Vec<usize> = [15, 31].into_iter().filter(|&edge| edge < count).collect();
+        let gradients = [
+            SceneNode::LinearGradient {
+                x: 8.0,
+                y: 8.0,
+                w: 240.0,
+                h: 240.0,
+                angle_deg: 70.0,
+                stops: stops(count, &hard),
+            },
+            SceneNode::RadialGradient {
+                cx: 128.0,
+                cy: 128.0,
+                r: 120.0,
+                stops: stops(count, &hard),
+            },
+        ];
+        for gradient in gradients {
+            let scene = Scene {
+                nodes: vec![gradient],
+            };
+            let actual = gpu.render_frame(&scene, &config).unwrap();
+            let expected = cpu.render_frame(&scene, &config).unwrap();
+            let differences = actual
+                .as_raw()
+                .iter()
+                .zip(expected.as_raw())
+                .map(|(a, b)| a.abs_diff(*b));
+            let total: u64 = differences.clone().map(u64::from).sum();
+            let mean = total as f64 / expected.as_raw().len() as f64;
+            let far = differences.filter(|&d| d > 24).count();
+            assert!(
+                mean < 0.5 && far == 0,
+                "{count} stops: mean difference {mean}, {far} bytes over 24 levels off"
+            );
+        }
+    }
+}

@@ -12,6 +12,8 @@
 
 ### Added
 
+- **Gradients with many stops on the GPU**: a `LinearGradient` or `RadialGradient` with more than 16 stops sent the frame to the CPU on `wgpu`. It is now drawn there in runs of 16 stops.
+
 - **Large displacement maps on the GPU**: a `DisplacementMap` filter with a `map_source` over 4 MiB, such as a map the size of a video frame, used the CPU. `wgpu` now takes maps up to 128 MiB, which holds an 8K RGBA map.
 
 - **Shaders anywhere on the GPU**: a `Shader` inside a layer, group, mask or track matte now runs its WGSL on the `wgpu` backend; before, such frames used the CPU, which draws a placeholder gradient instead of running the source. Shaders are no longer read back to the CPU to be composited, and the GPU-native frame sinks accept them.
