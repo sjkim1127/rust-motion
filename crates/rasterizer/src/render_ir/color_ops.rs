@@ -48,21 +48,18 @@ pub(crate) fn color_class(filter: &SceneFilter) -> Option<ColorClass> {
         | SceneFilter::Levels { .. }
         | SceneFilter::ColorBalance { .. } => Some(ColorClass::Table),
         SceneFilter::Adjustment(adjustment) => adjustment_class(adjustment),
-        SceneFilter::PhotoFilter(params) => match **params {
-            // Channel-independent, so the CPU filter can bake them.
-            FilterParams::Invert | FilterParams::Solarize => Some(ColorClass::Table),
-            _ => encode_photo_filter(params).map(|_| ColorClass::Photo),
-        },
-        SceneFilter::Matte { threshold, .. } => matte_values(*threshold).map(|_| ColorClass::Photo),
-        // A wider Surface Blur than the small kernel reaches runs as the
-        // photo filter, which is what the CPU runs for it at every radius.
-        SceneFilter::SurfaceBlur { radius, threshold } if *radius > 16.0 && *threshold >= 0.0 => {
-            encode_photo_filter(&FilterParams::SurfaceBlur {
-                radius: *radius,
-                threshold: *threshold,
-            })
-            .map(|_| ColorClass::Photo)
+        // Channel-independent, so the CPU filter can bake them.
+        SceneFilter::PhotoFilter(params)
+            if matches!(**params, FilterParams::Invert | FilterParams::Solarize) =>
+        {
+            Some(ColorClass::Table)
         }
+        SceneFilter::PhotoFilter(_)
+        | SceneFilter::Matte { .. }
+        | SceneFilter::SurfaceBlur { .. }
+        | SceneFilter::UnsharpMask { .. }
+        | SceneFilter::HighPass { .. }
+        | SceneFilter::SmartSharpen { .. } => photo_values(filter).map(|_| ColorClass::Photo),
         SceneFilter::Vibrance {
             vibrance,
             saturation,
@@ -91,6 +88,41 @@ pub(crate) fn color_class(filter: &SceneFilter) -> Option<ColorClass> {
         } => point(non_negative(&[*similarity, *smoothness]) && spill_suppression.is_finite()),
         _ => None,
     }
+}
+
+/// The values of the photo kernel for `filter`, or `None` if it does not run
+/// there. The CPU reference runs the scene's blurs and sharpening filters as
+/// the photo filters of the same name, so they are encoded as those.
+pub(crate) fn photo_values(filter: &SceneFilter) -> Option<Vec<f32>> {
+    let params = match *filter {
+        SceneFilter::PhotoFilter(ref params) => return encode_photo_filter(params),
+        SceneFilter::Matte { threshold, .. } => return matte_values(threshold),
+        SceneFilter::SurfaceBlur { radius, threshold } if threshold >= 0.0 => {
+            FilterParams::SurfaceBlur { radius, threshold }
+        }
+        SceneFilter::UnsharpMask {
+            amount,
+            radius,
+            threshold,
+        } => FilterParams::UnsharpMask {
+            amount,
+            radius,
+            threshold,
+        },
+        // The CPU reference rejects other radii.
+        SceneFilter::HighPass { radius } if radius > 0.0 => FilterParams::HighPass { radius },
+        SceneFilter::SmartSharpen {
+            amount,
+            radius,
+            reduce_noise,
+        } => FilterParams::SmartSharpen {
+            amount,
+            radius,
+            reduce_noise,
+        },
+        _ => return None,
+    };
+    encode_photo_filter(&params)
 }
 
 fn adjustment_class(adjustment: &Adjustment) -> Option<ColorClass> {

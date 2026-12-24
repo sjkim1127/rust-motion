@@ -29,13 +29,6 @@ pub(crate) const KERNEL_SHADOW_TINT: &str = "shadow_tint";
 pub(crate) const KERNEL_CHROMATIC_ABERRATION: &str = "chromatic_aberration";
 /// Built-in compute kernel identifier for distortion remaps (`Twirl`, `Pinch`, `Spherize`, `Ripple`).
 pub(crate) const KERNEL_DISTORT: &str = "distort";
-/// Built-in compute kernel identifier for 1D separable Gaussian blur (used by sharpen/high-pass chains).
-pub(crate) const KERNEL_GAUSSIAN_BLUR: &str = "gaussian_blur";
-/// Built-in compute kernel identifier for combining original and Gaussian-blurred textures
-/// (`UnsharpMask`, `HighPass`, `SmartSharpen`).
-pub(crate) const KERNEL_SHARPEN_COMBINE: &str = "sharpen_combine";
-/// Built-in compute kernel identifier for bilateral surface blur.
-pub(crate) const KERNEL_SURFACE_BLUR: &str = "surface_blur";
 /// Built-in compute kernel identifier for spin/zoom radial blur.
 pub(crate) const KERNEL_RADIAL_BLUR: &str = "radial_blur";
 /// Built-in compute kernel identifier for directional/camera motion blur.
@@ -67,11 +60,6 @@ pub(crate) const DISTORT_MODE_TWIRL: f32 = 0.0;
 pub(crate) const DISTORT_MODE_PINCH: f32 = 1.0;
 pub(crate) const DISTORT_MODE_SPHERIZE: f32 = 2.0;
 pub(crate) const DISTORT_MODE_RIPPLE: f32 = 3.0;
-
-/// Mode selectors passed as `params[0]` for [`KERNEL_SHARPEN_COMBINE`].
-pub(crate) const SHARPEN_MODE_UNSHARP: f32 = 0.0;
-pub(crate) const SHARPEN_MODE_HIGH_PASS: f32 = 1.0;
-pub(crate) const SHARPEN_MODE_SMART: f32 = 2.0;
 
 /// Mask mode selector passed as `params[0]` for [`KERNEL_APPLY_MASK`].
 pub(crate) const MASK_MODE_ALPHA: f32 = 0.0;

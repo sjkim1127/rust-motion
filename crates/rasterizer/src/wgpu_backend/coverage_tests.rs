@@ -1511,6 +1511,36 @@ fn gpu_fractal_noise_filter_matches_the_cpu() {
     ]);
 }
 
+/// The CPU reference runs these scene filters as photo filters, so the GPU must
+/// too, at every radius.
+#[test]
+fn gpu_scene_blurs_and_sharpens_match_the_cpu() {
+    let mut filters = vec![
+        SceneFilter::SurfaceBlur {
+            radius: 9.0,
+            threshold: 40.0,
+        },
+        SceneFilter::SurfaceBlur {
+            radius: 0.0,
+            threshold: 40.0,
+        },
+    ];
+    for radius in [0.4, 3.0, 24.0, 40.0] {
+        filters.push(SceneFilter::UnsharpMask {
+            amount: 150.0,
+            radius,
+            threshold: 3.0,
+        });
+        filters.push(SceneFilter::HighPass { radius });
+        filters.push(SceneFilter::SmartSharpen {
+            amount: 180.0,
+            radius,
+            reduce_noise: 20.0,
+        });
+    }
+    assert_full_canvas_filter_parity(filters);
+}
+
 #[test]
 fn gpu_lens_blur_matches_the_cpu_up_to_the_edges() {
     assert_full_canvas_parity(
