@@ -21,7 +21,7 @@ pub const PREVIEW_LIMITATIONS: &[&str] = &[
     "Captions are drawn as plain text without animation",
     "Exposure is applied as a 2^EV multiplier on encoded values, not in scene-linear light",
     "Audio and adjustment tracks are not represented, and media clips with speed changes, reverse or transitions are rejected",
-    "When video decoding is unavailable (for example an ffmpeg-free build or unsupported codec), affected video clips degrade to placeholders",
+    "When video decoding is unavailable (for example an unsupported codec), affected video clips degrade to placeholders",
 ];
 
 /// How much of a preview comes from real content.

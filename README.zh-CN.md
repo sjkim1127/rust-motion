@@ -55,7 +55,7 @@ Rust Motion 不是 Remotion 的即插即用替代品。两者做出了不同的�
 | 渲染 | React 渲染 DOM;无头 Chromium 捕获帧 | 场景图以原生方式光栅化(CPU,可选 GPU) |
 | 能绘制的内容 | 浏览器能绘制的一切:完整的 CSS、SVG、Canvas、Web 字体、React 库 | Scene IR 所支持的内容:形状、路径、文本、图像、视频、图层、滤镜、混合模式、Flexbox/Grid 布局 |
 | 创作方式 | TSX / React 组件 | Rust、Rhai、Python 或 WebAssembly;现有 Remotion 项目可通过可选委托桥运行 |
-| 运行时体量 | Node + Chromium | 一个原生二进制文件(FFmpeg 仅用于可选扩展格式) |
+| 运行时体量 | Node + Chromium | 一个原生二进制文件 |
 | 生态 | 庞大(Studio、Lambda、模板、社区) | 年轻且规模小 |
 
 如果你需要任意的 Web 内容或 React 生态,请选择 Remotion。如果场景可以用它的场景图表达,并且你在意内存、启动时间、确定性,或者想在一台机器上运行大量渲染,请选择 Rust Motion。现有 Remotion 项目仍可通过可选的 [Remotion 兼容桥](docs/user-guide/remotion-compat.md)几乎原样运行,该模式才需要 Node.js 与 Chromium。哪些已经测量、哪些尚未测量,参见[基准测试](#基准测试)。
@@ -78,7 +78,7 @@ Rust Motion 遵循 [SemVer 1.x](docs/specifications/stability.md)。
 
 ## 安装
 
-不需要也不使用 FFmpeg 或 FFprobe。H.264 视频(含 AAC 音频)由内置代码编码,H.264 和 HEVC MP4 文件也由内置代码解码(progressive 8-bit 4:2:0 H.264;限制见[编解码器与容器支持](docs/user-guide/media-support.md))。无损 RGBA8 RMLC 输出(`--codec lossless`、`.rmlc`)也已内置,但外部播放器尚不能读取;播放计划通过基于 [RMLC v1 规范](docs/specifications/rmlc-v1.md)的上游 FFmpeg 解复用器/解码器实现。可选的 `ffmpeg-cli` 后端已移除([ADR 0007](docs/adr/0007-remove-ffmpeg-cli.md)),不再支持 VP9、AV1、ProRes、GIF 视频输出、WebM/MKV 容器以及非 macOS 平台的 H.265 输出。参见[编解码器与容器支持](docs/user-guide/media-support.md),并可运行 `rust-motion doctor` 检查环境。
+不需要也不使用任何外部媒体工具。H.264 视频(含 AAC 音频)由内置代码编码,H.264 和 HEVC MP4 文件也由内置代码解码(progressive 8-bit 4:2:0 H.264;限制见[编解码器与容器支持](docs/user-guide/media-support.md))。无损 RGBA8 RMLC 输出(`--codec lossless`、`.rmlc`)也已内置,但外部播放器尚不能读取;播放计划通过基于 [RMLC v1 规范](docs/specifications/rmlc-v1.md)的上游 FFmpeg 解复用器/解码器实现。可选的 `ffmpeg-cli` 后端已移除([ADR 0007](docs/adr/0007-remove-ffmpeg-cli.md)),不再支持 VP9、AV1、ProRes、GIF 视频输出、WebM/MKV 容器以及非 macOS 平台的 H.265 输出。参见[编解码器与容器支持](docs/user-guide/media-support.md),并可运行 `rust-motion doctor` 检查环境。
 
 ### CLI
 
@@ -315,7 +315,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
                                      ▼  ordered frames
  ┌────────────────────────────────────────────────────────────────────────┐
  │ Encoder: built-in pure-Rust H.264 + MP4 (VideoToolbox H.264/HEVC on    │
- │ macOS); FFmpeg subprocess backend removed (ADR 0007)                   │
+ │ macOS), and RMLC lossless (.rmlc)                                      │
  │ Stills: PNG, JPEG, WebP                                                │
  └────────────────────────────────────────────────────────────────────────┘
 ```
@@ -340,7 +340,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 | [`rust-motion-media`](crates/media) | 媒体探测、样本提取、音频可视化 |
 | [`rust-motion-audio-dsp`](crates/audio-dsp) | 音频效果与动态处理 |
 | [`rust-motion-charts`](crates/charts) | 动画柱状图、折线图和饼图 |
-| [`rust-motion-renderer`](crates/renderer) | 帧到视频的编码(纯 Rust H.264;可选 FFmpeg)、静态服务器 |
+| [`rust-motion-renderer`](crates/renderer) | 帧到视频的编码(纯 Rust H.264)、静态服务器 |
 | [`rust-motion-h264enc`](crates/h264enc) / [`h264dec`](crates/h264dec) / [`hevc`](crates/hevc) | 纯 Rust H.264 编码器;H.264 与 HEVC 解码器 |
 | [`rust-motion-aacenc`](crates/aacenc) | 用于 MP4 音频的纯 Rust AAC-LC 编码器 |
 | [`rust-motion-project`](crates/project) | `.rust_motion.json` 项目 schema([格式](docs/specifications/project-format.md)) |
@@ -353,17 +353,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 
 ## 基准测试
 
-测量结果位于 [`benchmarks/`](benchmarks/),可以用其中的脚本复现。这里只引用实际测得的数据;方法和注意事项(Apple Silicon、macOS)见 [`BATTLE_REPORT.md`](benchmarks/BATTLE_REPORT.md)。
-
-| 工作负载 | Remotion | Rust Motion |
-|---|---|---|
-| 720p 弹簧场景,4 个 worker/线程 — GitHub 托管的 `ubuntu-24.04`(4 vCPU),Remotion 4.0.547 | 16.949 s | 1.288 s(≈13.16 倍快,5 次配对运行的中位数) |
-| 720p 弹簧场景,4 个 worker/线程 — Apple M4 Pro,Remotion 4.0.495(较早的测量) | 11.041 s | 2.192 s(≈5.04 倍快,3 次配对运行的中位数) |
-| 720p 弹簧场景 — 峰值 RSS | 未测量 | 143.84 MB |
-| 1080p 文本/VFX 场景(180 帧)— 渲染时间 | 未测量 | 9.683 s(≈18.6 FPS) |
-| 1080p 文本/VFX 场景 — 峰值 RSS | 未测量 | 277.77 MB |
-
-前两行是同一个工作负载(32 个矩形,预热渲染加编码),其比值强烈依赖于机器和 Remotion 版本,因此请把它视为参考,而不是通用的加速结论。第一行可以用 **Benchmark** 工作流复现。报告中的 serverless 成本数字是根据假设输入得出的模型输出,不是实测值。针对真实 Remotion 实现的 spring 内核微基准测试见 [`benchmarks/README.md`](benchmarks/README.md)。
+每个 crate 都有微基准测试(`cargo bench -p <crate> --bench micro`),**Benchmark** 工作流会比较变更前后的 `gpu_profile` 耗时。性能笔记见 [`docs/performance/`](docs/performance/),较早的测量脚本见 [`benchmarks/`](benchmarks/)。此前在这里列出的 Remotion 对比数据已随生成它们的基于 FFmpeg 的脚本一起删除。
 
 ---
 

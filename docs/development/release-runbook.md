@@ -14,7 +14,6 @@ Before initiating a release, ensure you have:
   - Rust 1.92+ (`rustc`, `cargo`)
   - `cargo-audit`
   - Python 3.10+ and `maturin >= 1.4`
-  - (No FFmpeg needed; the optional `ffmpeg-cli` backend has been removed.)
 
 ---
 

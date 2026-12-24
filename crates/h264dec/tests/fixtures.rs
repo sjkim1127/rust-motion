@@ -1,7 +1,7 @@
 //! Bit-exactness against reference YUV checksums of x264-encoded fixtures.
 //!
 //! The reference checksums in `tests/fixtures/expected.txt` are CRC-32s of the raw yuv420p output of
-//! the ffmpeg command line tool (see `tests/fixtures/gen.sh`); the tests themselves never run ffmpeg.
+//! FFmpeg, recorded once (see `tests/fixtures/README.md`); nothing runs FFmpeg.
 
 use rust_motion_bitstream::{annexb_nals, crc32};
 use rust_motion_h264dec::Decoder;

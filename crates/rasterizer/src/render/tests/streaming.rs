@@ -247,7 +247,7 @@ fn test_frame_range_streams_absolute_frames_in_order() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn native_videotoolbox_renders_h264_and_hevc_without_ffmpeg() {
+fn native_videotoolbox_renders_h264_and_hevc() {
     let temp = unique_temp_dir("vt_native_render");
     std::fs::create_dir_all(&temp).unwrap();
 

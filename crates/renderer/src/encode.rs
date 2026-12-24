@@ -1,5 +1,5 @@
 //! Video encoding — stitches rendered frame PNGs into a video file with the built-in pure-Rust
-//! H.264 encoder. FFmpeg subprocess encoding has been removed.
+//! H.264 encoder.
 
 use crate::render_frames::RenderError;
 use std::path::{Path, PathBuf};
@@ -77,10 +77,7 @@ pub async fn encode_mp4(config: &EncodeConfig) -> Result<(), RenderError> {
         return encode_h264_pure_rust(config);
     }
 
-    fallback_encode(
-        config,
-        "FFmpeg subprocess encoding has been removed; only built-in H.264 is supported",
-    )
+    fallback_encode(config, "only the built-in H.264 encoder is available")
 }
 
 /// Codec names the pure-Rust fallback can honor (it only produces H.264).
@@ -91,7 +88,7 @@ fn fallback_supports_codec(codec: &str) -> bool {
     )
 }
 
-/// Run the pure-Rust encoder after FFmpeg was unavailable, failed or not compiled in, refusing to silently
+/// Run the pure-Rust encoder for an H.264 request made under another name, refusing to silently
 /// produce a different codec than the one requested.
 fn fallback_encode(config: &EncodeConfig, reason: &str) -> Result<(), RenderError> {
     if !fallback_supports_codec(&config.codec) {
@@ -521,7 +518,7 @@ mod tests {
         let mut config = EncodeConfig::h264(&frames_dir, &output, 30.0).with_resolution(64, 64);
         config.codec = "libx265".to_string();
 
-        assert!(fallback_encode(&config, "ffmpeg missing").is_err());
+        assert!(fallback_encode(&config, "unsupported codec").is_err());
         assert!(encode_h264_pure_rust(&config).is_err());
         assert!(!output.exists());
         let _ = fs::remove_dir_all(&temp_dir);

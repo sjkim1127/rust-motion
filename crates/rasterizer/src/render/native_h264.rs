@@ -101,18 +101,15 @@ impl<'a> NativeH264FrameSink<'a> {
     ) -> Result<Self, RasterError> {
         if !matches!(config.codec, VideoCodec::H264 | VideoCodec::H265) {
             return Err(RasterError::ImageEncode(format!(
-                "the built-in encoder cannot produce {:?} output; it supports H.264 (all platforms), \
-                 H.265 (macOS VideoToolbox) in MP4, and RMLC lossless (.rmlc). FFmpeg subprocess \
-                 encoding has been removed",
+                "{:?} output is {NOT_BUILT_IN}; they write H.264 (all platforms) and H.265 (macOS \
+                 VideoToolbox) in MP4, and RMLC lossless (.rmlc)",
                 config.codec
             )));
         }
         if config.codec == VideoCodec::H265 && !is_videotoolbox_available() {
-            return Err(RasterError::ImageEncode(
-                "the built-in H.265 encoder requires Apple VideoToolbox (macOS); FFmpeg subprocess \
-                 encoding has been removed"
-                    .into(),
-            ));
+            return Err(RasterError::ImageEncode(format!(
+                "H.265 output without Apple VideoToolbox (macOS) is {NOT_BUILT_IN}"
+            )));
         }
         let container_supported = config
             .output
@@ -125,8 +122,7 @@ impl<'a> NativeH264FrameSink<'a> {
             });
         if !container_supported {
             return Err(RasterError::ImageEncode(format!(
-                "the built-in encoder only writes MP4 (.mp4, .m4v, .mov); {} is not supported \
-                 because FFmpeg subprocess encoding has been removed",
+                "{} is {NOT_BUILT_IN}; the built-in encoder only writes MP4 (.mp4, .m4v, .mov)",
                 config.output.display()
             )));
         }

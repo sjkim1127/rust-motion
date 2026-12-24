@@ -20,12 +20,6 @@ pub struct TempDirCheck {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DoctorReport {
     pub ok: bool,
-    /// Always `false` since the `ffmpeg-cli` feature has been removed. Retained for JSON
-    /// compatibility; `ffmpeg` and `ffprobe` are never executed.
-    #[serde(default)]
-    pub ffmpeg_cli: bool,
-    pub ffmpeg: ToolCheck,
-    pub ffprobe: ToolCheck,
     pub node: ToolCheck,
     pub temp_dir: TempDirCheck,
     #[serde(default)]
@@ -105,19 +99,6 @@ pub fn run_doctor() -> DoctorReport {
 
     DoctorReport {
         ok,
-        ffmpeg_cli: false,
-        ffmpeg: ToolCheck {
-            available: false,
-            path: None,
-            version: None,
-            encoders: None,
-        },
-        ffprobe: ToolCheck {
-            available: false,
-            path: None,
-            version: None,
-            encoders: None,
-        },
         node: ToolCheck {
             available: node_avail,
             path: if node_avail {

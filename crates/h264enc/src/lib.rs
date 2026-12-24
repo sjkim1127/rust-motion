@@ -336,7 +336,7 @@ fn crf_level_kbps(crf: f32, mbw: usize, mbh: usize, fps: f64) -> u32 {
 
 impl Encoder {
     /// The settings that shaped the stream, x264-style (`key=value` separated by spaces), for the
-    /// user_data_unregistered SEI: a file says how it was made (`strings`, `ffprobe -show_data`).
+    /// user_data_unregistered SEI: a file says how it was made (`strings`).
     fn options(&self) -> String {
         let c = &self.cfg;
         let rate = match c.rate {

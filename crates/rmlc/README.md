@@ -24,9 +24,8 @@ The normative bitstream and container description is
 - Decoder validates dimensions (max 8192 per side, 8K UHD total), frame count (max 1,000,000),
   payload length, Rice parameters, plane ranges and trailing padding before committing
   previous-frame state.
-- External players do not read `.rmlc` yet. The design target is an upstream FFmpeg/libavformat
-  demuxer and libavcodec decoder built from the normative spec; until then use it as a lossless
-  intermediate or archive and transcode for playback.
+- No media player reads `.rmlc`. Use it as a lossless intermediate or archive and decode it with
+  this crate, or from the normative spec.
 
 ## Verification
 

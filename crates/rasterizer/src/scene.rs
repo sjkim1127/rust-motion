@@ -661,7 +661,7 @@ pub struct AudioTrack {
     pub duration: Option<f64>,
     /// Linear gain in `0.0..=1.0`.
     pub volume: f64,
-    /// Playback speed supported by FFmpeg `atempo` (`0.5..=2.0`).
+    /// Playback speed (`0.5..=2.0`).
     pub playback_rate: f64,
     /// Repeat the source when it is shorter than the requested duration.
     pub looped: bool,

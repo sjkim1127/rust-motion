@@ -21,33 +21,6 @@ where
     })
 }
 
-/// Legacy name of [`render_to_video`], kept for source compatibility.
-pub fn render_to_ffmpeg_pipe<F, B>(
-    backend: &B,
-    config: &PipeConfig,
-    scene_fn: F,
-) -> Result<(), RasterError>
-where
-    B: RasterizerBackend + Send + Sync,
-    F: Fn(u32) -> Scene + Send + Sync,
-{
-    render_to_video(backend, config, scene_fn)
-}
-
-/// Legacy name of [`render_to_video_fallible`], kept for source compatibility.
-pub fn render_to_ffmpeg_pipe_fallible<F, B, E>(
-    backend: &B,
-    config: &PipeConfig,
-    scene_fn: F,
-) -> Result<(), RasterError>
-where
-    B: RasterizerBackend + Send + Sync,
-    F: Fn(u32) -> Result<Scene, E> + Send + Sync,
-    E: std::fmt::Display + Send,
-{
-    render_to_video_fallible(backend, config, scene_fn)
-}
-
 /// Render a bounded window of parallel frames while streaming ordered RGBA to a video encoder.
 ///
 /// # Pipeline
@@ -167,13 +140,6 @@ where
         )
     };
     if config.codec == VideoCodec::Lossless {
-        if matches!(config.encoder_backend, EncoderBackend::Ffmpeg) {
-            return Err(RasterError::Init(
-                "the built-in lossless RMLC codec cannot use the FFmpeg encoder backend; \
-                 use the native backend"
-                    .into(),
-            ));
-        }
         render_with_native_rmlc(
             backend,
             config,
@@ -189,16 +155,7 @@ where
             output_preexisted,
         )?;
     } else {
-        match config.encoder_backend {
-            EncoderBackend::Native | EncoderBackend::Auto => render_native()?,
-            EncoderBackend::Ffmpeg => {
-                return Err(RasterError::Init(
-                    "the FFmpeg encoder backend has been removed; use the built-in encoder \
-                     (`--encoder native`)."
-                        .into(),
-                ));
-            }
-        }
+        render_native()?;
     }
 
     let capabilities = backend.capabilities();
@@ -400,15 +357,6 @@ pub(super) fn remove_failed_output(path: &Path, preexisted: bool) {
     if !preexisted && path.exists() {
         let _ = std::fs::remove_file(path);
     }
-}
-
-/// Legacy name of [`render_web_to_video_fallible`], kept for source compatibility.
-pub fn render_web_to_ffmpeg_pipe_fallible(
-    backend: &crate::web_backend::BrowserFrameBackend,
-    config: &PipeConfig,
-    props: serde_json::Value,
-) -> Result<(), RasterError> {
-    render_web_to_video_fallible(backend, config, props)
 }
 
 /// Export browser-rendered frames through the shared video pipeline.

@@ -33,10 +33,9 @@ roadmap is issue #193 (an agent-first graphics and geometry engine).
 | `examples/` | Example compositions (Rhai, JSON, props files, templates) |
 | `schemas/` | JSON schemas for project and composition files |
 | `tests/visual_golden/` | Golden frames for the bundled compositions, checked by `visual.yml` |
-| `benchmarks/` | Older benchmark harnesses and results, including the Remotion comparisons; not run in CI |
+| `benchmarks/` | Older benchmark harnesses and results; not run in CI |
 | `scripts/ci/`, `scripts/release/` | CI helpers and the release preparation script |
 | `packaging/` | Homebrew formula and other packaging |
-| `contrib/` | Integrations for other projects, such as the FFmpeg patch for RMLC |
 | `docs/` | `user-guide/`, `specifications/`, `architecture/`, `adr/` (decision records), `performance/` and `development/`; [docs/README.md](docs/README.md) is the index |
 
 The crates fall into these groups:

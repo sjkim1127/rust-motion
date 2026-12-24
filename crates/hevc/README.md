@@ -11,8 +11,8 @@ the luma / chroma interpolation filter taps and the 32x32 DCT matrix) were extra
 specification text by a script that reads only the text of the ITU-T PDF (the script is not part
 of this repository); the output is `src/spec_tables.rs`. Scan orders are
 derived by the algorithms of 6.5.3-6.5.5. No code was taken or ported from FFmpeg, libde265, x265 or
-the HM reference software; ffmpeg is only used as an external test oracle and libx265 only to
-encode test clips.
+the HM reference software. The committed test clips were encoded once with libx265 and their
+reference frames were decoded once with FFmpeg.
 
 ## Status
 
@@ -81,8 +81,7 @@ bumping), `cabac`, `slicedec` (CTU syntax + reconstruction), `mvpred` (merge / A
 ## Tests
 
 `cargo test -p rust-motion-hevc` runs the unit tests, the synthetic streams and the fuzz
-regressions; it needs no ffmpeg. (The test-only `ffmpeg-cli` comparison was removed in ADR 0007.)
-synthetic streams are also compared with ffmpeg's output; CI's optional FFmpeg job enables it.
+regressions; it needs no external program.
 
 - Unit tests: CABAC engine round trip against an encoder model and context initialisation, scan
   orders, DCT matrix properties, QpC, intra predictors, transform DC / bounded-region shortcuts,

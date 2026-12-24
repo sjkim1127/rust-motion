@@ -1,6 +1,6 @@
 //! Section 10 End-to-End Unified Creative Engine Milestone Test:
 //! 3D geometry + procedural HDR landscape + PBR materials + deterministic particle
-//! simulation + 2D compositing + audio synchronization + CPU/GPU rendering + zero-FFmpeg MP4 export.
+//! simulation + 2D compositing + audio synchronization + CPU/GPU rendering + built-in MP4 export.
 
 use std::sync::Arc;
 
@@ -257,7 +257,7 @@ fn unified_3d_procedural_sim_compositing_audio_mp4_e2e() {
         volume_keyframes: Vec::new(),
     };
 
-    // Pure-Rust CPU + H.264 native MP4 export (zero FFmpeg)
+    // Pure-Rust CPU + H.264 native MP4 export
     let mut cpu_pipe = PipeConfig::new(WIDTH, HEIGHT, FPS, FRAMES, &cpu_mp4_path)
         .with_codec(VideoCodec::H264)
         .with_hw_accel(HwAccel::Disabled)

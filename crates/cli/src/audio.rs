@@ -90,7 +90,7 @@ pub(crate) fn collect_scene_audio_tracks(
                 {
                     if existing.track.volume_keyframes.is_empty() {
                         // Keyframe values are multipliers of the base volume in
-                        // the FFmpeg path. Use a unity base and record absolute
+                        // the audio mixer. Use a unity base and record absolute
                         // sampled gains so zero-to-positive changes are preserved.
                         existing
                             .track

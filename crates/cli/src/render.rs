@@ -341,7 +341,7 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
 
     let prepared = composition.prepare_with_time_events(&props, context, time_events.clone())?;
 
-    // Validate the first frame before starting FFmpeg. Dynamic compositions
+    // Validate the first frame before starting the encoder. Dynamic compositions
     // therefore report syntax, type, and API errors without creating an output.
     let first_scene = prepared.render(0)?;
     let mut audio_tracks = match prepared.audio_tracks()? {
@@ -350,7 +350,7 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
             && request.codec.still_format().is_none()
             && request.codec != RenderCodec::Gif =>
         {
-            // FFmpeg's input layout is fixed before frame rendering starts, so
+            // The output's track layout is fixed before frame rendering starts, so
             // legacy scene-derived audio must be collected across the timeline.
             // Lossless output has no audio track, so any collected track makes it
             // fail with an error instead of dropping the audio silently.

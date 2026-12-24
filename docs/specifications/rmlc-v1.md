@@ -86,17 +86,6 @@ above the bound, a truncated record, a CRC mismatch on the decoded RGBA8 bytes, 
 data after the last declared frame. A malformed frame MUST NOT leave the previous-frame reference
 state half-updated; the reference implementation keeps the previous frame only on success.
 
-### 2.3 FFmpeg mapping (non-normative)
-
-A libavformat/libavcodec integration patch is maintained in
-[`contrib/ffmpeg/`](../../contrib/ffmpeg/README.md); it is not upstreamed yet. Its mapping uses
-one `AVPacket` per frame record containing the complete record (the 12-byte frame header followed
-by the payload), so the decoder can validate the record header and CRC-32. `AV_PKT_FLAG_KEY` is
-set exactly when `frame_type == 0` (intra). The demuxer exposes the 32-byte global header as
-codec extradata, width/height and `AV_PIX_FMT_RGBA` on the stream, and timestamps in the stream
-time base `fps_den/fps_num` (one tick per frame). These mappings do not assign upstream codec or
-demuxer identifiers; those are chosen by FFmpeg if a demuxer/decoder is accepted.
-
 ## 3. Frame payload bitstream
 
 The payload is a single bitstream covering four planes in order: plane 0 = `Y`, plane 1 = `Co`,

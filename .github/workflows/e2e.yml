@@ -50,7 +50,7 @@ jobs:
       # ── 6. Verify positive outputs ────────────────────────────────────────
       - name: Verify rendered MP4 with the built-in probe
         run: |
-          # Render and probe a file outside the Rust test harness. Neither step needs FFmpeg.
+          # Render and probe a file outside the Rust test harness.
           TMPDIR=$(mktemp -d)
           ./target/debug/rust-motion render \
             --composition HelloWorld \

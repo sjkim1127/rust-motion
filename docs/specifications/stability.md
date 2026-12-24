@@ -75,7 +75,7 @@ Before any stable API is removed or replaced in future major versions:
 - **Windows**: `x86_64-pc-windows-msvc` (Windows 10+).
 
 ### 4.4 External Runtime Dependencies
-- No external program is required or used for native Rust/Rhai/Python renders. H.264 MP4 output (with AAC audio), RMLC lossless (`.rmlc`) output, H.264 and HEVC MP4 input, still images and the pure-Rust codec crates (`rust-motion-h264enc`, `rust-motion-h264dec`, `rust-motion-hevc`, `rust-motion-aacenc`, `rust-motion-apv`, `rust-motion-dng`, `rust-motion-mxf`) are all built in. The optional `ffmpeg-cli` cargo feature has been removed ([ADR 0007](../adr/0007-remove-ffmpeg-cli.md)). See [Codec and container support](../user-guide/media-support.md).
+- No external program is required or used for native Rust/Rhai/Python renders. H.264 MP4 output (with AAC audio), RMLC lossless (`.rmlc`) output, H.264 and HEVC MP4 input, still images and the pure-Rust codec crates (`rust-motion-h264enc`, `rust-motion-h264dec`, `rust-motion-hevc`, `rust-motion-aacenc`, `rust-motion-apv`, `rust-motion-dng`, `rust-motion-mxf`) are all built in. See [Codec and container support](../user-guide/media-support.md).
 - The optional Remotion compatibility bridge (`rust-motion remotion ...`) needs Node.js 18+, `@remotion/bundler` and `@remotion/renderer` installed in the user's project (plus Remotion's browser and media prerequisites). Those are not required by the default build and are not bundled with Rust Motion; see [Remotion compatibility bridge](../user-guide/remotion-compat.md).
 
 ## 5. Compatibility & Reference Matrix

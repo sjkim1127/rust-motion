@@ -1,4 +1,4 @@
-//! Ordered-frame streaming, pipe-config validation, frame scaling and FFmpeg process waiting.
+//! Ordered-frame streaming, pipe-config validation, and frame scaling.
 
 use super::*;
 

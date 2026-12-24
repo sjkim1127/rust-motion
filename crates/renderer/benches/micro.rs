@@ -5,7 +5,7 @@
 //! `encode_h264_pure_rust` pipeline (PNG decode, RGBA -> YUV 4:2:0, H.264
 //! encode, MP4 mux, file write) on 8 small synthetic frames. The frames and
 //! output live under Cargo's per-target temporary directory
-//! (`CARGO_TARGET_TMPDIR`); no FFmpeg or network is used.
+//! (`CARGO_TARGET_TMPDIR`); no external program or network is used.
 //!
 //! Run with:
 //!

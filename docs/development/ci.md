@@ -31,7 +31,7 @@ the GPU, visual, E2E, Remotion Bridge or WebAssembly jobs.
 
 | Workflow | When | What |
 |---|---|---|
-| `ci.yml` | PRs, `main` | fmt and clippy, tests of the CI scripts and a check of relative links in Markdown files (`scripts/ci/check_doc_links.py`), workspace tests on Linux, macOS and Windows, the optional FFmpeg backend, GPU backends against the CPU reference (`GPU backend (...)`, with conformance reports and a benchmark smoke run as artifacts), the Remotion compatibility bridge tests and WebAssembly |
+| `ci.yml` | PRs, `main` | fmt and clippy, tests of the CI scripts and a check of relative links in Markdown files (`scripts/ci/check_doc_links.py`), workspace tests on Linux, macOS and Windows, GPU backends against the CPU reference (`GPU backend (...)`, with conformance reports and a benchmark smoke run as artifacts), the Remotion compatibility bridge tests and WebAssembly |
 | `visual.yml` | PRs, `main` | renders 9 frames of the bundled compositions with the release CLI and compares them with the committed golden frames (`tests/compare_visual_golden.py`); the frames are uploaded only when the check fails |
 | `e2e.yml` | PRs, `main`, tags | the CLI as a subprocess, including a rendered MP4 |
 | `benchmark.yml` | manual, `bench/**` branches | `gpu_profile` A/B of the branch against a base commit; see below |

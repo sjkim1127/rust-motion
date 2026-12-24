@@ -97,7 +97,7 @@ impl GpuFallbackBreakdown {
 
 /// Monotonic timing accumulators for the native video texture path.
 ///
-/// * `video_decode_ns` covers decoded-frame cache lookup and FFmpeg decode.
+/// * `video_decode_ns` covers decoded-frame cache lookup and decode.
 /// * `texture_upload_ns` covers creation and upload of cache-miss textures to the GPU.
 /// * `gpu_submit_readback_ns` covers GPU fence synchronization wait (`Maintain::wait_for`)
 ///   plus staging buffer mapping and copy into CPU memory.

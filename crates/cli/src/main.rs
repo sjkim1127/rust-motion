@@ -118,7 +118,7 @@ async fn main() -> anyhow::Result<()> {
                     );
                 }
                 let err_str = error.to_string();
-                if err_str.contains("ffmpeg") || err_str.contains("FFmpeg") {
+                if err_str.contains(rust_motion_rasterizer::NOT_BUILT_IN) {
                     eprintln!("Error: {error}");
                     std::process::exit(EXIT_MISSING_DEPENDENCY);
                 } else if err_str.contains("timed out")
@@ -820,7 +820,6 @@ async fn main() -> anyhow::Result<()> {
                     "Native:      AVAILABLE ({})",
                     report.native_encoders.join(", ")
                 );
-                println!("FFmpeg:      removed (built-in codecs only)");
                 println!(
                     "Node.js:     {} ({})",
                     if report.node.available {

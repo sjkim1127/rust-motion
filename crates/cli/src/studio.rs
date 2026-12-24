@@ -139,7 +139,7 @@ async fn api_compositions_handler() -> impl IntoResponse {
         "hybrid_features": [
             "Pure-Rust 10x rasterization",
             "Chromium Three.js / WebGL parity",
-            "Hardware-accelerated H.264/ProRes FFmpeg encoding",
+            "Hardware-accelerated H.264 encoding",
             "Deterministic frame evaluation"
         ]
     }))

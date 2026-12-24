@@ -333,8 +333,7 @@ pub enum Commands {
         #[arg(long, value_enum, default_value_t = HwAccelArg::Auto)]
         hw_accel: HwAccelArg,
 
-        /// Video encoder backend. 'native' is the built-in encoder; 'ffmpeg' has been removed
-        /// and returns an error.
+        /// Video encoder backend. 'auto' and 'native' both use the built-in encoder.
         #[arg(long, value_enum, default_value_t = EncoderArg::Auto)]
         encoder: EncoderArg,
 
@@ -817,7 +816,6 @@ pub enum EncoderArg {
     #[default]
     Auto,
     Native,
-    Ffmpeg,
 }
 
 impl From<EncoderArg> for rust_motion_rasterizer::EncoderBackend {
@@ -825,7 +823,6 @@ impl From<EncoderArg> for rust_motion_rasterizer::EncoderBackend {
         match arg {
             EncoderArg::Auto => rust_motion_rasterizer::EncoderBackend::Auto,
             EncoderArg::Native => rust_motion_rasterizer::EncoderBackend::Native,
-            EncoderArg::Ffmpeg => rust_motion_rasterizer::EncoderBackend::Ffmpeg,
         }
     }
 }
