@@ -139,8 +139,9 @@ In Rust, `render_png(&resolved, None)` returns the PNG. `ResolvedScene::scene` i
 `Scene3D`, so you can also draw it with `render_scene3d_software`, or put it on a composition with
 `Scene3DEmitter::from_scene`. Scene documents are not placed on the MCP timeline yet.
 
-A `gltf` path given on the command line or to the studio is read from the scene file's folder or
-below it.
+A `gltf` path given on the command line or to the studio must be relative and stay inside the
+scene file's folder. A path that leaves it is refused from its text alone, before anything on disk
+is read.
 
 ### Live preview
 

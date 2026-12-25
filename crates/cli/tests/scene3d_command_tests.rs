@@ -64,6 +64,29 @@ fn an_asset_outside_the_scene_folder_is_refused() {
 }
 
 #[test]
+fn a_model_path_is_judged_by_its_text_before_the_disk_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = |path: Value| {
+        json!({"nodes": [{"id": "a", "shape": {"type": "gltf", "path": path}}]}).to_string()
+    };
+    // Neither file exists, so looking one up would say that and not name the rule.
+    for (path, rule) in [
+        (json!(dir.path().join("nowhere/model.glb")), "relative"),
+        (json!("../missing.glb"), "outside"),
+        (json!("models/../../missing.glb"), "outside"),
+    ] {
+        let output = render(dir.path(), &scene(path.clone()));
+
+        let message = stderr(&output);
+        assert_eq!(output.status.code(), Some(4), "{path}: {message}");
+        assert!(
+            message.contains("[asset]") && message.contains(rule),
+            "{path}: {message}"
+        );
+    }
+}
+
+#[test]
 fn json_mode_reports_the_picture_and_the_error_as_json() {
     let dir = tempfile::tempdir().unwrap();
     let run = |scene: &str| {

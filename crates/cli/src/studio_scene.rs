@@ -1,7 +1,7 @@
 //! The studio's view of a 3D scene file: read it again and again, draw what changed, and tell the
 //! open pages.
 
-use crate::scene3d::{draw_scene, scene_folder};
+use crate::scene3d::{draw_scene, model_path, scene_folder};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::http::{header, StatusCode};
@@ -104,7 +104,7 @@ impl SceneWatcher {
                 .nodes
                 .iter()
                 .filter_map(|node| match &node.shape {
-                    ShapeSpec::Gltf { path } => Some(scene_folder(&self.path).join(path)),
+                    ShapeSpec::Gltf { path } => model_path(scene_folder(&self.path), path).ok(),
                     _ => None,
                 })
                 .map(|model| {
@@ -381,6 +381,29 @@ mod tests {
             "meshes": [ { "primitives": [ { "attributes": { "POSITION": 0 } } ] } ]
         })
         .to_string()
+    }
+
+    #[test]
+    fn a_model_outside_the_folder_is_not_looked_at() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("shot")).unwrap();
+        let file = dir.path().join("shot/scene.json");
+        let outside = dir.path().join("growing.log");
+        let text = json!({
+            "nodes": [ { "id": "a", "shape": { "type": "gltf", "path": "../growing.log" } } ]
+        });
+        write(&file, &text.to_string());
+        write(&outside, "a");
+        let mut watcher = SceneWatcher::new(&file);
+        assert!(watcher.poll().is_none());
+
+        // It grows between the two looks: a watcher that followed it would never see the same
+        // thing twice, and so would never report the error.
+        write(&outside, "aa");
+        let view = watcher.poll().expect("the error");
+
+        let error = view.error.as_deref().expect("an error");
+        assert!(error.starts_with("[asset]"), "{error}");
     }
 
     #[test]
