@@ -59,7 +59,7 @@ impl GifFrameCache {
 
         // Fast path: already cached
         {
-            let guard = self.inner.read().unwrap();
+            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
             if let Some(frames) = guard.get(&key) {
                 return Ok(Arc::clone(frames));
             }
@@ -86,7 +86,10 @@ impl GifFrameCache {
         }
 
         let frames = Arc::new(frames);
-        self.inner.write().unwrap().insert(key, Arc::clone(&frames));
+        self.inner
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, Arc::clone(&frames));
         Ok(frames)
     }
 
@@ -244,5 +247,20 @@ mod tests {
                 .map(|(i, _)| i),
             None
         );
+    }
+
+    #[test]
+    fn gif_cache_recovers_from_poisoned_lock() {
+        let cache = Arc::new(GifFrameCache::new());
+        let cache_clone = Arc::clone(&cache);
+        let _ = std::thread::spawn(move || {
+            let _guard = cache_clone.inner.write().unwrap();
+            panic!("poison gif cache lock");
+        })
+        .join();
+        assert!(cache.inner.is_poisoned());
+        let policy = crate::security::MediaSecurityPolicy::Permissive;
+        let err = cache.load_frames_with_policy("/nonexistent/path.gif", &policy);
+        assert!(err.is_err());
     }
 }

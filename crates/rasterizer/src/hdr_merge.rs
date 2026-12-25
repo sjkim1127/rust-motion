@@ -74,7 +74,12 @@ impl HdrRadiance {
     ///
     /// `operator`: `"reinhard"` (Extended Reinhard with white-point) or `"aces"` (ACES Filmic RRT+ODT).
     pub fn tonemap(&self, operator: &str, exposure_bias: f32) -> Pixmap {
-        let mut pixmap = Pixmap::new(self.width, self.height).unwrap();
+        let Some(mut pixmap) = Pixmap::new(self.width.max(1), self.height.max(1)) else {
+            return Pixmap::new(1, 1).expect("1x1 pixmap allocation");
+        };
+        if self.width == 0 || self.height == 0 || self.data.is_empty() {
+            return pixmap;
+        }
         let scale = 2f32.powf(exposure_bias);
 
         // Compute maximum luminance for Extended Reinhard white point
@@ -344,4 +349,15 @@ pub fn merge_brackets(
     }
 
     Ok(radiance)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hdr_radiance_tonemap_handles_zero_dimensions() {
+        let out = HdrRadiance::new(0, 0).tonemap("aces", 0.0);
+        assert_eq!((out.width(), out.height()), (1, 1));
+    }
 }

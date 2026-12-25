@@ -98,7 +98,10 @@ pub(crate) fn render_node(
             };
 
             let path = if *corner_radius > 0.0 {
-                build_rounded_rect(*x, *y, *w, *h, *corner_radius)
+                let Some(p) = build_rounded_rect(*x, *y, *w, *h, *corner_radius) else {
+                    return Ok(());
+                };
+                p
             } else {
                 PathBuilder::from_rect(rect)
             };
@@ -132,7 +135,9 @@ pub(crate) fn render_node(
             stroke,
             stroke_width,
         } => {
-            let path = build_circle(*cx, *cy, *r);
+            let Some(path) = build_circle(*cx, *cy, *r) else {
+                return Ok(());
+            };
 
             let mut paint = Paint::default();
             paint.set_color(apply_opacity(*fill, opacity));
@@ -433,7 +438,9 @@ pub(crate) fn render_node(
                 return Ok(());
             }
 
-            let path = build_circle(*cx, *cy, *r);
+            let Some(path) = build_circle(*cx, *cy, *r) else {
+                return Ok(());
+            };
 
             let sk_stops: Vec<tiny_skia::GradientStop> = stops
                 .iter()
@@ -1154,7 +1161,12 @@ pub(crate) fn render_clip_mask(
                 });
             };
             if *corner_radius > 0.0 {
-                build_rounded_rect(*x, *y, *w, *h, *corner_radius)
+                let Some(p) = build_rounded_rect(*x, *y, *w, *h, *corner_radius) else {
+                    return Mask::new(width, height).ok_or_else(|| {
+                        RasterError::Scene("failed to allocate empty clip mask".into())
+                    });
+                };
+                p
             } else {
                 PathBuilder::from_rect(rect)
             }
