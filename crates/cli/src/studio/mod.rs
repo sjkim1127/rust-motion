@@ -642,7 +642,7 @@ async fn embedded_studio_html(State(state): State<StudioState>) -> Html<String> 
     </div>
   </main>
   <script>
-    const ws = new WebSocket(`ws://${{location.host}}/ws`);
+    let ws;
     const img = document.getElementById('preview-image');
     const scrubber = document.getElementById('scrubber');
     const counter = document.getElementById('frame-counter');
@@ -651,22 +651,28 @@ async fn embedded_studio_html(State(state): State<StudioState>) -> Html<String> 
     const playBtn = document.getElementById('play-btn');
     let maxFrame = {max_frame};
     let timer = null;
-    ws.onmessage = (e) => {{
-      const msg = JSON.parse(e.data);
-      if (msg.type === 'frame' && msg.data) {{
-        img.src = 'data:image/png;base64,' + msg.data;
-        counter.textContent = `Frame: ${{msg.frame}} / ${{maxFrame}}`;
-        scrubber.value = msg.frame;
-      }} else if (msg.type === 'scene') {{
-        // The studio was restarted on a 3D scene document.
-        location.reload();
-      }} else if (msg.type === 'project_updated') {{
-        revEl.textContent = `rev ${{msg.revision}}${{msg.dirty ? ' *' : ''}}`;
-        maxFrame = Math.max(0, (msg.project?.settings?.duration || 1) - 1);
-        scrubber.max = maxFrame;
-        projectEl.textContent = JSON.stringify(msg.project, null, 2);
-      }}
-    }};
+    // A studio that is restarted is heard from only over a new socket.
+    function connect() {{
+      ws = new WebSocket(`ws://${{location.host}}/ws`);
+      ws.onmessage = (e) => {{
+        const msg = JSON.parse(e.data);
+        if (msg.type === 'frame' && msg.data) {{
+          img.src = 'data:image/png;base64,' + msg.data;
+          counter.textContent = `Frame: ${{msg.frame}} / ${{maxFrame}}`;
+          scrubber.value = msg.frame;
+        }} else if (msg.type === 'scene') {{
+          // The studio was restarted on a 3D scene document.
+          location.reload();
+        }} else if (msg.type === 'project_updated') {{
+          revEl.textContent = `rev ${{msg.revision}}${{msg.dirty ? ' *' : ''}}`;
+          maxFrame = Math.max(0, (msg.project?.settings?.duration || 1) - 1);
+          scrubber.max = maxFrame;
+          projectEl.textContent = JSON.stringify(msg.project, null, 2);
+        }}
+      }};
+      ws.onclose = () => setTimeout(connect, 1000);
+    }}
+    connect();
     scrubber.addEventListener('input', (e) => {{
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({{ type: 'seek', frame: Number(e.target.value) }}));
     }});

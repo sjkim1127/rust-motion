@@ -218,6 +218,10 @@ async fn each_page_reloads_when_the_studio_changed_mode() {
             .unwrap();
         assert!(page.contains(other), "{other}");
         assert!(page.contains("location.reload()"), "{other}");
+        // Only a page that connects again hears from a restarted studio.
+        for reconnect in ["function connect()", "setTimeout(connect, 1000)"] {
+            assert!(page.contains(reconnect), "{other}: {reconnect}");
+        }
     }
 }
 
