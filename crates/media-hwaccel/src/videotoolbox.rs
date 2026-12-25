@@ -1948,8 +1948,7 @@ fn copy_premultiplied_rgba_to_bgra(rgba: &[u8], dst: &mut [u8], w: usize, h: usi
 /// The whole 16-pixel blocks of [`copy_premultiplied_rgba_to_bgra`] for one row; returns the
 /// number of bytes written.
 ///
-/// A table lookup per 16 bytes: `vld4q_u8`/`vst4q_u8` with a constant alpha plane measured
-/// half as fast on Apple Silicon.
+/// One table lookup per 16 bytes.
 #[cfg(target_arch = "aarch64")]
 fn swizzle_opaque_neon(src: &[u8], dst: &mut [u8]) -> usize {
     use std::arch::aarch64::{
