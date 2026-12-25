@@ -396,11 +396,12 @@ Lets an agent edit a project file over the [Model Context Protocol](https://mode
 rust-motion mcp --project video.rust_motion.json [--port 1421] [--open]
 ```
 
-An MCP client starts this command and talks to it: MCP is read from stdin and written to stdout, and the process ends when stdin closes, which discards unsaved edits. The same process runs the [`studio`](#312-studio) server on the same editing session, so every edit of the agent reaches connected browsers like any other edit, and the agent sees the edits and undos made in the browser.
+An MCP client starts this command and talks to it: MCP is read from stdin and written to stdout, and the process ends when stdin closes. The same process runs the [`studio`](#312-studio) server on the same editing session, so every edit of the agent reaches connected browsers like any other edit, and the agent sees the edits and undos made in the browser.
 
 - `--project` has to exist and be a valid project. The smallest one is below.
 - The preview is at `http://127.0.0.1:<port>`. Without `--port` the system picks a free port. The address is printed on stderr and returned by `project_get`; `--open` opens it in your browser.
-- The preview server is the studio's, with its [HTTP](#rest-endpoints) and [WebSocket](#websocket-ws) API, [trust model](#trust-model) and [limits](#limits). It always serves the built-in page. It has no authentication: any process on the machine can read, edit and save the project.
+- The preview server is the studio's, with its [HTTP](#rest-endpoints) and [WebSocket](#websocket-ws) API, [trust model](#trust-model) and [limits](#limits). It always serves the built-in page, which says when it has lost the server. It has no authentication: any process on the machine can read, edit and save the project.
+- A line on stdin may be at most 9 MiB, like an HTTP body. A longer one, or one that is not UTF-8, is answered with an error and the server goes on.
 
 ```json
 {
@@ -435,13 +436,26 @@ claude mcp add rust-motion -- rust-motion mcp --project /absolute/path/video.rus
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `project_get` | | `revision`, `dirty`, `can_undo`, `can_redo`, the project and its file path, `preview_url`, the built-in composition IDs |
+| `project_get` | | `revision`, `dirty`, `can_undo`, `can_redo`, the project and its file path, `preview_url`, `compositions`: each built-in one with the `name`, `type` and `default` of its props |
 | `project_edit` | `ops`, `expected_revision` | The new `revision` and state, without the project |
 | `project_undo`, `project_redo` | `expected_revision` | As `project_edit` |
 | `project_save` | `expected_revision`, `force` | `path`, `revision` |
 | `preview_frame` | `frame` (default 0), `max_side` (64 to 4096, default 1280) | A PNG image of the frame, with its `revision` and size |
 
-Only `ops` is required. The operations, their atomicity, `expected_revision` and saving are those of the [studio](#operations). `project_save` writes the `--project` file and no other; `force` overwrites a file that changed on disk, which discards those changes.
+Only `ops` is required. The operations, their atomicity, `expected_revision` and saving are those of the [studio](#operations). `project_save` writes the `--project` file and no other; `force` overwrites a file that changed on disk, which discards those changes. A composition ignores a prop it does not have, and takes its default for a value it cannot use. A `color` is `#rrggbb` or `#rrggbbaa`.
+
+#### Editing at the same time
+
+You can edit in the browser, or through the API, while the agent works. So that the agent does not take back, or replace wholesale, a change it has not been shown, these calls fail with `conflict` when they have no `expected_revision` and someone else has changed the project since the agent's last `project_get` (its own edits on top of what it has been shown do not count):
+
+- `project_undo` and `project_redo`,
+- a `project_edit` with `replace_project`, `set_props`, or `update_clip` with `props`.
+
+The agent has to call `project_get` again; a preview does not count, because a picture does not show what is in the project. Other operations apply on top of your changes, and one that sets or removes the very thing you changed still does so. Undo takes back the newest change, whoever made it: once the agent has read yours, it can undo it.
+
+#### Unsaved edits
+
+When the process ends with edits that the project file does not hold, yours included, they are written to a new file beside it, `video.unsaved.rust_motion.json` for `video.rust_motion.json` (`unsaved-2`, `unsaved-3` and so on if that exists), and its path is printed on stderr. No file is overwritten and the project file is not touched. This happens when stdin closes and on `SIGINT` or `SIGTERM` (Ctrl+C on Windows), but not if the process is killed. Open the file with `--project`, or copy what you want from it.
 
 `preview_frame` draws what the browser shows: built-in compositions, on the CPU reference renderer, without reading asset files. Once a project has tracks, frames are drawn from the clips, not from the project's `composition` and `props`. A picture with a side longer than `max_side` is scaled down.
 

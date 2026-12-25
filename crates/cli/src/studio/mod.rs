@@ -561,6 +561,8 @@ async fn embedded_studio_html(State(state): State<StudioState>) -> Html<String> 
     input[type=range] {{ width:100%; accent-color:var(--accent); }}
     .sidebar {{ width:320px; border-left:1px solid var(--border); background:var(--panel); padding:16px; display:flex; flex-direction:column; gap:12px; overflow:auto; }}
     pre {{ background:#090b12; border:1px solid var(--border); border-radius:6px; padding:8px; font-size:0.72rem; color:#cbd5e1; overflow:auto; max-height:360px; }}
+    #lost {{ background:#7f1d1d; color:#fee2e2; padding:8px 18px; font-size:0.85rem; }}
+    button:disabled, input:disabled {{ opacity:0.4; cursor:default; }}
   </style>
 </head>
 <body>
@@ -568,6 +570,7 @@ async fn embedded_studio_html(State(state): State<StudioState>) -> Html<String> 
     <b>Rust Motion Studio · Live Edit API</b>
     <span id="rev" style="font-size:0.8rem;color:var(--muted);">rev 0</span>
   </header>
+  <div id="lost" role="alert" hidden>The connection to the server is lost. What is shown may be out of date, and nothing done here reaches the project. Once the server runs again, open the address it gives.</div>
   <main>
     <div class="viewport">
       <img id="preview-image" src="/api/frame?frame=0" alt="Preview"/>
@@ -598,6 +601,13 @@ async fn embedded_studio_html(State(state): State<StudioState>) -> Html<String> 
     const playBtn = document.getElementById('play-btn');
     let maxFrame = {max_frame};
     let timer = null;
+    ws.onclose = () => {{
+      clearInterval(timer);
+      timer = null;
+      playBtn.textContent = '▶ Play';
+      document.querySelectorAll('button, input').forEach((control) => control.disabled = true);
+      document.getElementById('lost').hidden = false;
+    }};
     ws.onmessage = (e) => {{
       const msg = JSON.parse(e.data);
       if (msg.type === 'frame' && msg.data) {{

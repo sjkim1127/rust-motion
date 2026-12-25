@@ -22,7 +22,20 @@ use tools::{execute_tool, get_tools};
 
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
 
+/// The reply to a line that cannot be read as JSON.
+fn parse_error(reason: &dyn std::fmt::Display) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": Value::Null,
+        "error": { "code": -32700, "message": format!("Parse error: {reason}") }
+    })
+    .to_string()
+}
+
 /// Core MCP Server state and request dispatcher.
+///
+/// [`McpServer::run_stdio`] answers a line longer than 9 MiB with an invalid request error,
+/// without holding it.
 pub struct McpServer<P = Arc<Mutex<McpSession>>> {
     /// What provides the tools: the editing session, unless the server was made
     /// [with another provider](McpServer::with_provider).
@@ -67,22 +80,16 @@ impl<P: ToolProvider> McpServer<P> {
 
         let parsed: Value = match serde_json::from_str(trimmed) {
             Ok(v) => v,
-            Err(e) => {
-                let err_resp = json!({
-                    "jsonrpc": "2.0",
-                    "id": Value::Null,
-                    "error": { "code": -32700, "message": format!("Parse error: {e}") }
-                });
-                return Some(err_resp.to_string());
-            }
+            Err(e) => return Some(parse_error(&e)),
         };
 
         let id = parsed.get("id").cloned();
         let method = parsed.get("method").and_then(|v| v.as_str()).unwrap_or("");
         let params = parsed.get("params").cloned().unwrap_or(json!({}));
 
-        // Notifications without id don't produce responses
-        let is_notification = id.is_none();
+        // A notification, which has a method and no id, is never answered, not even to say
+        // that it was not understood.
+        let is_notification = id.is_none() && parsed.get("method").is_some_and(Value::is_string);
 
         let response = match method {
             "initialize" => {
@@ -153,7 +160,7 @@ impl<P: ToolProvider> McpServer<P> {
                             "id": id.unwrap_or(Value::Null),
                             "error": { "code": -32602, "message": format!("Resource '{uri}' not found") }
                         });
-                        return Some(err_resp.to_string());
+                        return (!is_notification).then(|| err_resp.to_string());
                     }
                 }
             }
@@ -163,7 +170,7 @@ impl<P: ToolProvider> McpServer<P> {
                     "id": id.unwrap_or(Value::Null),
                     "error": { "code": -32601, "message": format!("Method '{other}' not found") }
                 });
-                return Some(err_resp.to_string());
+                return (!is_notification).then(|| err_resp.to_string());
             }
         };
 
@@ -180,14 +187,47 @@ impl<P: ToolProvider> McpServer<P> {
     }
 
     /// Run stdio JSON-RPC loop reading from `reader` and writing to `writer`.
+    ///
+    /// A line that is not UTF-8 is answered with a parse error, like any other line that is not
+    /// JSON, and the loop goes on.
+    ///
+    /// # Errors
+    ///
+    /// Only reading or writing ends the loop with an error.
     pub fn run_stdio<R: BufRead, W: Write>(
         &mut self,
         mut reader: R,
         mut writer: W,
     ) -> std::io::Result<()> {
-        let mut line = String::new();
-        while reader.read_line(&mut line)? > 0 {
-            if let Some(resp) = self.handle_message(&line) {
+        // The studio's limit on an HTTP request.
+        const MAX_LINE_BYTES: usize = 9 << 20;
+        let mut line = Vec::new();
+        // One byte more than a line may have, to tell a line that is too long from one that is
+        // not; its newline is that byte when it is exactly as long as it may be.
+        let limit = MAX_LINE_BYTES as u64 + 1;
+        while std::io::Read::take(&mut reader, limit).read_until(b'\n', &mut line)? > 0 {
+            let response = if line.len() > MAX_LINE_BYTES && !line.ends_with(b"\n") {
+                reader.skip_until(b'\n')?;
+                Some(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": Value::Null,
+                        "error": {
+                            "code": -32600,
+                            "message": format!(
+                                "Invalid Request: a message is at most {MAX_LINE_BYTES} bytes"
+                            )
+                        }
+                    })
+                    .to_string(),
+                )
+            } else {
+                match std::str::from_utf8(&line) {
+                    Ok(text) => self.handle_message(text),
+                    Err(error) => Some(parse_error(&error)),
+                }
+            };
+            if let Some(resp) = response {
                 writeln!(writer, "{resp}")?;
                 writer.flush()?;
             }

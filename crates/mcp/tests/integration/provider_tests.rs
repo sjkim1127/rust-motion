@@ -17,11 +17,11 @@ impl ToolProvider for Echo {
     }
 
     fn tools(&self) -> Vec<ToolDef> {
-        vec![ToolDef {
-            name: "echo",
-            description: "Give back the arguments.",
-            input_schema: json!({ "type": "object" }),
-        }]
+        vec![ToolDef::new(
+            "echo",
+            "Give back the arguments.",
+            json!({ "type": "object" }),
+        )]
     }
 
     fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, String> {

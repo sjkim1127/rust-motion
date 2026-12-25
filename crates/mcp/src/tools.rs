@@ -9,11 +9,44 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
 /// Metadata describing an MCP tool.
+///
+/// MCP can say more about a tool than this, so it is built with [`ToolDef::new`],
+///
+/// ```
+/// use rust_motion_mcp::tools::ToolDef;
+///
+/// let tool = ToolDef::new("echo", "Give back the arguments.", serde_json::json!({}));
+/// assert_eq!(tool.name, "echo");
+/// ```
+///
+/// and not from its fields, which may gain others:
+///
+/// ```compile_fail,E0639
+/// use rust_motion_mcp::tools::ToolDef;
+///
+/// let tool = ToolDef {
+///     name: "echo",
+///     description: "Give back the arguments.",
+///     input_schema: serde_json::json!({}),
+/// };
+/// ```
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ToolDef {
     pub name: &'static str,
     pub description: &'static str,
     pub input_schema: Value,
+}
+
+impl ToolDef {
+    /// A tool by its name, what an agent is told about it and the JSON Schema of its arguments.
+    pub fn new(name: &'static str, description: &'static str, input_schema: Value) -> Self {
+        Self {
+            name,
+            description,
+            input_schema,
+        }
+    }
 }
 
 /// Returned by `render_composition`, which is not connected to the renderer yet.

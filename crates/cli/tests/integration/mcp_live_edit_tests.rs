@@ -57,6 +57,7 @@ struct Mcp {
     stdin: Option<ChildStdin>,
     lines: Receiver<String>,
     stderr: Arc<Mutex<String>>,
+    stderr_reader: Option<thread::JoinHandle<()>>,
     next_id: u64,
 }
 
@@ -86,7 +87,7 @@ impl Mcp {
         let mut error_output = child.stderr.take().unwrap();
         let stderr = Arc::new(Mutex::new(String::new()));
         let collected = Arc::clone(&stderr);
-        thread::spawn(move || {
+        let stderr_reader = thread::spawn(move || {
             let mut chunk = [0; 4096];
             while let Ok(read @ 1..) = error_output.read(&mut chunk) {
                 collected
@@ -100,6 +101,7 @@ impl Mcp {
             stdin,
             lines,
             stderr,
+            stderr_reader: Some(stderr_reader),
             next_id: 0,
         }
     }
@@ -109,8 +111,12 @@ impl Mcp {
     }
 
     fn send_line(&mut self, line: &str) {
+        self.send_bytes(format!("{line}\n").as_bytes());
+    }
+
+    fn send_bytes(&mut self, bytes: &[u8]) {
         let stdin = self.stdin.as_mut().expect("stdin is open");
-        writeln!(stdin, "{line}").expect("the server reads stdin");
+        stdin.write_all(bytes).expect("the server reads stdin");
         stdin.flush().unwrap();
     }
 
@@ -202,13 +208,23 @@ impl Mcp {
     }
 
     /// Close stdin, then check that the process succeeds and wrote nothing but JSON-RPC.
-    fn finish(mut self) {
+    /// Returns all it wrote to stderr.
+    fn finish(mut self) -> String {
         drop(self.stdin.take());
+        self.ended()
+    }
+
+    /// The same checks for a process that was made to end some other way.
+    fn ended(mut self) -> String {
         let status = self.wait();
         assert!(status.success(), "{status}; stderr:\n{}", self.stderr());
         while let Ok(line) = self.lines.recv_timeout(TIMEOUT) {
             json_rpc(&line);
         }
+        if let Some(reader) = self.stderr_reader.take() {
+            reader.join().expect("stderr is read");
+        }
+        self.stderr()
     }
 }
 
@@ -258,6 +274,23 @@ where
     .expect("no project_updated")
 }
 
+/// The arguments of `project_edit` that set the title.
+fn title(title: &str) -> Value {
+    json!({ "ops": [{ "op": "patch_props", "patch": { "title": title } }] })
+}
+
+/// Change the project as the person in the browser does.
+async fn in_the_browser(url: &str, action: &str, body: Value) {
+    let response = reqwest::Client::new()
+        .post(format!("{url}/api/project/{action}"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    assert!(status.is_success(), "{action}: {status}");
+}
+
 async fn http_project(url: &str) -> Value {
     reqwest::get(format!("{url}/api/project"))
         .await
@@ -283,6 +316,7 @@ fn initialize_and_tool_list() {
         "project_edit",
         "preview_frame",
         "project_save",
+        "expected_revision",
     ] {
         assert!(instructions.contains(word), "{word}: {instructions}");
     }
@@ -432,7 +466,8 @@ async fn an_edit_made_over_mcp_reaches_the_browser() {
     assert!(state["compositions"]
         .as_array()
         .unwrap()
-        .contains(&json!("HelloWorld")));
+        .iter()
+        .any(|composition| composition["id"] == "HelloWorld"));
     let url = state["preview_url"].as_str().unwrap().to_string();
     assert!(url.starts_with("http://127.0.0.1:"), "{url}");
     let deadline = Instant::now() + TIMEOUT;
@@ -511,8 +546,6 @@ async fn undo_redo_and_save() {
     let nothing = mcp.fail("project_redo", json!({}));
     assert!(nothing.contains("[nothing_to_redo]"), "{nothing}");
 
-    let title =
-        |title: &str| json!({ "ops": [{ "op": "patch_props", "patch": { "title": title } }] });
     assert_eq!(mcp.ok("project_edit", title("One"))["revision"], 1);
     assert_eq!(next_update(&mut browser).await["revision"], 1);
 
@@ -545,6 +578,7 @@ async fn undo_redo_and_save() {
     mcp.ok("project_edit", title("Two"));
     let refused = mcp.fail("project_save", json!({}));
     assert!(refused.contains("[file_changed]"), "{refused}");
+    assert!(refused.contains("ask the person"), "{refused}");
     assert_eq!(Project::load(&project).unwrap().props["title"], "Theirs");
 
     // Saving elsewhere is not possible: only the launch file is written.
@@ -783,5 +817,266 @@ fn open_starts_a_browser_that_cannot_touch_the_protocol() {
     }
     // It was given the URL, and read nothing from stdin.
     assert_eq!(std::fs::read_to_string(&opened).unwrap(), format!("{url};"));
+    mcp.finish();
+}
+
+/// Undo takes back the newest change, whoever made it, and a later edit drops what was taken
+/// back for good. So an agent may not undo what it has not been shown.
+#[tokio::test]
+async fn undo_and_redo_leave_changes_the_agent_has_not_seen() {
+    let (_dir, project) = project_dir();
+    let mut mcp = Mcp::start(&project);
+    let url = mcp.url();
+    mcp.ok("project_edit", title("Agent"));
+    let subtitle = json!({ "ops": [{ "op": "patch_props", "patch": { "subtitle": "Person" } }] });
+    in_the_browser(&url, "ops", subtitle).await;
+
+    let refused = mcp.fail("project_undo", json!({}));
+    assert!(
+        refused.contains("[conflict]") && refused.contains("project_get"),
+        "{refused}"
+    );
+    let state = http_project(&url).await;
+    assert_eq!(state["revision"], 2);
+    assert_eq!(state["project"]["props"]["subtitle"], "Person");
+
+    // Having read the change, the agent may take it back.
+    mcp.ok("project_get", json!({}));
+    assert_eq!(mcp.ok("project_undo", json!({}))["revision"], 3);
+
+    in_the_browser(&url, "undo", json!({})).await;
+    let refused = mcp.fail("project_redo", json!({}));
+    assert!(refused.contains("[conflict]"), "{refused}");
+    assert_eq!(http_project(&url).await["revision"], 4);
+
+    // Naming the revision is a choice made knowingly.
+    mcp.ok("project_redo", json!({ "expected_revision": 4 }));
+    mcp.ok("project_undo", json!({}));
+    mcp.finish();
+}
+
+#[tokio::test]
+async fn replacements_built_on_a_stale_read_are_refused() {
+    let (_dir, project) = project_dir();
+    let mut mcp = Mcp::start(&project);
+    let url = mcp.url();
+    let clip =
+        json!({ "id": "c", "composition": "HelloWorld", "start": 0, "duration": 30, "props": {} });
+    mcp.ok(
+        "project_edit",
+        json!({ "ops": [
+            { "op": "add_track", "id": "v" },
+            { "op": "add_clip", "track_id": "v", "clip": clip },
+        ] }),
+    );
+    let stale = mcp.ok("project_get", json!({}))["project"].clone();
+    let subtitle = json!({ "ops": [{ "op": "patch_props", "patch": { "subtitle": "Person" } }] });
+    in_the_browser(&url, "ops", subtitle).await;
+
+    let replacements = [
+        json!({ "op": "replace_project", "project": stale }),
+        json!({ "op": "set_props", "props": { "title": "Agent" } }),
+        json!({ "op": "update_clip", "track_id": "v", "clip_id": "c", "props": {} }),
+    ];
+    let all_refused = |mcp: &mut Mcp| {
+        for replacement in &replacements {
+            let batch = json!({ "ops": [{ "op": "add_track", "id": "never" }, replacement] });
+            let refused = mcp.fail("project_edit", batch);
+            assert!(refused.contains("[conflict]"), "{replacement}: {refused}");
+        }
+    };
+    all_refused(&mut mcp);
+    assert_eq!(http_project(&url).await["revision"], 2);
+
+    // A change that replaces nothing applies, and does not count as reading the person's.
+    mcp.ok(
+        "project_edit",
+        json!({ "ops": [{ "op": "add_track", "id": "late" }] }),
+    );
+    all_refused(&mut mcp);
+    // Nor does a picture, which does not show what is in the project.
+    mcp.preview(json!({}));
+    all_refused(&mut mcp);
+    let state = http_project(&url).await;
+    assert_eq!(state["revision"], 3);
+    assert_eq!(state["project"]["props"]["subtitle"], "Person");
+
+    mcp.ok("project_get", json!({}));
+    for replacement in &replacements[1..] {
+        mcp.ok("project_edit", json!({ "ops": [replacement] }));
+    }
+    mcp.finish();
+}
+
+#[test]
+fn a_line_that_is_not_utf8_is_answered_and_the_session_goes_on() {
+    let (_dir, project) = project_dir();
+    let mut mcp = Mcp::start(&project);
+    mcp.ok("project_edit", title("Kept"));
+    mcp.send_bytes(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\",\"x\":\"\xff\"}\n");
+    let reply = mcp.read_reply();
+    assert_eq!(reply["error"]["code"], -32700, "{reply}");
+    let state = mcp.ok("project_get", json!({}));
+    assert_eq!(state["project"]["props"]["title"], "Kept");
+    mcp.finish();
+}
+
+#[test]
+fn an_overlong_line_is_refused_and_the_session_goes_on() {
+    let (_dir, project) = project_dir();
+    let mut mcp = Mcp::start(&project);
+    let ping = |length: usize| {
+        let padding = "a".repeat(length);
+        format!(r#"{{"jsonrpc":"2.0","id":1,"method":"ping","params":{{"x":"{padding}"}}}}"#)
+    };
+    // As much as the HTTP API takes for a project.
+    mcp.send_line(&ping(8 << 20));
+    let reply = mcp.read_reply();
+    assert!(reply["result"].is_object(), "{}", reply["error"]);
+
+    mcp.send_line(&ping(10 << 20));
+    let reply = mcp.read_reply();
+    assert_eq!(reply["error"]["code"], -32600, "{}", reply["result"]);
+    assert_eq!(reply["id"], Value::Null);
+    assert!(mcp.request("ping", json!({}))["result"].is_object());
+    mcp.finish();
+}
+
+#[test]
+fn notifications_are_not_answered() {
+    let (_dir, project) = project_dir();
+    let mut mcp = Mcp::start(&project);
+    for (method, params) in [
+        ("notifications/cancelled", json!({ "requestId": 1 })),
+        ("notifications/roots/list_changed", json!({})),
+        ("notifications/progress", json!({ "progress": 1 })),
+        ("no/such/notification", json!({})),
+        ("resources/read", json!({ "uri": "motion://project" })),
+    ] {
+        mcp.send_line(&json!({ "jsonrpc": "2.0", "method": method, "params": params }).to_string());
+    }
+    // The next line on stdout answers this request.
+    assert!(mcp.request("ping", json!({}))["result"].is_object());
+    mcp.finish();
+}
+
+/// The files of a directory, by name.
+fn files(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn unsaved_edits_go_to_a_new_file_beside_the_project() {
+    let (dir, project) = project_dir();
+
+    // Nothing is left unsaved: untouched, saved, or edited and undone.
+    Mcp::start(&project).finish();
+    let mut mcp = Mcp::start(&project);
+    mcp.ok("project_edit", title("Saved"));
+    mcp.ok("project_save", json!({}));
+    mcp.finish();
+    let mut mcp = Mcp::start(&project);
+    mcp.ok("project_edit", title("Undone"));
+    mcp.ok("project_undo", json!({}));
+    mcp.finish();
+    assert_eq!(files(dir.path()), ["live.rust_motion.json"]);
+
+    let before = std::fs::read(&project).unwrap();
+    for (round, name) in [
+        (1, "live.unsaved.rust_motion.json"),
+        (2, "live.unsaved-2.rust_motion.json"),
+    ] {
+        let mut mcp = Mcp::start(&project);
+        let url = mcp.url();
+        mcp.ok("project_edit", title(&format!("Agent {round}")));
+        let subtitle = format!("Person {round}");
+        let edit = json!({ "ops": [{ "op": "patch_props", "patch": { "subtitle": subtitle } }] });
+        in_the_browser(&url, "ops", edit).await;
+        let stderr = mcp.finish();
+
+        let kept = dir.path().join(name);
+        assert!(stderr.contains(name), "{stderr}");
+        let props = Project::load(&kept).unwrap().props;
+        assert_eq!(props["title"], format!("Agent {round}"));
+        assert_eq!(props["subtitle"], subtitle);
+        assert_eq!(std::fs::read(&project).unwrap(), before);
+    }
+    let first = dir.path().join("live.unsaved.rust_motion.json");
+    assert_eq!(Project::load(first).unwrap().props["title"], "Agent 1");
+}
+
+#[cfg(unix)]
+#[test]
+fn unsaved_edits_are_kept_when_the_process_is_told_to_stop() {
+    for signal in ["-TERM", "-INT"] {
+        let (dir, project) = project_dir();
+        let mut mcp = Mcp::start(&project);
+        mcp.ok("project_edit", title(signal));
+        let sent = Command::new("kill")
+            .args([signal, &mcp.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        mcp.ended();
+        let kept = dir.path().join("live.unsaved.rust_motion.json");
+        assert_eq!(Project::load(kept).unwrap().props["title"], signal);
+    }
+}
+
+#[tokio::test]
+async fn the_built_in_page_says_when_the_server_is_gone() {
+    let (_dir, project) = project_dir();
+    let mut mcp = Mcp::start(&project);
+    let url = mcp.url();
+    let page = reqwest::get(&url).await.unwrap().text().await.unwrap();
+    assert!(page.contains("ws.onclose"), "{page}");
+    assert!(page.contains(r#"id="lost""#), "{page}");
+    mcp.finish();
+}
+
+#[test]
+fn project_get_gives_the_props_of_each_composition() {
+    let (_dir, project) = project_dir();
+    let mut mcp = Mcp::start(&project);
+    let state = mcp.ok("project_get", json!({}));
+    let compositions = state["compositions"].as_array().expect("compositions");
+    let ids: Vec<&str> = compositions
+        .iter()
+        .map(|composition| composition["id"].as_str().expect("id"))
+        .collect();
+    assert_eq!(ids, rust_motion_cli::built_in_registry().ids());
+
+    let hello = compositions
+        .iter()
+        .find(|composition| composition["id"] == "HelloWorld")
+        .unwrap();
+    let props = hello["props"].as_array().expect("props");
+    assert!(
+        props.contains(
+            &json!({ "name": "title", "type": "string", "default": "Hello Rust Motion" })
+        ),
+        "{hello}"
+    );
+    // Every listed prop shows in the preview.
+    let plain = mcp.preview(json!({ "frame": 20 }));
+    for prop in props {
+        let value = if prop["type"] == "color" {
+            "#12ab34"
+        } else {
+            "Changed"
+        };
+        let patch = json!({ prop["name"].as_str().unwrap(): value });
+        mcp.ok(
+            "project_edit",
+            json!({ "ops": [{ "op": "patch_props", "patch": patch }] }),
+        );
+        assert_ne!(mcp.preview(json!({ "frame": 20 })), plain, "{prop}");
+        mcp.ok("project_undo", json!({}));
+    }
     mcp.finish();
 }

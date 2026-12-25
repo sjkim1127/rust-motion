@@ -1,19 +1,23 @@
 //! `rust-motion mcp`: an agent edits the project over MCP on stdio while the studio server shows
 //! the same session to a browser, so every edit of the agent is published like any other.
 
-use std::io::{self, Cursor};
+use std::fs::OpenOptions;
+use std::io::{self, Cursor, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::ops::RangeInclusive;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Context;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use rust_motion_composition::{built_in_props, PropKind};
 use rust_motion_mcp::{text_content, tools::ToolDef, McpServer, ToolProvider};
+use rust_motion_project::Project;
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 use tokio::{net::TcpListener, runtime::Handle, sync::oneshot};
 
-use super::session::{EditSession, SessionError, SessionSnapshot};
+use super::session::{EditOp, EditSession, SessionError, SessionSnapshot};
 use super::{
     from_object, open_browser, parse_ops, project_json, studio_router, ApplyOpsRequest,
     RevisionRequest, SaveRequest, StudioState,
@@ -24,15 +28,21 @@ const DEFAULT_MAX_SIDE: u32 = 1280;
 const MAX_SIDE: RangeInclusive<u32> = 64..=4096;
 
 const INSTRUCTIONS: &str = "Live editing of one Rust Motion project file, which a person can \
-watch in a browser. Start with project_get: it gives the project, its revision and the preview \
-URL; tell the person that URL. Change the project with project_edit, look at the result with \
-preview_frame and take back what is wrong with project_undo. Nothing is written to disk until \
-project_save.";
+watch and edit in a browser. Start with project_get: it gives the project, its revision, the \
+preview URL and the props each composition takes; tell the person the URL. Change the project \
+with project_edit, look at the result with preview_frame and take back what is wrong with \
+project_undo. After a change of the person's that you have not read, project_undo, project_redo \
+and operations that replace a whole value fail with [conflict] until you call project_get again. \
+Pass expected_revision to make any change fail if the project has moved. Nothing is written to \
+the project file until project_save; edits still unsaved when the session ends go to a new file \
+beside it.";
 
 /// Edit the project file at `project` over MCP on stdin and stdout, and show it on a studio
-/// server at `127.0.0.1:port`, until stdin closes. Port 0 lets the system pick one.
+/// server at `127.0.0.1:port`, until stdin closes or the process is interrupted or told to
+/// terminate. Port 0 lets the system pick one.
 ///
-/// Only JSON-RPC is written to stdout; the address of the preview goes to stderr.
+/// Only JSON-RPC is written to stdout; the address of the preview goes to stderr. Edits that
+/// are unsaved at the end are written to a new file beside the project, named on stderr.
 ///
 /// # Errors
 ///
@@ -52,10 +62,13 @@ pub async fn run_mcp(port: u16, open: bool, project: &Path) -> anyhow::Result<()
     }
 
     let tools = LiveTools {
-        state,
+        state: state.clone(),
         url,
         runtime: Handle::current(),
+        seen: AtomicU64::new(0),
     };
+    // Listened for before anything can be edited.
+    let interrupted = interrupted()?;
     // A thread of its own and not a blocking task: the runtime waits for those when it shuts
     // down, and this one reads stdin for as long as the client keeps it open.
     let (finished, client_left) = oneshot::channel();
@@ -68,11 +81,96 @@ pub async fn run_mcp(port: u16, open: bool, project: &Path) -> anyhow::Result<()
                 McpServer::with_provider(tools).run_stdio(io::stdin().lock(), io::stdout());
             let _ = finished.send(result);
         })?;
-    tokio::select! {
-        result = client_left => result.context("the MCP server stopped unexpectedly")??,
-        result = async { axum::serve(listener, app).await } => result?,
+    let ended = tokio::select! {
+        result = client_left => result
+            .context("the MCP server stopped unexpectedly")
+            .and_then(|result| result.map_err(Into::into)),
+        result = async { axum::serve(listener, app).await } => result.map_err(Into::into),
+        () = interrupted => Ok(()),
+    };
+    if let Some(kept) = keep_unsaved(&state, project)? {
+        eprintln!(
+            "rust-motion mcp: unsaved edits were written to {}",
+            kept.display()
+        );
     }
-    Ok(())
+    ended
+}
+
+/// Resolves when the process is asked to end, so that it can end with the edits kept.
+#[cfg(unix)]
+fn interrupted() -> io::Result<impl std::future::Future<Output = ()>> {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    Ok(async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
+    })
+}
+
+/// Resolves when the process is asked to end, so that it can end with the edits kept.
+#[cfg(not(unix))]
+fn interrupted() -> io::Result<impl std::future::Future<Output = ()>> {
+    Ok(async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    })
+}
+
+/// Write the edits that the project file does not hold to a new file beside it, so that ending
+/// the session loses nothing. No file is overwritten. Returns the file, if one was needed.
+fn keep_unsaved(state: &StudioState, project: &Path) -> anyhow::Result<Option<PathBuf>> {
+    let edited = {
+        let session = state.lock();
+        if !session.dirty() {
+            return Ok(None);
+        }
+        session.project().clone()
+    };
+    // Edits that were undone leave nothing to keep.
+    if Project::load(project).is_ok_and(|saved| saved == edited) {
+        return Ok(None);
+    }
+    let json = serde_json::to_vec_pretty(&edited)?;
+    for number in 1..=1000 {
+        let path = unsaved_path(project, number);
+        let failed = || format!("cannot write the unsaved edits to {}", path.display());
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                file.write_all(&json)
+                    .and_then(|()| file.sync_all())
+                    .with_context(failed)?;
+                return Ok(Some(path));
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err).with_context(failed),
+        }
+    }
+    anyhow::bail!(
+        "cannot write the unsaved edits beside {}: too many are there already",
+        project.display()
+    )
+}
+
+/// `name.unsaved.rust_motion.json` beside `name.rust_motion.json`, then `name.unsaved-2...`.
+fn unsaved_path(project: &Path, number: u32) -> PathBuf {
+    let name = project.file_name().unwrap_or_default().to_string_lossy();
+    let split = name
+        .strip_suffix(".rust_motion.json")
+        .map(|stem| stem.len())
+        .or_else(|| name.rfind('.').filter(|&at| at > 0))
+        .unwrap_or(name.len());
+    let (stem, extension) = name.split_at(split);
+    let count = if number == 1 {
+        String::new()
+    } else {
+        format!("-{number}")
+    };
+    project.with_file_name(format!("{stem}.unsaved{count}{extension}"))
 }
 
 /// The tools of `rust-motion mcp`, on the session the studio server shows.
@@ -80,6 +178,8 @@ struct LiveTools {
     state: StudioState,
     url: String,
     runtime: Handle,
+    /// The newest revision up to which the agent has been shown every change.
+    seen: AtomicU64,
 }
 
 impl ToolProvider for LiveTools {
@@ -103,24 +203,23 @@ impl ToolProvider for LiveTools {
             }
             "project_edit" => {
                 let request: ApplyOpsRequest = parse(arguments)?;
-                edited(parse_ops(request.ops).and_then(|ops| {
-                    self.state
-                        .edit(|session| session.apply_batch(ops, request.expected_revision))
-                }))
+                let ops = parse_ops(request.ops).map_err(session_error)?;
+                let replaces = ops.iter().any(replaces_a_value);
+                self.change(request.expected_revision, replaces, |session| {
+                    session.apply_batch(ops, request.expected_revision)
+                })
             }
             "project_undo" => {
                 let request: RevisionRequest = parse(arguments)?;
-                edited(
-                    self.state
-                        .edit(|session| session.undo(request.expected_revision)),
-                )
+                self.change(request.expected_revision, true, |session| {
+                    session.undo(request.expected_revision)
+                })
             }
             "project_redo" => {
                 let request: RevisionRequest = parse(arguments)?;
-                edited(
-                    self.state
-                        .edit(|session| session.redo(request.expected_revision)),
-                )
+                self.change(request.expected_revision, true, |session| {
+                    session.redo(request.expected_revision)
+                })
             }
             "project_save" => {
                 let request: SaveRequest = parse(arguments)?;
@@ -153,10 +252,52 @@ impl ToolProvider for LiveTools {
 
 impl LiveTools {
     fn project(&self) -> Value {
-        let mut project = project_json(&self.state.snapshot());
+        let snapshot = self.state.snapshot();
+        self.seen.store(snapshot.revision, Ordering::Relaxed);
+        let mut project = project_json(&snapshot);
         project["preview_url"] = self.url.as_str().into();
-        project["compositions"] = crate::built_in_registry().ids().into();
+        project["compositions"] = compositions();
         project
+    }
+
+    /// Change the session for the agent. A change that would take back or overwrite one the
+    /// agent has not been shown is refused, unless the agent names the revision it means.
+    fn change(
+        &self,
+        expected_revision: Option<u64>,
+        overwrites: bool,
+        apply: impl FnOnce(&mut EditSession) -> Result<SessionSnapshot, SessionError>,
+    ) -> Result<Value, String> {
+        let seen = self.seen.load(Ordering::Relaxed);
+        let mut up_to_date = true;
+        let result = self.state.edit(|session| {
+            if expected_revision.is_none() {
+                let current = session.revision();
+                up_to_date = current == seen;
+                if overwrites && !up_to_date {
+                    return Err(SessionError::RevisionConflict {
+                        expected: seen,
+                        current,
+                    });
+                }
+            }
+            apply(session)
+        });
+        let snapshot = result.map_err(|err| match err {
+            SessionError::RevisionConflict { expected, current } if expected_revision.is_none() => {
+                format!(
+                    "[conflict] someone else changed the project since revision {expected}, the \
+                     last you were shown; it is at revision {current}. Call project_get to see the \
+                     change, and do not undo or overwrite it unless the person wants that."
+                )
+            }
+            err => session_error(err),
+        })?;
+        // On top of a change it has not been shown, the agent has still not been shown it.
+        if up_to_date {
+            self.seen.store(snapshot.revision, Ordering::Relaxed);
+        }
+        Ok(edited(&snapshot))
     }
 
     /// The frame as the studio's preview draws it, scaled down to `max_side`.
@@ -230,15 +371,45 @@ fn fit(png: &[u8], max_side: u32) -> anyhow::Result<(Vec<u8>, u32, u32)> {
     Ok((crate::serve::preview_png(resized)?, width_out, height_out))
 }
 
+/// Whether an operation puts a whole value, built from a reading of it, in place of another.
+fn replaces_a_value(op: &EditOp) -> bool {
+    matches!(
+        op,
+        EditOp::ReplaceProject { .. }
+            | EditOp::SetProps { .. }
+            | EditOp::UpdateClip { props: Some(_), .. }
+    )
+}
+
 /// The state after an edit, without the project, which can be large.
-fn edited(result: Result<std::sync::Arc<SessionSnapshot>, SessionError>) -> Result<Value, String> {
-    let snapshot = result.map_err(session_error)?;
-    Ok(json!({
+fn edited(snapshot: &SessionSnapshot) -> Value {
+    json!({
         "revision": snapshot.revision,
         "dirty": snapshot.dirty,
         "can_undo": snapshot.can_undo,
         "can_redo": snapshot.can_redo,
-    }))
+    })
+}
+
+/// The built-in compositions and the props each reads.
+fn compositions() -> Value {
+    crate::built_in_registry()
+        .ids()
+        .into_iter()
+        .map(|id| {
+            let props: Vec<Value> = built_in_props(id)
+                .iter()
+                .map(|prop| {
+                    let kind = match prop.kind {
+                        PropKind::Color => "color",
+                        _ => "string",
+                    };
+                    json!({ "name": prop.name, "type": kind, "default": prop.default })
+                })
+                .collect();
+            json!({ "id": id, "props": props })
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -269,7 +440,15 @@ fn invalid_request(message: String) -> String {
 }
 
 fn session_error(err: SessionError) -> String {
-    format!("[{}] {err}", err.code())
+    let code = err.code();
+    match err {
+        SessionError::FileChanged(path) => format!(
+            "[{code}] {} changed on disk since it was loaded or saved. Saving with force discards \
+             what was changed there: ask the person first.",
+            path.display()
+        ),
+        err => format!("[{code}] {err}"),
+    }
 }
 
 const EDIT_DESCRIPTION: &str = "Edit the project with a batch of operations applied atomically: \
@@ -292,9 +471,12 @@ least one change
 - remove_event {id}
 - replace_project {project}: a whole project, as project_get returns it
 Once the project has tracks, even empty ones, frames are drawn from the clips and their props, \
-not from the project's composition and props. Pass expected_revision to fail with [conflict] \
-instead of editing over a change made in the browser. The result is the new revision, without the \
-project. Example: {\"ops\": [{\"op\": \"patch_props\", \"patch\": {\"title\": \"Hello\"}}]}";
+not from the project's composition and props. project_get lists the props each composition \
+takes; other names are ignored. After a change in the browser that you have not read, \
+replace_project, set_props and update_clip with props fail with [conflict]: call project_get and \
+build them again. Pass expected_revision to fail with [conflict] unless the project is at that \
+revision. The result is the new revision, without the project. Example: \
+{\"ops\": [{\"op\": \"patch_props\", \"patch\": {\"title\": \"Hello\"}}]}";
 
 fn tool_definitions() -> Vec<ToolDef> {
     let revision = json!({
@@ -308,21 +490,22 @@ fn tool_definitions() -> Vec<ToolDef> {
         "additionalProperties": false,
     });
     vec![
-        ToolDef {
-            name: "project_get",
-            description: "Read the project being edited: its revision, whether it has unsaved \
-                          changes (dirty), the file path, the preview URL for the person \
-                          watching, the IDs of the built-in compositions and the whole project.",
-            input_schema: json!({
+        ToolDef::new(
+            "project_get",
+            "Read the project being edited: its revision, whether it has unsaved \
+             changes (dirty), the file path, the preview URL for the person \
+             watching, the built-in compositions with the props each takes (name, \
+             type, default; a color is #rrggbb or #rrggbbaa) and the whole project.",
+            json!({
                 "type": "object",
                 "properties": {},
                 "additionalProperties": false,
             }),
-        },
-        ToolDef {
-            name: "project_edit",
-            description: EDIT_DESCRIPTION,
-            input_schema: json!({
+        ),
+        ToolDef::new(
+            "project_edit",
+            EDIT_DESCRIPTION,
+            json!({
                 "type": "object",
                 "properties": {
                     "ops": {
@@ -336,23 +519,27 @@ fn tool_definitions() -> Vec<ToolDef> {
                 "required": ["ops"],
                 "additionalProperties": false,
             }),
-        },
-        ToolDef {
-            name: "project_undo",
-            description: "Undo the last edit, made over MCP or in the browser.",
-            input_schema: only_revision.clone(),
-        },
-        ToolDef {
-            name: "project_redo",
-            description: "Redo the edit that project_undo took back.",
-            input_schema: only_revision,
-        },
-        ToolDef {
-            name: "project_save",
-            description: "Write the project to the file given at launch; no other file can be \
-                          written. Fails with [file_changed] if that file was changed on disk \
-                          since it was read or saved.",
-            input_schema: json!({
+        ),
+        ToolDef::new(
+            "project_undo",
+            "Take back the newest change, which may be one the person made in the \
+             browser. Without expected_revision it fails with [conflict] if the \
+             person changed the project since you last read it.",
+            only_revision.clone(),
+        ),
+        ToolDef::new(
+            "project_redo",
+            "Redo the change that undo took back, yours or the person's. Without \
+             expected_revision it fails with [conflict] if the person changed the \
+             project since you last read it.",
+            only_revision,
+        ),
+        ToolDef::new(
+            "project_save",
+            "Write the project to the file given at launch; no other file can be \
+             written. Fails with [file_changed] if that file was changed on disk \
+             since it was read or saved; ask the person before using force then.",
+            json!({
                 "type": "object",
                 "properties": {
                     "expected_revision": revision,
@@ -365,13 +552,13 @@ fn tool_definitions() -> Vec<ToolDef> {
                 },
                 "additionalProperties": false,
             }),
-        },
-        ToolDef {
-            name: "preview_frame",
-            description: "Look at a frame of the project as it now is: a PNG from the CPU \
-                          reference renderer, the picture the browser preview shows. Only \
-                          built-in compositions are drawn and asset files are not read.",
-            input_schema: json!({
+        ),
+        ToolDef::new(
+            "preview_frame",
+            "Look at a frame of the project as it now is: a PNG from the CPU \
+             reference renderer, the picture the browser preview shows. Only \
+             built-in compositions are drawn and asset files are not read.",
+            json!({
                 "type": "object",
                 "properties": {
                     "frame": {
@@ -390,7 +577,7 @@ fn tool_definitions() -> Vec<ToolDef> {
                 },
                 "additionalProperties": false,
             }),
-        },
+        ),
     ]
 }
 
