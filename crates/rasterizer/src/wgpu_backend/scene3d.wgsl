@@ -274,7 +274,8 @@ fn incident(light: Light, world: vec3<f32>) -> Incident {
         return unlit;
     }
     let l = to_light * (1.0 / dist);
-    let remaining = max(1.0 - dist / max(range, 1.0), 0.0);
+    // Here range >= dist > 0.
+    let remaining = max(1.0 - dist / range, 0.0);
     var attenuation = 0.0;
     if remaining > 0.0 {
         attenuation = pow(remaining, light.direction_decay.w);

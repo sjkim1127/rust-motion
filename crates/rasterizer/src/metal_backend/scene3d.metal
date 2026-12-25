@@ -177,7 +177,8 @@ static inline bool incident(
         return false;
     }
     l = to_light * (1.0f / distance);
-    float remaining = max(1.0f - distance / max(range, 1.0f), 0.0f);
+    // Here range >= distance > 0.
+    float remaining = max(1.0f - distance / range, 0.0f);
     attenuation = remaining > 0.0f ? pow(remaining, light.direction_decay.w) : 0.0f;
     if (light.kind.x == LIGHT_SPOT) {
         float cos_angle = -dot(l, light.direction_decay.xyz);

@@ -824,6 +824,37 @@ fn lightless_scene(frame: u32) -> Scene3D {
     scene
 }
 
+/// Modelled in metres, as scene documents are, with light ranges below one unit.
+fn short_range_scene(frame: u32) -> Scene3D {
+    let mut scene = Scene3D::new().with_camera(camera([0.0, 1.1, 1.4], 40.0));
+    let floor = Geometry3D::Plane {
+        width: 2.0,
+        height: 2.0,
+        subdivisions: 1,
+    };
+    let white = Material3D::pbr(Color::WHITE, 0.0, 1.0);
+    scene.add_node(at(floor, white, [0.0, 0.0, 0.0]));
+    let ball = Material3D::pbr(Color::rgb(200, 90, 60), 0.0, 0.6);
+    scene.add_node(at(sphere(0.15), ball, [0.0, 0.15, 0.0]));
+    let lift = 0.45 + frame as f32 * 0.05;
+    scene.add_light(Scene3DLight::point(
+        Vec3::new(-0.3, lift, 0.2),
+        Color::WHITE,
+        2.0,
+        0.8,
+    ));
+    scene.add_light(Scene3DLight::spot(
+        Vec3::new(0.4, 0.6, 0.3),
+        Vec3::new(-0.5, -1.0, -0.4),
+        Color::rgb(120, 170, 255),
+        3.0,
+        0.9,
+        20.0,
+        35.0,
+    ));
+    scene
+}
+
 fn viewport(scene: Scene3D, [x, y, w, h]: [f32; 4]) -> SceneNode {
     SceneNode::Scene3D {
         x,
@@ -843,7 +874,7 @@ fn over_background(nodes: Vec<SceneNode>) -> Scene {
 }
 
 /// The 3D cases, as `(label, builder)`.
-fn scene3d_cases() -> [(&'static str, fn(u32) -> Scene); 14] {
+fn scene3d_cases() -> [(&'static str, fn(u32) -> Scene); 15] {
     const PLACE: [f32; 4] = [8.0, 6.0, 304.0, 168.0];
     [
         ("pbr", |f| {
@@ -884,6 +915,9 @@ fn scene3d_cases() -> [(&'static str, fn(u32) -> Scene); 14] {
         }),
         ("lightless", |f| {
             over_background(vec![viewport(lightless_scene(f), PLACE)])
+        }),
+        ("short_range_lights", |f| {
+            over_background(vec![viewport(short_range_scene(f), PLACE)])
         }),
         ("off_canvas", |f| {
             over_background(vec![

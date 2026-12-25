@@ -569,6 +569,35 @@ fn ortho_scene() -> Scene3D {
 // 3D surfaces
 // ---------------------------------------------------------------------------
 
+/// Modelled in metres, as scene documents are, with light ranges below one unit.
+fn short_range_scene() -> Scene3D {
+    let mut scene = Scene3D::new().with_camera(Scene3DCamera::perspective(
+        v(0.0, 1.1, 1.4),
+        v(0.0, 0.0, 0.0),
+        40.0,
+    ));
+    let white = Material3D::pbr(Color::WHITE, 0.0, 1.0);
+    scene.add_node(at(plane(2.0), white, v(0.0, 0.0, 0.0)));
+    let ball = Material3D::pbr(Color::rgb(200, 90, 60), 0.0, 0.6);
+    scene.add_node(at(sphere(0.15), ball, v(0.0, 0.15, 0.0)));
+    scene.add_light(Scene3DLight::point(
+        v(-0.3, 0.45, 0.2),
+        Color::WHITE,
+        2.0,
+        0.8,
+    ));
+    scene.add_light(Scene3DLight::spot(
+        v(0.4, 0.6, 0.3),
+        v(-0.5, -1.0, -0.4),
+        Color::rgb(120, 170, 255),
+        3.0,
+        0.9,
+        20.0,
+        35.0,
+    ));
+    scene
+}
+
 #[test]
 fn surfaces_and_wireframes_match_the_cpu_reference() {
     let Some(executor) = executor() else {
@@ -585,6 +614,7 @@ fn surfaces_and_wireframes_match_the_cpu_reference() {
         ("wireframe", wireframe_scene()),
         ("no_lights", unlit_pbr),
         ("orthographic", ortho_scene()),
+        ("short_range_lights", short_range_scene()),
     ] {
         assert_parity(&executor, name, &scene);
     }
