@@ -27,9 +27,9 @@ p_image_delete() { gce compute images delete "$NAME_PREFIX-$1" >/dev/null; } # L
 
 p_exists() {
   local found
-  found=$(gce compute instances list --filter="name=$1" --zones="$ZONE" --format='value(name)') ||
-    die "cannot list instances"
-  [ -n "$found" ]
+  # Compared here: a --filter warns on stderr when there is no instance at all.
+  found=$(gce compute instances list --zones="$ZONE" --format='value(name)') || die "cannot list instances"
+  grep -qx "$1" <<<"$found"
 }
 
 # Only instances this recipe labelled are ever stopped or deleted.
