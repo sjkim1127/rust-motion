@@ -8578,6 +8578,52 @@ fn viewports_of_non_finite_opacity_are_drawn_like_the_cpu_reference() {
     }
 }
 
+/// The plan cache key writes NaN and infinity alike.
+#[test]
+fn a_plan_of_nan_3d_values_is_not_reused_for_infinite_ones() {
+    use crate::mesh3d::Vec3;
+    use crate::scene3d::{Geometry3D, Material3D, Node3D, Scene3D, Scene3DCamera, Scene3DLight};
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping non-finite plan cache test");
+        return;
+    };
+    let scene_with = |far: f32| {
+        let mut camera = Scene3DCamera::perspective(
+            Vec3::new(0.0, 0.0, 20_000.0),
+            Vec3::new(0.0, 0.0, 0.0),
+            45.0,
+        );
+        camera.far_clip = far;
+        let mut content = Scene3D::new().with_camera(camera);
+        content.add_light(Scene3DLight::point(
+            Vec3::new(0.0, 0.0, 10_000.0),
+            Color::rgb(0, 255, 0),
+            2.0,
+            far,
+        ));
+        content.add_node(Node3D::new(
+            Geometry3D::Cube { size: 9000.0 },
+            Material3D::pbr(Color::WHITE, 0.0, 0.9),
+        ));
+        Scene {
+            nodes: vec![SceneNode::Scene3D {
+                x: 0.0,
+                y: 0.0,
+                w: 64.0,
+                h: 64.0,
+                scene: Box::new(content),
+                opacity: 1.0,
+            }],
+        }
+    };
+    let cfg = FrameConfig::new(64, 64, 0, 30.0);
+    for far in [f32::NAN, f32::INFINITY] {
+        let scene = scene_with(far);
+        let image = gpu.render_frame(&scene, &cfg).unwrap();
+        assert_scene3d_close(&format!("far {far}"), image.as_raw(), &scene, &cfg);
+    }
+}
+
 #[test]
 fn nested_groups_place_a_3d_viewport_the_same_on_gpu_and_cpu() {
     use crate::scene::Transform2D;

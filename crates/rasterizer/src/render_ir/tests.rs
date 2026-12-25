@@ -2237,3 +2237,34 @@ fn a_viewport_of_non_finite_opacity_is_drawn_like_the_cpu_render() {
         assert_eq!(planned.as_raw(), direct.as_raw(), "{label}");
     }
 }
+
+/// JSON writes NaN and both infinities as `null`, so these scenes have equal cache keys.
+#[test]
+fn plan_cache_tells_non_finite_floats_apart() {
+    let opts = LowerOptions {
+        max_texture_dimension_2d: 8192,
+        capabilities: CapabilityFlags::RASTER_2D_ANALYTIC,
+        msaa_samples: 4,
+    };
+    let cfg = FrameConfig::new(64, 64, 0, 30.0);
+    let scene = |far_clip: f32| {
+        let mut content = lit_cube();
+        content.camera.far_clip = far_clip;
+        Scene {
+            nodes: vec![viewport_of(64.0, 64.0, content, 1.0)],
+        }
+    };
+    let mut cache = PlanCache::new(8, 1024 * 1024);
+    let mut lower = |far_clip| {
+        cache
+            .get_or_lower(&scene(far_clip), &cfg, ColorSpace::Srgb, &opts)
+            .unwrap()
+    };
+    let not_a_number = lower(f32::NAN);
+    let infinite = lower(f32::INFINITY);
+    assert!(!std::sync::Arc::ptr_eq(&not_a_number, &infinite));
+    // An infinity equals itself, so its plan is reused.
+    assert!(std::sync::Arc::ptr_eq(&infinite, &lower(f32::INFINITY)));
+    let negative = lower(f32::NEG_INFINITY);
+    assert!(!std::sync::Arc::ptr_eq(&infinite, &negative));
+}
