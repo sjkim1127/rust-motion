@@ -65,6 +65,9 @@ impl MediaRoot {
     /// The path leaves the folder, or cannot be resolved.
     pub fn resolve(&self, path: &str) -> Result<PathBuf, MediaRootError> {
         let path = Path::new(path);
+        if holds_a_path_in_a_name(path) {
+            return Err(MediaRootError::Outside);
+        }
         let Some(below) = self.below(path) else {
             return self.by_another_name(path).ok_or(MediaRootError::Outside);
         };
@@ -176,6 +179,23 @@ impl MediaRoot {
         }
         false
     }
+}
+
+/// Whether a name in `path` is not one name once it is put after a folder, so that what would be
+/// looked up is not what was judged. On Windows the `C:x` in `sub/C:x` names a place on a drive,
+/// and pushing it replaces all that stood before it. A verbatim path, where `/` separates nothing,
+/// can hide the same inside a name; no file is called that. No name on Unix is either.
+fn holds_a_path_in_a_name(path: &Path) -> bool {
+    path.components().any(|component| match component {
+        Component::Normal(name) => {
+            name.as_encoded_bytes().contains(&b'/')
+                || matches!(
+                    Path::new(name).components().next(),
+                    Some(Component::Prefix(_))
+                )
+        }
+        _ => false,
+    })
 }
 
 /// Whether two absolute paths start on the same volume, judged by their text.
@@ -507,6 +527,27 @@ mod tests {
         assert!(matches!(prefix(&plain), Prefix::Disk(_)));
         let found = given.resolve(plain.to_str().unwrap()).unwrap();
         assert_eq!(found, root.path().join("inside"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_media_root_refuses_a_name_that_reads_as_a_place_on_a_drive() {
+        // The folder the tests run in, so that a path left relative to its drive lands inside it.
+        let folder = std::path::absolute(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let root = MediaRoot::new(&folder).unwrap();
+        let Prefix::VerbatimDisk(drive) = prefix(root.path()) else {
+            panic!("not on a drive: {}", root.path().display());
+        };
+        let drive = drive as char;
+        assert!(root.resolve("Cargo.toml").is_ok());
+        for path in [
+            format!("src/{drive}:Cargo.toml"),
+            format!(r"{}\src\{drive}:Cargo.toml", folder.display()),
+            // In a verbatim path `/` separates nothing, so the drive hides inside one name.
+            format!("{}/{drive}:Cargo.toml", root.path().display()),
+        ] {
+            assert!(is_outside(&root, &path), "{path}");
+        }
     }
 
     #[cfg(windows)]
