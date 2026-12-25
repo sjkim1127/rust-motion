@@ -26,6 +26,195 @@ use super::types::unit_or;
 use crate::mesh3d::{Mat4, Vec3};
 use crate::scene::Color;
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// Maximum estimated memory retained by the triangulated mesh cache (64 MiB).
+const MAX_MESH_CACHE_BYTES: usize = 64 * 1024 * 1024;
+/// Custom `Geometry3D::Mesh` payloads larger than this skip the content-keyed cache.
+const MAX_CUSTOM_MESH_KEY_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum GeometryKey {
+    Plane {
+        width: u32,
+        height: u32,
+        subdivisions: u32,
+    },
+    Cube {
+        size: u32,
+    },
+    Sphere {
+        radius: u32,
+        rings: usize,
+        sectors: usize,
+    },
+    Cylinder {
+        radius: u32,
+        height: u32,
+        segments: usize,
+    },
+    Torus {
+        r_major: u32,
+        r_minor: u32,
+        segs_major: usize,
+        segs_minor: usize,
+    },
+    ExtrudedPath {
+        svg_path: String,
+        depth: u32,
+        bevel_radius: u32,
+        bevel_segments: usize,
+    },
+    Mesh {
+        vertices: Vec<[u32; 3]>,
+        faces: Vec<Vec<usize>>,
+    },
+}
+
+impl GeometryKey {
+    fn from_geometry(geometry: &Geometry3D) -> Option<Self> {
+        Some(match geometry {
+            Geometry3D::Plane {
+                width,
+                height,
+                subdivisions,
+            } => Self::Plane {
+                width: width.to_bits(),
+                height: height.to_bits(),
+                subdivisions: *subdivisions,
+            },
+            Geometry3D::Cube { size } => Self::Cube {
+                size: size.to_bits(),
+            },
+            Geometry3D::Sphere {
+                radius,
+                rings,
+                sectors,
+            } => Self::Sphere {
+                radius: radius.to_bits(),
+                rings: *rings,
+                sectors: *sectors,
+            },
+            Geometry3D::Cylinder {
+                radius,
+                height,
+                segments,
+            } => Self::Cylinder {
+                radius: radius.to_bits(),
+                height: height.to_bits(),
+                segments: *segments,
+            },
+            Geometry3D::Torus {
+                r_major,
+                r_minor,
+                segs_major,
+                segs_minor,
+            } => Self::Torus {
+                r_major: r_major.to_bits(),
+                r_minor: r_minor.to_bits(),
+                segs_major: *segs_major,
+                segs_minor: *segs_minor,
+            },
+            Geometry3D::ExtrudedPath {
+                svg_path,
+                depth,
+                bevel_radius,
+                bevel_segments,
+            } => Self::ExtrudedPath {
+                svg_path: svg_path.clone(),
+                depth: depth.to_bits(),
+                bevel_radius: bevel_radius.to_bits(),
+                bevel_segments: *bevel_segments,
+            },
+            Geometry3D::Mesh(mesh) => {
+                let face_indices: usize = mesh.faces.iter().map(Vec::len).sum();
+                let est = mesh.vertices.len() * 12 + face_indices * std::mem::size_of::<usize>();
+                if est > MAX_CUSTOM_MESH_KEY_BYTES {
+                    return None;
+                }
+                Self::Mesh {
+                    vertices: mesh
+                        .vertices
+                        .iter()
+                        .map(|v| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()])
+                        .collect(),
+                    faces: mesh.faces.clone(),
+                }
+            }
+            Geometry3D::GltfAsset { .. } => Self::Cube {
+                size: 100.0f32.to_bits(),
+            },
+        })
+    }
+
+    fn estimated_bytes(&self) -> usize {
+        match self {
+            Self::ExtrudedPath { svg_path, .. } => svg_path.len() + 32,
+            Self::Mesh { vertices, faces } => {
+                vertices.len() * 12
+                    + faces.iter().map(Vec::len).sum::<usize>() * std::mem::size_of::<usize>()
+                    + 48
+            }
+            _ => 32,
+        }
+    }
+}
+
+fn tri_mesh_bytes(mesh: &TriMesh, key: &GeometryKey) -> usize {
+    mesh.positions.len() * 12
+        + mesh.normals.len() * 12
+        + mesh.indices.len() * 4
+        + mesh.edges.len() * 24
+        + key.estimated_bytes()
+}
+
+#[derive(Default)]
+struct TriMeshCache {
+    entries: Vec<(GeometryKey, Arc<TriMesh>, usize)>,
+    total_bytes: usize,
+}
+
+impl TriMeshCache {
+    fn insert_bounded(&mut self, key: GeometryKey, mesh: Arc<TriMesh>, bytes: usize, limit: usize) {
+        if bytes > limit {
+            return;
+        }
+        while !self.entries.is_empty() && self.total_bytes + bytes > limit {
+            let evicted = self.entries.remove(0);
+            self.total_bytes = self.total_bytes.saturating_sub(evicted.2);
+        }
+        self.total_bytes += bytes;
+        self.entries.push((key, mesh, bytes));
+    }
+
+    fn get_or_build(&mut self, geometry: &Geometry3D) -> Arc<TriMesh> {
+        let Some(key) = GeometryKey::from_geometry(geometry) else {
+            return Arc::new(mesh_data::build(&geometry.to_mesh()));
+        };
+        if let Some(pos) = self.entries.iter().position(|(k, _, _)| k == &key) {
+            let entry = self.entries.remove(pos);
+            let mesh = Arc::clone(&entry.1);
+            self.entries.push(entry);
+            return mesh;
+        }
+        let mesh = Arc::new(mesh_data::build(&geometry.to_mesh()));
+        let bytes = tri_mesh_bytes(&mesh, &key);
+        self.insert_bounded(key, Arc::clone(&mesh), bytes, MAX_MESH_CACHE_BYTES);
+        mesh
+    }
+}
+
+fn global_mesh_cache() -> &'static Mutex<TriMeshCache> {
+    static CACHE: OnceLock<Mutex<TriMeshCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(TriMeshCache::default()))
+}
+
+fn cached_tri_mesh(geometry: &Geometry3D) -> Arc<TriMesh> {
+    let mut cache = global_mesh_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    cache.get_or_build(geometry)
+}
 
 /// Shadow map layers a frame can use. Later shadow-casting lights stay unshadowed.
 pub(crate) const MAX_SHADOW_VIEWS: usize = 16;
@@ -71,19 +260,24 @@ pub(crate) fn prepare(scene: &Scene3D, viewport: &Viewport3D) -> Scene3DFrame {
         let Some(mesh) = meshes.get(item.geometry, &mut frame) else {
             continue;
         };
-        let placements: Vec<(Mat4, Option<Color>)> = match item.instancing {
-            Some(buffer) => buffer
-                .instances
-                .iter()
-                .map(|i| {
-                    let local =
-                        Mat4::from_translation_rotation_scale(i.position, i.rotation, i.scale);
-                    (item.world_matrix * local, i.color_override)
-                })
-                .collect(),
-            None => vec![(item.world_matrix, None)],
+        let single = [(item.world_matrix, None)];
+        let placements_vec;
+        let placements: &[(Mat4, Option<Color>)] = match item.instancing {
+            Some(buffer) => {
+                placements_vec = buffer
+                    .instances
+                    .iter()
+                    .map(|i| {
+                        let local =
+                            Mat4::from_translation_rotation_scale(i.position, i.rotation, i.scale);
+                        (item.world_matrix * local, i.color_override)
+                    })
+                    .collect::<Vec<_>>();
+                &placements_vec
+            }
+            None => &single,
         };
-        for (model, color_override) in placements {
+        for &(model, color_override) in placements {
             if !model.0.iter().all(|v| v.is_finite()) {
                 continue;
             }
@@ -334,7 +528,7 @@ struct MeshHandle {
 #[derive(Default)]
 struct Meshes<'a> {
     keys: Vec<&'a Geometry3D>,
-    list: Vec<TriMesh>,
+    list: Vec<Arc<TriMesh>>,
     ranges: Vec<MeshRange>,
 }
 
@@ -348,7 +542,7 @@ impl<'a> Meshes<'a> {
         let index = match found {
             Some(index) => index,
             None => {
-                let mesh = mesh_data::build(&geometry.to_mesh());
+                let mesh = cached_tri_mesh(geometry);
                 let first_vertex = frame.vertices.len() as u32;
                 let first_index = frame.indices.len() as u32;
                 frame
@@ -1037,5 +1231,63 @@ mod tests {
         for v in &frame.opaque_lines {
             assert!(v.clip.iter().all(|c| c.is_finite()));
         }
+    }
+
+    #[test]
+    fn mesh_cache_reuses_equal_geometries_and_invalidates_on_changes() {
+        let g1 = Geometry3D::Sphere {
+            radius: 10.0,
+            rings: 8,
+            sectors: 12,
+        };
+        let g2 = g1.clone();
+        let m1 = cached_tri_mesh(&g1);
+        let m2 = cached_tri_mesh(&g2);
+        assert!(Arc::ptr_eq(&m1, &m2));
+
+        // 1-ULP difference must miss and rebuild.
+        let g3 = Geometry3D::Sphere {
+            radius: f32::from_bits(10.0f32.to_bits() + 1),
+            rings: 8,
+            sectors: 12,
+        };
+        let m3 = cached_tri_mesh(&g3);
+        assert!(!Arc::ptr_eq(&m1, &m3));
+
+        // Custom mesh content change must miss and rebuild.
+        let mesh_a = Arc::new(crate::mesh3d::Mesh3D::cube(10.0));
+        let mesh_b = Arc::new(crate::mesh3d::Mesh3D::cube(10.0));
+        let mesh_c = Arc::new(crate::mesh3d::Mesh3D::cube(12.0));
+        let ma = cached_tri_mesh(&Geometry3D::Mesh(mesh_a));
+        let mb = cached_tri_mesh(&Geometry3D::Mesh(mesh_b));
+        let mc = cached_tri_mesh(&Geometry3D::Mesh(mesh_c));
+        assert!(Arc::ptr_eq(&ma, &mb));
+        assert!(!Arc::ptr_eq(&ma, &mc));
+
+        let cache = global_mesh_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        assert!(cache.total_bytes <= MAX_MESH_CACHE_BYTES);
+    }
+
+    #[test]
+    fn mesh_cache_enforces_byte_limit_with_lru_eviction() {
+        let mut cache = TriMeshCache::default();
+        let empty = || Arc::new(TriMesh::default());
+        cache.insert_bounded(GeometryKey::Cube { size: 1 }, empty(), 40, 100);
+        cache.insert_bounded(GeometryKey::Cube { size: 2 }, empty(), 40, 100);
+        cache.insert_bounded(GeometryKey::Cube { size: 3 }, empty(), 40, 100);
+        assert_eq!(cache.total_bytes, 80);
+        assert_eq!(
+            cache
+                .entries
+                .iter()
+                .map(|(k, _, _)| k.clone())
+                .collect::<Vec<_>>(),
+            vec![GeometryKey::Cube { size: 2 }, GeometryKey::Cube { size: 3 }]
+        );
+        cache.insert_bounded(GeometryKey::Cube { size: 4 }, empty(), 101, 100);
+        assert_eq!(cache.total_bytes, 80);
+        assert_eq!(cache.entries.len(), 2);
     }
 }

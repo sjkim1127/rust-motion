@@ -12,6 +12,7 @@ use super::frame::{
     LIGHT_SPOT, MATERIAL_BLINN, MATERIAL_UNLIT,
 };
 use std::f32::consts::PI;
+use std::sync::OnceLock;
 
 /// Reflectance of dielectrics at normal incidence.
 pub(crate) const DIELECTRIC_F0: f32 = 0.04;
@@ -23,6 +24,19 @@ pub(crate) const SHADOW_NORMAL_OFFSET_TEXELS: f32 = 1.5;
 /// Depth texels of the shadow maps.
 pub(crate) trait ShadowDepth {
     fn load(&self, layer: u32, x: u32, y: u32) -> f32;
+
+    /// Counts lit texels in the 3×3 neighbourhood centred at `(cx, cy)`.
+    fn count_lit_3x3(&self, layer: u32, cx: i32, cy: i32, last: i32, reference: f32) -> u32 {
+        let mut lit = 0u32;
+        for dy in -1..=1 {
+            let y = (cy + dy).clamp(0, last) as u32;
+            for dx in -1..=1 {
+                let x = (cx + dx).clamp(0, last) as u32;
+                lit += u32::from(reference >= self.load(layer, x, y));
+            }
+        }
+        lit
+    }
 }
 
 type Rgb = [f32; 3];
@@ -69,21 +83,75 @@ pub(crate) fn linear_to_srgb(c: f32) -> f32 {
     }
 }
 
-/// Shade a surface point, as premultiplied sRGB-encoded RGBA in `[0, 1]`.
-///
-/// `normal` is the interpolated normal, already flipped for a back face.
-pub(crate) fn shade<S: ShadowDepth>(
+struct SrgbLut {
+    /// `thresh[b]` is the smallest `f32` in `[0, 1]` whose quantized sRGB byte is `>= b`.
+    thresh: [f32; 256],
+    /// Approximate byte indexed by `(c.sqrt() * 255.0) as usize`.
+    guess: [u8; 256],
+}
+
+fn srgb_quantize_ref(c: f32) -> u8 {
+    (linear_to_srgb(c.clamp(0.0, 1.0)).clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+fn srgb_lut() -> &'static SrgbLut {
+    static LUT: OnceLock<SrgbLut> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut thresh = [0.0f32; 256];
+        let max_bits = 1.0f32.to_bits();
+        for (b, slot) in thresh.iter_mut().enumerate().skip(1) {
+            let target = b as u8;
+            let mut lo = 0u32;
+            let mut hi = max_bits;
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if srgb_quantize_ref(f32::from_bits(mid)) >= target {
+                    hi = mid;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            *slot = f32::from_bits(lo);
+        }
+        let mut guess = [0u8; 256];
+        for (i, slot) in guess.iter_mut().enumerate() {
+            let s = i as f32 / 255.0;
+            *slot = srgb_quantize_ref(s * s);
+        }
+        SrgbLut { thresh, guess }
+    })
+}
+
+/// Bit-exact equivalent of `(linear_to_srgb(c.clamp(0.0, 1.0)).clamp(0.0, 1.0) * 255.0 + 0.5) as u8`.
+#[inline]
+pub(crate) fn linear_to_srgb_u8(c: f32) -> u8 {
+    if c.is_nan() || c <= 0.0 {
+        return 0;
+    }
+    if c >= 1.0 {
+        return 255;
+    }
+    let lut = srgb_lut();
+    let idx = (c.sqrt() * 255.0) as usize;
+    let mut b = usize::from(lut.guess[idx.min(255)]);
+    while b < 255 && c >= lut.thresh[b + 1] {
+        b += 1;
+    }
+    while b > 0 && c < lut.thresh[b] {
+        b -= 1;
+    }
+    b as u8
+}
+
+/// Shade a surface point, returning linear RGB and alpha in `[0, 1]` (or sRGB for unlit).
+#[inline]
+fn shade_linear<S: ShadowDepth>(
     frame: &Scene3DFrame,
     shadows: &S,
     material: &MaterialData,
     world: V3,
     normal: V3,
-) -> [f32; 4] {
-    let alpha = material.base[3];
-    if material.kind[0] == MATERIAL_UNLIT {
-        let c = xyz(material.base);
-        return [c[0] * alpha, c[1] * alpha, c[2] * alpha, alpha];
-    }
+) -> (Rgb, f32) {
     let albedo = xyz(material.base);
     let mut color = xyz(material.emissive);
     if frame.view.counts[1] == 1 {
@@ -108,11 +176,66 @@ pub(crate) fn shade<S: ShadowDepth>(
             }
         }
     }
+    (color, material.base[3])
+}
+
+/// Shade a surface point, as premultiplied sRGB-encoded RGBA in `[0, 1]`.
+///
+/// `normal` is the interpolated normal, already flipped for a back face.
+pub(crate) fn shade<S: ShadowDepth>(
+    frame: &Scene3DFrame,
+    shadows: &S,
+    material: &MaterialData,
+    world: V3,
+    normal: V3,
+) -> [f32; 4] {
+    let alpha = material.base[3];
+    if material.kind[0] == MATERIAL_UNLIT {
+        let c = xyz(material.base);
+        return [c[0] * alpha, c[1] * alpha, c[2] * alpha, alpha];
+    }
+    let (color, alpha) = shade_linear(frame, shadows, material, world, normal);
     let mut out = [0.0, 0.0, 0.0, alpha];
     for i in 0..3 {
         out[i] = linear_to_srgb(color[i].clamp(0.0, 1.0)) * alpha;
     }
     out
+}
+
+/// Shade an opaque surface point directly to quantized sRGB RGBA8.
+///
+/// Bit-exact with `shade(...).map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)`.
+#[inline]
+pub(crate) fn shade_rgba8<S: ShadowDepth>(
+    frame: &Scene3DFrame,
+    shadows: &S,
+    material: &MaterialData,
+    world: V3,
+    normal: V3,
+) -> [u8; 4] {
+    let alpha = material.base[3];
+    if material.kind[0] == MATERIAL_UNLIT {
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        let c = xyz(material.base);
+        return [q(c[0] * alpha), q(c[1] * alpha), q(c[2] * alpha), q(alpha)];
+    }
+    if alpha == 1.0 {
+        let (color, _) = shade_linear(frame, shadows, material, world, normal);
+        return [
+            linear_to_srgb_u8(color[0]),
+            linear_to_srgb_u8(color[1]),
+            linear_to_srgb_u8(color[2]),
+            255,
+        ];
+    }
+    let (color, alpha) = shade_linear(frame, shadows, material, world, normal);
+    let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    [
+        q(linear_to_srgb(color[0].clamp(0.0, 1.0)) * alpha),
+        q(linear_to_srgb(color[1].clamp(0.0, 1.0)) * alpha),
+        q(linear_to_srgb(color[2].clamp(0.0, 1.0)) * alpha),
+        q(alpha),
+    ]
 }
 
 fn pbr<S: ShadowDepth>(
@@ -139,14 +262,14 @@ fn pbr<S: ShadowDepth>(
         }
         return out;
     }
-    let Some((l, attenuation)) = incident(light, world) else {
+    let Some((l, attenuation, distance)) = incident(light, world) else {
         return out;
     };
     let n_dot_l = dot(n, l);
     if n_dot_l <= 0.0 || attenuation <= 0.0 {
         return out;
     }
-    let shadow = shadow_factor(frame, shadows, light, world, n);
+    let shadow = shadow_factor(frame, shadows, light, world, n, distance);
     if shadow <= 0.0 {
         return out;
     }
@@ -188,14 +311,14 @@ fn blinn<S: ShadowDepth>(
         }
         return out;
     }
-    let Some((l, attenuation)) = incident(light, world) else {
+    let Some((l, attenuation, distance)) = incident(light, world) else {
         return out;
     };
     let n_dot_l = dot(n, l);
     if n_dot_l <= 0.0 || attenuation <= 0.0 {
         return out;
     }
-    let shadow = shadow_factor(frame, shadows, light, world, n);
+    let shadow = shadow_factor(frame, shadows, light, world, n, distance);
     let h = normalize([v[0] + l[0], v[1] + l[1], v[2] + l[2]]);
     let specular = material.blinn[0] * dot(n, h).max(0.0).powf(material.blinn[1]);
     for i in 0..3 {
@@ -205,10 +328,12 @@ fn blinn<S: ShadowDepth>(
     out
 }
 
-/// Direction towards a non-ambient light and its distance and cone falloff.
-fn incident(light: &LightData, world: V3) -> Option<(V3, f32)> {
+/// Direction towards a non-ambient light, its distance/cone falloff, and its distance
+/// (unused for directional lights).
+#[inline]
+fn incident(light: &LightData, world: V3) -> Option<(V3, f32, f32)> {
     if light.kind[0] == LIGHT_DIRECTIONAL {
-        return Some((scale(xyz(light.direction_decay), -1.0), 1.0));
+        return Some((scale(xyz(light.direction_decay), -1.0), 1.0, 1.0));
     }
     let to_light = sub(xyz(light.position_range), world);
     let distance = dot(to_light, to_light).sqrt();
@@ -219,8 +344,17 @@ fn incident(light: &LightData, world: V3) -> Option<(V3, f32)> {
     let l = scale(to_light, 1.0 / distance);
     // Here range ≥ distance > 0.
     let remaining = (1.0 - distance / range).max(0.0);
+    let decay = light.direction_decay[3];
     let mut attenuation = if remaining > 0.0 {
-        remaining.powf(light.direction_decay[3])
+        if decay == 2.0 {
+            remaining * remaining
+        } else if decay == 1.0 {
+            remaining
+        } else if decay == 0.0 {
+            1.0
+        } else {
+            remaining.powf(decay)
+        }
     } else {
         0.0
     };
@@ -234,10 +368,11 @@ fn incident(light: &LightData, world: V3) -> Option<(V3, f32)> {
             attenuation *= ((cos_angle - outer) / (inner - outer)).clamp(0.0, 1.0);
         }
     }
-    Some((l, attenuation))
+    Some((l, attenuation, distance))
 }
 
 /// Split-sum environment BRDF approximation (Karis, "Physically Based Shading on Mobile").
+#[inline]
 fn env_brdf(f0: Rgb, roughness: f32, n_dot_v: f32) -> Rgb {
     let r = [
         -roughness + 1.0,
@@ -245,7 +380,14 @@ fn env_brdf(f0: Rgb, roughness: f32, n_dot_v: f32) -> Rgb {
         roughness * -0.572 + 1.04,
         roughness * 0.022 - 0.04,
     ];
-    let a004 = (r[0] * r[0]).min((-9.28 * n_dot_v).exp2()) * r[0] + r[1];
+    let r0_sq = r[0] * r[0];
+    let exp_arg = -9.28 * n_dot_v;
+    let term = if r0_sq == 0.0 || exp_arg >= r0_sq.log2() {
+        r0_sq
+    } else {
+        r0_sq.min(exp_arg.exp2())
+    };
+    let a004 = term * r[0] + r[1];
     let a = -1.04 * a004 + r[2];
     let b = 1.04 * a004 + r[3];
     f0.map(|f| (f * a + b).clamp(0.0, 1.0))
@@ -270,6 +412,7 @@ fn shadow_factor<S: ShadowDepth>(
     light: &LightData,
     world: V3,
     n: V3,
+    light_distance: f32,
 ) -> f32 {
     let (first, count) = (light.kind[1], light.kind[2]);
     if count == 0 {
@@ -277,8 +420,7 @@ fn shadow_factor<S: ShadowDepth>(
     }
     let base: &ShadowViewData = &frame.shadow_views[first as usize];
     let distance = if base.axis_kind[3] > 0.5 {
-        let d = sub(world, xyz(base.position_texel));
-        dot(d, d).sqrt()
+        light_distance
     } else {
         1.0
     };
@@ -312,17 +454,8 @@ fn shadow_factor<S: ShadowDepth>(
     let (cx, cy) = ((tx + 0.5).floor() as i32, (ty + 0.5).floor() as i32);
     let reference = ndc[2] * (1.0 + view.bias[1]) + view.bias[0];
     let last = size as i32 - 1;
-    let mut lit = 0.0;
-    for dy in -1..=1 {
-        for dx in -1..=1 {
-            let x = (cx + dx).clamp(0, last) as u32;
-            let y = (cy + dy).clamp(0, last) as u32;
-            if reference >= shadows.load(layer, x, y) {
-                lit += 1.0;
-            }
-        }
-    }
-    lit / 9.0
+    let lit = shadows.count_lit_3x3(layer, cx, cy, last, reference);
+    lit as f32 / 9.0
 }
 
 #[cfg(test)]
@@ -350,6 +483,52 @@ mod tests {
         ];
         for (face, d) in directions.into_iter().enumerate() {
             assert_eq!(cube_face(d), face as u32, "{d:?}");
+        }
+    }
+
+    #[test]
+    fn linear_to_srgb_u8_matches_reference_at_every_threshold_and_edge() {
+        let lut = srgb_lut();
+        for b in 1..=255u8 {
+            let t = lut.thresh[b as usize];
+            assert_eq!(srgb_quantize_ref(t), b, "at threshold {b}");
+            assert!(
+                srgb_quantize_ref(f32::from_bits(t.to_bits() - 1)) < b,
+                "below threshold {b}"
+            );
+            assert_eq!(linear_to_srgb_u8(t), b);
+            assert_eq!(
+                linear_to_srgb_u8(f32::from_bits(t.to_bits() - 1)),
+                srgb_quantize_ref(f32::from_bits(t.to_bits() - 1))
+            );
+        }
+        for c in [
+            f32::NAN,
+            f32::NEG_INFINITY,
+            -1.0,
+            -0.0,
+            0.0,
+            0.003_130_8,
+            0.5,
+            1.0,
+            2.0,
+            f32::INFINITY,
+        ] {
+            assert_eq!(linear_to_srgb_u8(c), srgb_quantize_ref(c), "edge {c}");
+        }
+        for i in 0..=100_000u32 {
+            let c = i as f32 / 100_000.0;
+            assert_eq!(linear_to_srgb_u8(c), srgb_quantize_ref(c), "sample {c}");
+        }
+    }
+
+    #[test]
+    fn fast_decay_matches_powf_bit_for_bit() {
+        for i in 1..=10_000u32 {
+            let x = i as f32 / 10_000.0;
+            assert_eq!((x * x).to_bits(), x.powf(2.0).to_bits(), "x={x}");
+            assert_eq!(x.to_bits(), x.powf(1.0).to_bits(), "x={x}");
+            assert_eq!(1.0f32.to_bits(), x.powf(0.0).to_bits(), "x={x}");
         }
     }
 }

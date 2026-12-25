@@ -55,7 +55,17 @@ pub(crate) fn render_scene3d_on_canvas(
     match place_viewport(x, y, w, h, transform, pixmap.width(), pixmap.height()) {
         Some(None) => {}
         Some(Some(placement)) => {
-            if let Some(image) = render_scene3d_viewport(scene, &placement.viewport) {
+            if opacity.min(1.0) >= 1.0 {
+                let frame = prepare(scene, &placement.viewport);
+                let dst_width = pixmap.width() as usize;
+                raster::render_into(
+                    &frame,
+                    pixmap.data_mut(),
+                    dst_width,
+                    placement.origin[0] as usize,
+                    placement.origin[1] as usize,
+                );
+            } else if let Some(image) = render_scene3d_viewport(scene, &placement.viewport) {
                 pixmap.draw_pixmap(
                     placement.origin[0] as i32,
                     placement.origin[1] as i32,
