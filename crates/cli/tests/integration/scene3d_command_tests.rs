@@ -2,8 +2,12 @@
 
 use serde_json::{json, Value};
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Command, Output};
+#[cfg(unix)]
+use std::{
+    process::Stdio,
+    time::{Duration, Instant},
+};
 
 fn render(dir: &Path, scene: &str) -> Output {
     std::fs::write(dir.join("scene.json"), scene).unwrap();

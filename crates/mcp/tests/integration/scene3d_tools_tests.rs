@@ -402,6 +402,7 @@ fn a_refused_path_says_nothing_about_what_is_outside_the_media_root() {
     std::fs::write(outside.join("there.gltf"), triangle_gltf()).expect("write");
     let absolute = format!("{}/", outside.display());
     // Each pair names a file that exists and one that does not.
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut pairs = vec![
         (
             "../outside/there.gltf".to_string(),
@@ -468,6 +469,7 @@ fn an_absolute_path_inside_the_media_root_is_read() {
     let root = base.path().join("root");
     std::fs::create_dir(&root).expect("root");
     std::fs::write(root.join("tri.gltf"), triangle_gltf()).expect("write");
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut spellings = vec![root.clone(), root.canonicalize().expect("canonical")];
     // A root that is reached through a link, as `/tmp` is on macOS.
     #[cfg(unix)]

@@ -147,6 +147,7 @@ mod tests {
         let node =
             |id: &str, path: &str| json!({ "id": id, "shape": { "type": "gltf", "path": path } });
         let absolute = root.path().join("m.gltf");
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut nodes = vec![
             node("a", "m.gltf"),
             node("b", "./m.gltf"),
