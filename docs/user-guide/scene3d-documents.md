@@ -123,9 +123,58 @@ removed (`removed`).
 
 ## Rendering
 
-`ResolvedScene::scene` is an ordinary `Scene3D`. Render it with `render_scene3d_software`, or put it on
-a composition with `Scene3DEmitter::from_scene`. The MCP server does not render 3D scenes to images
-and does not place them on the timeline yet.
+There are three ways to see a document. All of them use the CPU renderer.
+
+| How | What you get |
+|---|---|
+| `rust-motion scene3d render scene.json -o scene.png` | one PNG at the viewport size |
+| `rust-motion studio --project scene.json` | a browser page that follows the file |
+| MCP tool `scene3d_render` | the picture in the tool result |
+
+This renderer is a preview, not a finished look. It draws flat-shaded faces from back to front: there
+are no shadows, surfaces that cross each other can be drawn in the wrong order, and thin seams show
+between faces.
+
+In Rust, `render_png(&resolved, None)` returns the PNG. `ResolvedScene::scene` is an ordinary
+`Scene3D`, so you can also draw it with `render_scene3d_software`, or put it on a composition with
+`Scene3DEmitter::from_scene`. Scene documents are not placed on the MCP timeline yet.
+
+A `gltf` path given on the command line or to the studio is read from the scene file's folder or
+below it.
+
+### Live preview
+
+```bash
+rust-motion studio --project scene.json
+```
+
+The studio reads a `--project` file whose name ends in `.json` as a scene document. It opens
+`http://localhost:1420`, and the picture changes when you save the file. When the file cannot be
+drawn, the page keeps the last good picture and shows the error over it. A model file that appears or
+changes is drawn too. The picture is at most 1920 pixels on its longer side.
+
+The studio listens on `127.0.0.1` and answers only requests that name it `localhost` or `127.0.0.1`,
+so other web pages cannot read your scene. A program can read the same state:
+
+| Request | Answer |
+|---|---|
+| `GET /api/scene` | `{revision, error, width, height, has_frame}`; `revision` grows with every change |
+| `GET /api/scene/frame.png` | the last good picture, or 404 before there is one |
+
+[`examples/scene3d/cup-table-lamp.json`](../../examples/scene3d/cup-table-lamp.json) is a scene to
+start from.
+
+### MCP server
+
+The server is not published on crates.io, so build it from a checkout of this repository:
+
+```bash
+cargo build --release -p rust-motion-mcp
+```
+
+It speaks MCP over standard input and output, so give your client the path of
+`target/release/rust-motion-mcp` as the command. The folder it is started in is its media root: a
+`gltf` path must lie inside it. `scene3d_render` takes `max_side`, from 64 to 4096 (default 1280).
 
 ## Not implemented
 
@@ -134,7 +183,7 @@ These parts of #249 are not implemented:
 - Occlusion fractions and object-ID masks.
 - Intent-level animation (`turntable`, `orbit`, `move_to`, `follow_path`).
 - `align`, `distribute`, `array` and `look_at`.
-- A Rhai builder, and a `scene3d_preview` tool.
+- A Rhai builder.
 - Mesh-level collision.
 - A constraint solver.
 

@@ -246,3 +246,26 @@ rust-motion skill show                           # print it
 ```
 
 `install` does nothing if the same skill is there, and needs `--force` to replace a different one. Run it again after updating `rust-motion`.
+
+---
+
+### 3.12 `scene3d`
+Draws a [3D scene document](scene3d-documents.md) to a PNG with the CPU renderer.
+
+```bash
+rust-motion scene3d render scene.json -o scene.png
+```
+
+A document that does not resolve, or a model file that may not be read, exits with 4; a file that cannot be read or written, with 1. The output file is written only after the scene is drawn. With `--json`, the result has `ok`, `output`, `width` and `height`, or `ok` and `error`.
+
+---
+
+### 3.13 `studio`
+Opens a browser preview on `127.0.0.1`.
+
+```bash
+rust-motion studio                        # the built-in compositions, port 1420
+rust-motion studio --project scene.json   # a 3D scene document, redrawn on every save
+```
+
+See [Live preview](scene3d-documents.md#live-preview) for what the scene page shows.

@@ -177,7 +177,8 @@ stage 1b.
 
 - Reversed non-goals of the earlier proposal (interactive editor, rigging and IK, near-real-time)
   are recorded in a new ADR.
-- Rendering a 3D scene from the command line without a suitable adapter fails with exit code 2.
+- Rendering a 3D scene from the command line without a suitable adapter fails with exit code 3, the
+  CLI's code for a missing capability.
 - Glass and jelly are approximate in video; the path tracer covers stills.
 - Sound: a reference track in stage 1, effects and music in stage 4.
 - Users may supply logos, voice recordings and motion files as inputs. They are never committed.
