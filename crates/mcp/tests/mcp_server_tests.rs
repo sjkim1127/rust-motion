@@ -200,3 +200,29 @@ fn test_mcp_stdio_stream() {
     let out_str = String::from_utf8(output).expect("valid utf8");
     assert!(out_str.contains("\"id\":100"));
 }
+
+#[test]
+fn a_line_that_is_not_utf8_is_answered_and_the_server_goes_on() {
+    let mut server = McpServer::new();
+    let input: &[u8] = b"\xff\n\
+        {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\xc3\"}\n\
+        {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n";
+    let mut output = Vec::new();
+
+    server
+        .run_stdio(Cursor::new(input), &mut output)
+        .expect("the loop goes on");
+
+    let replies: Vec<serde_json::Value> = String::from_utf8(output)
+        .expect("UTF-8 replies")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("json"))
+        .collect();
+    assert_eq!(replies.len(), 3, "{replies:?}");
+    for reply in &replies[..2] {
+        assert_eq!(reply["error"]["code"], -32700, "{reply}");
+        assert!(reply["id"].is_null(), "{reply}");
+    }
+    assert_eq!(replies[2]["id"], 2);
+    assert!(replies[2]["result"].is_object());
+}

@@ -19,6 +19,16 @@ use tools::{execute_tool, get_tools};
 
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
 
+/// The reply to a line that cannot be read as JSON.
+fn parse_error(reason: &dyn std::fmt::Display) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": Value::Null,
+        "error": { "code": -32700, "message": format!("Parse error: {reason}") }
+    })
+    .to_string()
+}
+
 /// Core MCP Server state and request dispatcher.
 pub struct McpServer {
     pub session: Arc<Mutex<McpSession>>,
@@ -55,14 +65,7 @@ impl McpServer {
 
         let parsed: Value = match serde_json::from_str(trimmed) {
             Ok(v) => v,
-            Err(e) => {
-                let err_resp = json!({
-                    "jsonrpc": "2.0",
-                    "id": Value::Null,
-                    "error": { "code": -32700, "message": format!("Parse error: {e}") }
-                });
-                return Some(err_resp.to_string());
-            }
+            Err(e) => return Some(parse_error(&e)),
         };
 
         let id = parsed.get("id").cloned();
@@ -226,14 +229,25 @@ impl McpServer {
     }
 
     /// Run stdio JSON-RPC loop reading from `reader` and writing to `writer`.
+    ///
+    /// A line that is not UTF-8 is answered with a parse error, like any other line that is not
+    /// JSON, and the loop goes on.
+    ///
+    /// # Errors
+    ///
+    /// Only reading or writing ends the loop with an error.
     pub fn run_stdio<R: BufRead, W: Write>(
         &mut self,
         mut reader: R,
         mut writer: W,
     ) -> std::io::Result<()> {
-        let mut line = String::new();
-        while reader.read_line(&mut line)? > 0 {
-            if let Some(resp) = self.handle_message(&line) {
+        let mut line = Vec::new();
+        while reader.read_until(b'\n', &mut line)? > 0 {
+            let response = match std::str::from_utf8(&line) {
+                Ok(text) => self.handle_message(text),
+                Err(error) => Some(parse_error(&error)),
+            };
+            if let Some(resp) = response {
                 writeln!(writer, "{resp}")?;
                 writer.flush()?;
             }
