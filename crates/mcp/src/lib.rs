@@ -14,7 +14,7 @@ pub mod tools;
 use serde_json::{json, Value};
 use session::McpSession;
 use std::io::{BufRead, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use tools::{execute_tool, get_tools};
 
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
@@ -85,7 +85,7 @@ impl McpServer {
                         "name": "Rust Motion & LightCraft MCP Server",
                         "version": env!("CARGO_PKG_VERSION")
                     },
-                    "instructions": "Video/audio editing server: create projects, edit timeline tracks and clips, apply color grading, and add captions. Register media with asset_import before using it in clips. preview_frame decodes image and video assets but is not a final render, and render_composition is not implemented. For 3D, describe a scene with scene3d_create (nodes, relations such as place.on and place.next_to, camera framing), edit it with scene3d_apply and check the facts it returns; positions are resolved by the engine. 3D scenes are not rendered to images or placed on the timeline by this server yet."
+                    "instructions": "Video/audio editing server: create projects, edit timeline tracks and clips, apply color grading, and add captions. Register media with asset_import before using it in clips. preview_frame decodes image and video assets but is not a final render, and render_composition is not implemented. For 3D, describe a scene with scene3d_create (nodes, relations such as place.on and place.next_to, camera framing), edit it with scene3d_apply and check the facts it returns; positions are resolved by the engine. scene3d_render draws the scene as an image so that you can look at it; it is a CPU preview, not a final render. 3D scenes are not placed on the timeline by this server yet."
                 })
             }
             "notifications/initialized" | "initialized" => {
@@ -182,15 +182,15 @@ impl McpServer {
             }
             "resources/read" => {
                 let uri = params.get("uri").and_then(|v| v.as_str()).unwrap_or("");
-                let sess = self.session.lock().map_err(|e| e.to_string());
+                let sess = self.session.lock().unwrap_or_else(PoisonError::into_inner);
 
-                match (uri, sess) {
-                    ("motion://project", Ok(s)) => {
-                        let text = serde_json::to_string_pretty(&s.project).unwrap_or_default();
+                match uri {
+                    "motion://project" => {
+                        let text = serde_json::to_string_pretty(&sess.project).unwrap_or_default();
                         json!({ "contents": [{ "uri": uri, "mimeType": "application/json", "text": text }] })
                     }
-                    ("motion://timeline", Ok(s)) => {
-                        let text = serde_json::to_string_pretty(&s.timeline).unwrap_or_default();
+                    "motion://timeline" => {
+                        let text = serde_json::to_string_pretty(&sess.timeline).unwrap_or_default();
                         json!({ "contents": [{ "uri": uri, "mimeType": "application/json", "text": text }] })
                     }
                     _ => {

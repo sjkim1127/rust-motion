@@ -7,7 +7,8 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use rust_motion_project::nle::TrackKind;
 use rust_motion_project::AssetKind;
 use serde_json::{json, Value};
-use std::sync::{Arc, Mutex};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Metadata describing an MCP tool.
 #[derive(Debug, Clone)]
@@ -210,6 +211,18 @@ pub fn get_tools() -> Vec<ToolDef> {
     ]
 }
 
+/// Run a tool so that a panic fails that call instead of ending the server.
+fn contained(name: &str, tool: impl FnOnce() -> Result<Value, String>) -> Result<Value, String> {
+    catch_unwind(AssertUnwindSafe(tool)).unwrap_or_else(|panic| {
+        let reason = panic
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("no message");
+        Err(format!("{name} failed inside the server: {reason}"))
+    })
+}
+
 /// Execute an MCP tool call against the session.
 pub fn execute_tool(
     session: &Arc<Mutex<McpSession>>,
@@ -217,10 +230,15 @@ pub fn execute_tool(
     args: Value,
 ) -> Result<Value, String> {
     let args = Args::new(args)?;
-    let mut sess = session
-        .lock()
-        .map_err(|e| format!("session lock error: {e}"))?;
+    contained(name, || {
+        // A panic poisons the lock. The session is still there, and refusing it
+        // would fail every call after the one that panicked.
+        let mut sess = session.lock().unwrap_or_else(PoisonError::into_inner);
+        run_tool(&mut sess, name, &args)
+    })
+}
 
+fn run_tool(sess: &mut McpSession, name: &str, args: &Args) -> Result<Value, String> {
     match name {
         "project_create" => {
             let p_name = args.str("name")?;
@@ -375,5 +393,18 @@ pub fn execute_tool(
             Err(RENDER_UNSUPPORTED.to_string())
         }
         _ => Err(format!("unknown tool '{name}'")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panicking_tool_fails_its_own_call() {
+        let error = contained("scene3d_render", || panic!("index out of range")).unwrap_err();
+
+        assert!(error.contains("scene3d_render"), "{error}");
+        assert!(error.contains("index out of range"), "{error}");
     }
 }

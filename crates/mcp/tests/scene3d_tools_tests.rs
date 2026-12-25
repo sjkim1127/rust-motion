@@ -322,3 +322,49 @@ fn render_returns_an_image_of_the_current_scene() {
     let text = error(&mut server, "scene3d_render", json!({ "max_side": 10 }));
     assert!(text.contains("max_side"), "{text}");
 }
+
+#[test]
+fn the_instructions_say_that_scenes_can_be_drawn() {
+    let mut server = McpServer::new();
+    let response = server
+        .handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
+        .expect("response");
+    let response: Value = serde_json::from_str(&response).expect("json");
+    let instructions = response["result"]["instructions"]
+        .as_str()
+        .expect("instructions");
+
+    assert!(instructions.contains("scene3d_render"), "{instructions}");
+    assert!(
+        !instructions.contains("not rendered to images"),
+        "{instructions}"
+    );
+}
+
+#[test]
+fn a_session_poisoned_by_a_panic_still_answers() {
+    let root = tempfile::tempdir().expect("root");
+    let session = Arc::new(Mutex::new(McpSession::with_media_root(root.path())));
+    let held = Arc::clone(&session);
+    std::thread::spawn(move || {
+        let _session = held.lock().expect("lock");
+        panic!("a tool panics while it holds the session");
+    })
+    .join()
+    .expect_err("the thread panics");
+    let mut server = McpServer::with_session(session);
+
+    ok(
+        &mut server,
+        "scene3d_create",
+        json!({ "document": table_scene() }),
+    );
+
+    let response = server
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"motion://project"}}"#,
+        )
+        .expect("response");
+    let response: Value = serde_json::from_str(&response).expect("json");
+    assert!(response.get("result").is_some(), "{response}");
+}
