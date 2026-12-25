@@ -617,3 +617,30 @@ fn a_set_path_deeper_than_any_field_is_refused() {
     assert_eq!(error.error.code(), "invalid_value");
     assert!(error.to_string().len() < 200, "the path is not echoed");
 }
+
+/// `count` boxes of one metre, all in the same place.
+fn pile(count: usize) -> InspectReport {
+    let nodes: Vec<_> = (0..count)
+        .map(|i| json!({ "id": format!("n{i}"), "shape": { "type": "box", "size": [1.0, 1.0, 1.0] } }))
+        .collect();
+    inspect(&resolved(&doc(json!({ "nodes": nodes }))))
+}
+
+#[test]
+fn a_long_list_of_interpenetrations_is_cut_and_counted() {
+    // 45 boxes make 990 pairs, which are all listed.
+    let whole = pile(45);
+    assert_eq!(whole.interpenetrations.len(), 990);
+    assert!(!whole.notes.iter().any(|note| note.contains("990")));
+
+    // 60 boxes make 1,770.
+    let cut = pile(60);
+    assert_eq!(cut.interpenetrations.len(), 1000);
+    let first = &cut.interpenetrations[0];
+    assert_eq!((first.a.as_str(), first.b.as_str()), ("n0", "n1"));
+    assert!(
+        cut.notes.iter().any(|note| note.contains("1770")),
+        "{:?}",
+        cut.notes
+    );
+}

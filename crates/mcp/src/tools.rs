@@ -151,7 +151,7 @@ pub fn get_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "scene3d_create",
-            description: "Create (or replace) the session's 3D scene from a declarative JSON document and return facts about it. Units are meters, +Y is up, front views look from +Z. Give nodes ids and shapes (box size [w,h,d], sphere radius, cylinder radius+height, torus major_radius+minor_radius, plane width+depth, gltf path inside the media root) and position them by relation instead of coordinates: place {\"on\": id} rests a node on another, place {\"next_to\": id, \"side\": left|right|front|back, \"gap\": meters} stands it beside one. Without a camera, the camera frames every node with a 10% margin; camera.frame {targets, margin, view: front|back|left|right|top|three_quarter} frames chosen nodes. The result reports each node's world bounds, screen box and whether it is in frame, plus bounding-box interpenetrations. Errors start with a code such as [missing_id], [relation_cycle] or [empty_bounds]. Returns facts, not a picture; call scene3d_render to see the scene.",
+            description: "Create (or replace) the session's 3D scene from a declarative JSON document and return facts about it. Units are meters, +Y is up, front views look from +Z. Give nodes ids and shapes (box size [w,h,d], sphere radius, cylinder radius+height, torus major_radius+minor_radius, plane width+depth, gltf path inside the media root) and position them by relation instead of coordinates: place {\"on\": id} rests a node on another, place {\"next_to\": id, \"side\": left|right|front|back, \"gap\": meters} stands it beside one. Without a camera, the camera frames every node with a 10% margin; camera.frame {targets, margin, view: front|back|left|right|top|three_quarter} frames chosen nodes. The result reports each node's world bounds, screen box and whether it is in frame, plus bounding-box interpenetrations (the first 1000 pairs; the notes give the total when there are more). Errors start with a code such as [missing_id], [relation_cycle] or [empty_bounds]. Returns facts, not a picture; call scene3d_render to see the scene.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -176,7 +176,7 @@ pub fn get_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "scene3d_inspect",
-            description: "Report facts about the current 3D scene: camera, each node's world bounds, size, screen box, frame coverage and clipping, the ids not fully in frame, and bounding-box interpenetrations. Occlusion is not computed.",
+            description: "Report facts about the current 3D scene: camera, each node's world bounds, size, screen box, frame coverage and clipping, the ids not fully in frame, and bounding-box interpenetrations (the first 1000 pairs; the notes give the total when there are more). Occlusion is not computed.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
