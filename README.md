@@ -58,6 +58,38 @@ Choose Remotion when you need arbitrary web content or the React ecosystem. Choo
 
 ---
 
+## Gallery
+
+### Made with Rust Motion today
+
+<p align="center">
+  <img src="./assets/luna-moth-collage.jpg" alt="Collage of a luna moth with eyes on its wings above a stone arch, between a scalloped sky and a flower meadow" width="480" />
+</p>
+
+One Rhai script, [`examples/luna-moth-collage.rhai`](examples/luna-moth-collage.rhai), with WGSL shaders and no image files. It needs `--backend gpu`, because shaders only run there. From a checkout of this repository:
+
+```bash
+cargo run --release -p rust-motion-cli --features gpu -- render \
+  --script examples/luna-moth-collage.rhai --backend gpu \
+  --width 1080 --height 1350 --fps 30 --duration 120 -o luna-moth.mp4
+```
+
+The result is a 4-second 1080x1350 video; the image above is its first frame, scaled down.
+
+### Experimental 3D targets
+
+These images are targets for future 3D work. They are rendered by the prototype renderers in [`examples/3d-art`](examples/3d-art), **not by the Rust Motion engine yet**, with no image, texture or mesh files.
+
+| Hearts | Quill | Jelly |
+|---|---|---|
+| ![Rows of glossy inflated hearts](assets/3d-art/hearts.jpg) | ![Coils and ribbons of rolled paper](assets/3d-art/quill.jpg) | ![An iridescent jelly dome with a cherry](assets/3d-art/jelly.jpg) |
+| **Glass** | **Flower cluster** | **Toy creature** |
+| ![Floating clear glass shapes](assets/3d-art/glass.jpg) | ![A cluster of glossy toy flowers and blocks](assets/3d-art/flower-cluster.jpg) | ![A small toy creature holding a lollipop](assets/3d-art/toy-creature.jpg) |
+
+How to run each project: [hearts and quill](examples/3d-art/hearts-quill/README.md), [jelly and glass](examples/3d-art/jelly-glass/README.md), [flower cluster and toy creature](examples/3d-art/toys/README.md).
+
+---
+
 ## Status
 
 Rust Motion follows [SemVer 2.x](docs/specifications/stability.md).
