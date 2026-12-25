@@ -163,13 +163,25 @@ impl AacEncoder {
             }
         }
         let mut out = Vec::new();
-        while self.pending[0].len() >= FRAME {
+        let mut cursor = 0;
+        while self.pending[0].len() - cursor >= FRAME {
             let new: Vec<Vec<f32>> = self
                 .pending
-                .iter_mut()
-                .map(|p| p.drain(..FRAME).collect())
+                .iter()
+                .map(|p| p[cursor..cursor + FRAME].to_vec())
                 .collect();
+            cursor += FRAME;
             out.push(self.encode_block(new));
+        }
+        if cursor > 0 {
+            // Drain once after the loop so draining is O(n) instead of O(n^2).
+            for p in &mut self.pending {
+                if cursor >= p.len() {
+                    p.clear();
+                } else {
+                    p.drain(..cursor);
+                }
+            }
         }
         Ok(out)
     }

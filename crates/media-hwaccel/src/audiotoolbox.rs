@@ -303,6 +303,22 @@ impl AtAacEncoder {
                 samples.len()
             )));
         }
+        if self.pending_pcm.is_empty() {
+            // Drain directly from the caller's slice to avoid copying and shifting large buffers.
+            let (packets, consumed_frames) = drain_packets_from(
+                self.converter,
+                self.channels,
+                self.max_packet_bytes,
+                &mut self.next_pts,
+                samples,
+                false,
+            )?;
+            let tail_start = consumed_frames * ch;
+            if tail_start < samples.len() {
+                self.pending_pcm.extend_from_slice(&samples[tail_start..]);
+            }
+            return Ok(packets);
+        }
         self.pending_pcm.extend_from_slice(samples);
         self.drain_packets(false)
     }
@@ -321,106 +337,156 @@ impl AtAacEncoder {
 
     fn drain_packets(&mut self, eof: bool) -> Result<Vec<EncodedPacket>, MediaError> {
         let ch = self.channels as usize;
-        let mut out_packets = Vec::new();
-        let mut pkt_buf = vec![0u8; self.max_packet_bytes];
-        let mut pkt_desc = AudioStreamPacketDescription::default();
-
-        loop {
-            let available_frames = self.pending_pcm.len() / ch;
-            if !eof && available_frames < AAC_FRAME_SAMPLES {
-                break;
+        let (packets, consumed_frames) = drain_packets_from(
+            self.converter,
+            self.channels,
+            self.max_packet_bytes,
+            &mut self.next_pts,
+            &self.pending_pcm,
+            eof,
+        )?;
+        if consumed_frames > 0 {
+            // Drain once after the loop so draining is O(n) instead of O(n^2).
+            let consumed_samples = consumed_frames * ch;
+            if consumed_samples >= self.pending_pcm.len() {
+                self.pending_pcm.clear();
+            } else {
+                self.pending_pcm.drain(0..consumed_samples);
             }
-            if eof && available_frames == 0 {
-                // Probe once with eof=true to drain any buffered priming packet, then stop when empty.
-                let mut feed = InputFeedState {
-                    ptr: null(),
-                    total_frames: 0,
-                    consumed_frames: 0,
-                    channels: ch,
-                    eof: true,
-                };
-                let Some(pkt) = self.pull_one_packet(&mut feed, &mut pkt_buf, &mut pkt_desc)?
-                else {
-                    break;
-                };
-                out_packets.push(pkt);
-                continue;
-            }
+        }
+        Ok(packets)
+    }
+}
 
+fn drain_packets_from(
+    converter: AudioConverterRef,
+    channels: u16,
+    max_packet_bytes: usize,
+    next_pts: &mut i64,
+    pcm: &[f32],
+    eof: bool,
+) -> Result<(Vec<EncodedPacket>, usize), MediaError> {
+    let ch = channels as usize;
+    let total_frames = pcm.len() / ch;
+    let mut cursor_frames = 0usize;
+    let mut out_packets = Vec::new();
+    let mut pkt_buf = vec![0u8; max_packet_bytes];
+    let mut pkt_desc = AudioStreamPacketDescription::default();
+
+    loop {
+        let available_frames = total_frames.saturating_sub(cursor_frames);
+        if !eof && available_frames < AAC_FRAME_SAMPLES {
+            break;
+        }
+        if eof && available_frames == 0 {
+            // Probe once with eof=true to drain any buffered priming packet, then stop when empty.
             let mut feed = InputFeedState {
-                ptr: self.pending_pcm.as_ptr(),
-                total_frames: available_frames,
+                ptr: null(),
+                total_frames: 0,
                 consumed_frames: 0,
                 channels: ch,
-                eof,
+                eof: true,
             };
-            let maybe_pkt = self.pull_one_packet(&mut feed, &mut pkt_buf, &mut pkt_desc)?;
-            if feed.consumed_frames > 0 {
-                self.pending_pcm.drain(0..feed.consumed_frames * ch);
-            }
-            match maybe_pkt {
-                Some(pkt) => out_packets.push(pkt),
-                None => break,
-            }
+            let Some(pkt) = pull_one_packet(
+                converter,
+                channels,
+                next_pts,
+                &mut feed,
+                &mut pkt_buf,
+                &mut pkt_desc,
+            )?
+            else {
+                break;
+            };
+            out_packets.push(pkt);
+            continue;
         }
 
-        Ok(out_packets)
+        // SAFETY: `cursor_frames <= total_frames`, so `cursor_frames * ch <= pcm.len()`, and `pcm`
+        // stays borrowed and unmodified for the duration of the synchronous FFI call.
+        let slice_ptr = unsafe { pcm.as_ptr().add(cursor_frames * ch) };
+        let mut feed = InputFeedState {
+            ptr: slice_ptr,
+            total_frames: available_frames,
+            consumed_frames: 0,
+            channels: ch,
+            eof,
+        };
+        let maybe_pkt = pull_one_packet(
+            converter,
+            channels,
+            next_pts,
+            &mut feed,
+            &mut pkt_buf,
+            &mut pkt_desc,
+        )?;
+        cursor_frames = cursor_frames
+            .saturating_add(feed.consumed_frames)
+            .min(total_frames);
+        match maybe_pkt {
+            Some(pkt) => out_packets.push(pkt),
+            None => break,
+        }
     }
 
-    fn pull_one_packet(
-        &mut self,
-        feed: &mut InputFeedState,
-        pkt_buf: &mut [u8],
-        pkt_desc: &mut AudioStreamPacketDescription,
-    ) -> Result<Option<EncodedPacket>, MediaError> {
-        let mut io_output_packets = 1u32;
-        let mut out_list = AudioBufferList {
-            m_number_buffers: 1,
-            m_buffers: [AudioBuffer {
-                m_number_channels: u32::from(self.channels),
-                m_data_byte_size: pkt_buf.len() as u32,
-                m_data: pkt_buf.as_mut_ptr().cast(),
-            }],
-        };
+    Ok((out_packets, cursor_frames))
+}
 
-        // SAFETY: `feed` outlives this synchronous FFI call and `pkt_buf` has `pkt_buf.len()` bytes.
-        let status = unsafe {
-            AudioConverterFillComplexBuffer(
-                self.converter,
-                feed_pcm_callback,
-                (feed as *mut InputFeedState).cast(),
-                &mut io_output_packets,
-                &mut out_list,
-                pkt_desc,
-            )
-        };
-        if status != 0 && status != NEED_MORE_DATA_STATUS {
-            return Err(MediaError::Codec(format!(
-                "AudioConverterFillComplexBuffer failed with OSStatus {status}"
-            )));
-        }
-        if io_output_packets == 0 {
-            return Ok(None);
-        }
+fn pull_one_packet(
+    converter: AudioConverterRef,
+    channels: u16,
+    next_pts: &mut i64,
+    feed: &mut InputFeedState,
+    pkt_buf: &mut [u8],
+    pkt_desc: &mut AudioStreamPacketDescription,
+) -> Result<Option<EncodedPacket>, MediaError> {
+    let mut io_output_packets = 1u32;
+    let mut out_list = AudioBufferList {
+        m_number_buffers: 1,
+        m_buffers: [AudioBuffer {
+            m_number_channels: u32::from(channels),
+            m_data_byte_size: pkt_buf.len() as u32,
+            m_data: pkt_buf.as_mut_ptr().cast(),
+        }],
+    };
 
-        let start = usize::try_from(pkt_desc.m_start_offset.max(0)).unwrap_or(0);
-        let size = (pkt_desc.m_data_byte_size as usize)
-            .min(out_list.m_buffers[0].m_data_byte_size as usize);
-        if size == 0 || start.saturating_add(size) > pkt_buf.len() {
-            return Ok(None);
-        }
-
-        let pts = self.next_pts;
-        self.next_pts += AAC_FRAME_SAMPLES as i64;
-        Ok(Some(EncodedPacket {
-            stream_index: 1,
-            data: pkt_buf[start..start + size].to_vec(),
-            pts,
-            dts: pts,
-            duration: AAC_FRAME_SAMPLES as i64,
-            is_keyframe: true,
-        }))
+    // SAFETY: `feed` outlives this synchronous FFI call and `pkt_buf` has `pkt_buf.len()` bytes.
+    let status = unsafe {
+        AudioConverterFillComplexBuffer(
+            converter,
+            feed_pcm_callback,
+            (feed as *mut InputFeedState).cast(),
+            &mut io_output_packets,
+            &mut out_list,
+            pkt_desc,
+        )
+    };
+    if status != 0 && status != NEED_MORE_DATA_STATUS {
+        return Err(MediaError::Codec(format!(
+            "AudioConverterFillComplexBuffer failed with OSStatus {status}"
+        )));
     }
+    if io_output_packets == 0 {
+        return Ok(None);
+    }
+
+    let start = usize::try_from(pkt_desc.m_start_offset.max(0)).unwrap_or(0);
+    let size =
+        (pkt_desc.m_data_byte_size as usize).min(out_list.m_buffers[0].m_data_byte_size as usize);
+    if size == 0 || start.saturating_add(size) > pkt_buf.len() {
+        return Ok(None);
+    }
+
+    let pts = *next_pts;
+    *next_pts += AAC_FRAME_SAMPLES as i64;
+    Ok(Some(EncodedPacket {
+        stream_index: 1,
+        data: pkt_buf[start..start + size].to_vec(),
+        pts,
+        dts: pts,
+        duration: AAC_FRAME_SAMPLES as i64,
+        is_keyframe: true,
+    }))
 }
 
 impl Drop for AtAacEncoder {
@@ -584,5 +650,57 @@ mod tests {
         };
         assert_eq!(status, -50);
         assert_eq!(state.consumed_frames, 0);
+    }
+
+    #[test]
+    fn aac_single_shot_matches_chunked_encoding_and_preserves_pts() {
+        let sample_rate = 48_000u32;
+        let channels = 2usize;
+        // 5000 frames (~0.1s) so tail is unaligned (< 1024).
+        let frames = 5000usize;
+        let mut pcm = Vec::with_capacity(frames * channels);
+        for i in 0..frames {
+            let s = (i as f32 * 0.05).sin() * 0.4;
+            pcm.push(s);
+            pcm.push(-s);
+        }
+
+        let mut single = AtAacEncoder::new(sample_rate, channels as u16, 128_000).unwrap();
+        let mut single_pkts = single.encode_interleaved_f32(&pcm).unwrap();
+        single_pkts.extend(single.flush().unwrap());
+
+        let mut chunked = AtAacEncoder::new(sample_rate, channels as u16, 128_000).unwrap();
+        let mut chunked_pkts = Vec::new();
+        for chunk in pcm.chunks(777 * channels) {
+            chunked_pkts.extend(chunked.encode_interleaved_f32(chunk).unwrap());
+        }
+        chunked_pkts.extend(chunked.flush().unwrap());
+
+        assert!(!single_pkts.is_empty());
+        assert_eq!(single_pkts.len(), chunked_pkts.len());
+        // Single-shot feeds up to 5000 frames of lookahead while 777-frame chunks starve
+        // AudioToolbox's internal encoder lookahead slightly; verify identical framing,
+        // PTS progression, and payload validity (and byte-exact equality at frame-aligned chunks).
+        let mut aligned = AtAacEncoder::new(sample_rate, channels as u16, 128_000).unwrap();
+        let mut aligned_pkts = Vec::new();
+        for chunk in pcm.chunks(AAC_FRAME_SAMPLES * channels) {
+            aligned_pkts.extend(aligned.encode_interleaved_f32(chunk).unwrap());
+        }
+        aligned_pkts.extend(aligned.flush().unwrap());
+        assert_eq!(single_pkts.len(), aligned_pkts.len());
+
+        for (idx, ((a, b), c)) in single_pkts
+            .iter()
+            .zip(&chunked_pkts)
+            .zip(&aligned_pkts)
+            .enumerate()
+        {
+            assert_eq!(a.pts, idx as i64 * AAC_FRAME_SAMPLES as i64);
+            assert_eq!(a.pts, b.pts);
+            assert_eq!(a.pts, c.pts);
+            assert_eq!(a.duration, AAC_FRAME_SAMPLES as i64);
+            assert!(!a.data.is_empty() && !b.data.is_empty());
+            assert_eq!(a.data, c.data, "frame-aligned mismatch at packet {idx}");
+        }
     }
 }
