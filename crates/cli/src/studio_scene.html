@@ -45,10 +45,10 @@
       status.textContent = "revision " + scene.revision + (scene.error ? ", with an error" : "");
       error.textContent = scene.error ?? "";
       error.hidden = !scene.error;
+      frame.hidden = !scene.has_frame;
       if (scene.has_frame) {
         loads += 1;
         frame.src = "/api/scene/frame.png?rev=" + scene.revision + "&load=" + loads;
-        frame.hidden = false;
       }
     }
 

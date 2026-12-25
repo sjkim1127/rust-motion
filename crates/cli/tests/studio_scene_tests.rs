@@ -149,4 +149,6 @@ async fn the_page_shows_errors_as_text() {
     assert!(page.contains("/api/scene/frame.png"), "not the scene page");
     assert!(page.contains("textContent"));
     assert!(!page.contains("innerHTML"));
+    // A restarted studio may have no picture: the page must not leave the old one up.
+    assert!(page.contains("frame.hidden = !scene.has_frame;"));
 }
