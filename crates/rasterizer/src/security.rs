@@ -11,10 +11,12 @@ const MAX_LINKS: usize = 40;
 /// A folder that a path from an untrusted document or request may not leave, such as the folder
 /// of a scene file or the media root of a server.
 ///
-/// A path is judged by its text before anything on disk is looked up for it, so one that leaves
-/// the folder is refused in the same words whether or not its target exists. A path that stays
-/// inside by its text is then resolved, and refused if a link leads it out. `.` and `..` are
-/// worked out from the text, so `..` never steps back from the far end of a link.
+/// A path is judged by its text first. A relative path that leaves the folder is refused without
+/// anything on disk being looked up for it. An absolute path that is not under the folder by its
+/// text is looked up only to learn whether it names something inside by another name, and is
+/// otherwise refused in the same words whether or not anything is there. A path that stays inside
+/// by its text is resolved, and refused if a link leads it out. `.` and `..` are worked out from
+/// the text, so `..` never steps back from the far end of a link.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaRoot {
     canonical: PathBuf,
@@ -55,14 +57,17 @@ impl MediaRoot {
 
     /// The canonical location of what `path` names, inside the folder.
     ///
-    /// `path` is relative to the folder, or absolute and starting with the folder, written either
-    /// as it was given to [`MediaRoot::new`] or with its links resolved.
+    /// `path` is relative to the folder, or absolute and naming something inside it, however the
+    /// folder is written there.
     ///
     /// # Errors
     ///
     /// The path leaves the folder, or cannot be resolved.
     pub fn resolve(&self, path: &str) -> Result<PathBuf, MediaRootError> {
-        let below = self.below(Path::new(path)).ok_or(MediaRootError::Outside)?;
+        let path = Path::new(path);
+        let Some(below) = self.below(path) else {
+            return self.by_another_name(path).ok_or(MediaRootError::Outside);
+        };
         // What was judged is what is looked up: no `..` is left to walk on disk.
         match self.canonical.join(&below).canonicalize() {
             Ok(found) if found.starts_with(&self.canonical) => Ok(found),
@@ -94,6 +99,27 @@ impl MediaRoot {
             }
         }
         Some(below)
+    }
+
+    /// What `path`, an absolute one that is not under the folder by its text, names inside the
+    /// folder all the same: through a link, as `/tmp` is on macOS, or with other letter case.
+    /// `None` for anything else, there or not, so that the refusal tells nothing about the files
+    /// outside.
+    fn by_another_name(&self, path: &Path) -> Option<PathBuf> {
+        if !path.is_absolute() {
+            return None;
+        }
+        let normal = lexically_normal(path);
+        // Only on the folder's own volume: on Windows, looking up a path on another host sends
+        // that host the user's credentials.
+        let volume = normal.components().next();
+        if volume != self.spelled.components().next()
+            && volume != self.canonical.components().next()
+        {
+            return None;
+        }
+        let found = normal.canonicalize().ok()?;
+        found.starts_with(&self.canonical).then_some(found)
     }
 
     /// Whether the links along `below`, a path relative to the folder, lead out of it. Only links
@@ -359,6 +385,36 @@ mod tests {
         }
         let looped = root.resolve("loop");
         assert!(matches!(looped, Err(MediaRootError::Io(_))), "{looped:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_media_root_takes_an_absolute_path_that_reaches_it_by_another_name() {
+        use std::os::unix::fs::symlink;
+        let (base, root) = rooted();
+        let inside = root.path().join("inside");
+        // As `/tmp` reaches `/private/tmp` on macOS.
+        let alias = base.path().join("alias");
+        symlink(base.path().join("root"), &alias).unwrap();
+        for name in ["inside", "sub/../inside"] {
+            let path = alias.join(name);
+            assert_eq!(root.resolve(path.to_str().unwrap()).unwrap(), inside);
+        }
+        // Another case of the letters, where the file system takes it.
+        let shouted = base.path().join("ROOT/inside");
+        if shouted.exists() {
+            assert_eq!(root.resolve(shouted.to_str().unwrap()).unwrap(), inside);
+        }
+        // Whatever else is true of such a path, the answer is the same.
+        symlink(
+            base.path().join("outside/secret"),
+            base.path().join("root/away"),
+        )
+        .unwrap();
+        for name in ["absent", "away", "../outside/secret", "../outside/absent"] {
+            let path = alias.join(name);
+            assert!(is_outside(&root, path.to_str().unwrap()), "{name}");
+        }
     }
 
     #[test]

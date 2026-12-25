@@ -479,12 +479,16 @@ fn an_absolute_path_inside_the_media_root_is_read() {
 
     for given in &spellings {
         let mut server = server_in(given);
-        for folder in [given, &spellings[1]] {
+        ok(&mut server, "project_create", json!({ "name": "p" }));
+        // Every spelling of the folder, whichever one the server was given.
+        for (i, folder) in spellings.iter().enumerate() {
             let path = folder.join("tri.gltf");
+            let path = path.to_str().expect("utf-8");
+            ok(&mut server, "scene3d_create", model_scene(path));
             ok(
                 &mut server,
-                "scene3d_create",
-                model_scene(path.to_str().expect("utf-8")),
+                "asset_import",
+                json!({ "path": path, "kind": "audio", "asset_id": format!("a{i}") }),
             );
         }
     }

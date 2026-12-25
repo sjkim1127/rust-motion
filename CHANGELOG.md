@@ -21,6 +21,7 @@
 - **`studio` listens on `127.0.0.1` only**, like `serve`, so other machines can no longer reach it.
 - **`studio` refuses foreign callers**: a request whose `Host` or `Origin` is not `localhost` or `127.0.0.1` on its port gets 403, so another web page cannot read from it.
 - **`rust_motion_cli::Commands`** has a new variant, `Scene3d`; exhaustive matches on it need an arm.
+- **`asset_import` in the MCP server reads `..` from the text of a path**, no longer on disk. With `current` a symlink, `current/../shared/s.wav` now means `shared/s.wav`, not `shared` beside the link's target, and a relative path that climbs out of the media root is refused even if it would come back. Absolute paths that name a file inside the root work as before, however the root is written in them.
 
 ### Fixed
 
@@ -30,7 +31,7 @@
   - `inspect` lists the first 1000 interpenetrating pairs, and its `notes` give the total. Listing them all could take gigabytes.
   - A node `id` is at most 256 bytes; longer ones are refused with `invalid_id`. Every listed pair repeats two ids, so long ids took gigabytes even with the list cut.
   - A model that is not a regular file is refused, and the studio reads only a regular scene file, because reading a FIFO need never end.
-  - A model path is judged by its text before anything is looked up, and `..` is worked out from the text. The CLI, the studio and the MCP server share the rule: a path relative to the folder, or an absolute one inside it, that no symlink leads out. In the MCP server, neither `asset_import` nor a model path tells any more whether a file outside the media root exists or where a symlink leads. New in the library: `security::MediaRoot`, `scene3d::document::read_gltf_mesh`, `scene3d::document::ModelCache` and `scene3d::document::MAX_ASSET_BYTES`.
+  - A model path is judged by its text first, and `..` is worked out from the text. The CLI, the studio and the MCP server share the rule: a path relative to the folder, or an absolute one that names something inside it, that no symlink leads out. In the MCP server, neither `asset_import` nor a model path tells any more whether a file outside the media root exists or where a symlink leads. New in the library: `security::MediaRoot`, `scene3d::document::read_gltf_mesh`, `scene3d::document::ModelCache` and `scene3d::document::MAX_ASSET_BYTES`.
   - A model file is decoded once per scene, however its path is written. Each spelling of a path (`./m.glb`, `a/../m.glb`, a hard link) used to load another copy, so a small scene took gigabytes.
 - **glTF models** (`parse_gltf`, `parse_glb`, scene documents and the Rhai `gltf()`):
   - Only the first buffer may leave out its `uri`, and the GLB binary chunk is no longer copied; a 1 MB file with many such buffers took gigabytes.

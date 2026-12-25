@@ -57,10 +57,12 @@ A `gltf` shape names a `.glb` file or a self-contained `.gltf` file, read in its
 uses meters).
 
 The path is relative to the scene file's folder, or through MCP to the server's media root. An
-absolute path is accepted when it starts with that folder, written as you gave it or with its
-symlinks resolved. `.` and `..` are worked out from the text of the path. A path that leaves the
-folder is refused from its text alone, before anything on disk is looked up for it, and a symlink
-that leads out is refused once it is resolved.
+absolute path is accepted when it names something inside that folder, however the folder is written
+in it, such as through `/tmp` for `/private/tmp` on macOS. `.` and `..` are worked out from the text
+of the path, so `..` after a symlink leads back to the folder that holds the link, not to the parent
+of the link's target. A relative path that climbs out of the folder is refused from its text alone,
+before anything on disk is looked up for it. Every other path that leads outside is refused in the
+same words whether or not anything is there.
 
 The file must be a regular file of at most 256 MiB. Its `POSITION` values must be finite numbers,
 every accessor must lie inside its `bufferView`, and only the first buffer of a GLB may leave out

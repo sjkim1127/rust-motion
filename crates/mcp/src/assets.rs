@@ -1,8 +1,8 @@
 //! Media assets: registration, and the sandbox that bounds which files a session may read.
 //!
 //! Paths come from an agent, so every file is resolved against the session's media root and
-//! rejected when it (or a symlink target) lies outside it. A path that leaves the root by its text
-//! is refused before anything is looked up for it, and no refusal says where a link leads.
+//! rejected when it (or a symlink target) lies outside it, by the rule of [`MediaRoot`]. No refusal
+//! says whether a file outside exists or where a link leads.
 
 use crate::session::McpSession;
 use rust_motion_project::{AssetKind, AssetRef};

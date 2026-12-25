@@ -65,13 +65,13 @@ fn an_asset_outside_the_scene_folder_is_refused() {
 }
 
 #[test]
-fn a_model_path_is_judged_by_its_text_before_the_disk_is_read() {
+fn a_model_path_that_leaves_the_folder_is_refused_by_the_rule() {
     let dir = tempfile::tempdir().unwrap();
     let scene = |path: Value| {
         json!({"nodes": [{"id": "a", "shape": {"type": "gltf", "path": path}}]}).to_string()
     };
     let elsewhere = tempfile::tempdir().unwrap();
-    // None of these files exists, so looking one up would say that and not name the rule.
+    // None of these files exists, and the refusal names the rule all the same.
     for path in [
         json!(elsewhere.path().join("nowhere/model.glb")),
         json!("../missing.glb"),
