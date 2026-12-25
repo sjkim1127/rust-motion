@@ -97,7 +97,7 @@ impl MetalScene3d {
                 encode_shadows(state, cmd, &maps, frame, &data);
                 maps
             };
-            let memoryless = state.memoryless && triangles(frame) <= MAX_MEMORYLESS_TRIANGLES;
+            let memoryless = state.memoryless && triangles(frame) <= state.max_memoryless_triangles;
             let msaa = self.msaa_targets(device, memoryless, size);
             encode_color(state, cmd, &msaa, target, &shadow_maps, frame, &data);
         });
@@ -260,6 +260,8 @@ struct State {
     no_shadow_maps: Texture,
     /// MSAA samples can stay in tile memory.
     memoryless: bool,
+    /// Most triangles a pass draws into memoryless targets.
+    max_memoryless_triangles: u64,
 }
 
 impl State {
@@ -293,6 +295,7 @@ impl State {
             depth_line_blend: depth(MTLCompareFunction::GreaterEqual, false),
             no_shadow_maps: shadow_array(device, 1, 1),
             memoryless: device.supports_family(MTLGPUFamily::Apple1),
+            max_memoryless_triangles: MAX_MEMORYLESS_TRIANGLES,
         })
     }
 }

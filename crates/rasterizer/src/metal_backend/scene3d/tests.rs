@@ -694,13 +694,8 @@ fn private_msaa_targets_draw_the_same_image() {
     assert_eq!(d.max, 0, "{d:?}");
 }
 
-/// The command buffer fails if this much geometry is drawn into memoryless targets.
-#[test]
-fn very_dense_geometry_draws_into_backed_targets() {
-    let Some(executor) = executor() else {
-        return;
-    };
-    // 64 000 spheres of 1 536 triangles.
+/// 64 000 spheres of 1 536 triangles.
+fn dense_scene() -> Scene3D {
     let mut scene = stage();
     studio_lights(&mut scene);
     scene.add_node(
@@ -710,13 +705,56 @@ fn very_dense_geometry_draws_into_backed_targets() {
         )
         .with_instancing(InstancingBuffer::grid_3d(80, 40, 20, 1.5)),
     );
-    let frame = prepare(&scene, &Viewport3D::full(3840, 2160));
+    scene
+}
+
+/// The command buffer fails if this much geometry is drawn into memoryless targets.
+#[test]
+fn very_dense_geometry_draws_into_backed_targets() {
+    let Some(executor) = executor() else {
+        return;
+    };
+    let frame = prepare(&dense_scene(), &Viewport3D::full(3840, 2160));
     assert!(triangles(&frame) > 90_000_000);
     // `draw_metal` checks that the command buffer completed.
     let image = draw_metal(&executor, &executor.scene3d, &frame);
     assert!(image.chunks_exact(4).any(|p| p != frame.clear));
     let targets = executor.scene3d.targets.lock().expect("targets");
     assert!(targets.msaa.iter().all(|msaa| !msaa.memoryless));
+}
+
+/// The GPU leaves the targets of a command buffer it gives up on half drawn. The frame must
+/// then fail instead of returning that image.
+#[test]
+fn a_failed_command_buffer_is_an_error() {
+    let Some(executor) = executor() else {
+        return;
+    };
+    // Draw the dense pass into memoryless targets after all, which overflows the tiler.
+    let mut state = State::new(&executor.device).expect("state");
+    state.max_memoryless_triangles = u64::MAX;
+    assert!(executor.scene3d.state.set(Ok(state)).is_ok());
+
+    let mut canvas = Scene::new();
+    canvas.push(SceneNode::Scene3D {
+        x: 0.0,
+        y: 0.0,
+        w: 3840.0,
+        h: 2160.0,
+        scene: Box::new(dense_scene()),
+        opacity: 1.0,
+    });
+    let config = FrameConfig::new(3840, 2160, 0, 30.0);
+    match executor.render_frame(&canvas, &config) {
+        Err(error) => assert!(error.to_string().contains("did not complete"), "{error}"),
+        // A GPU with room for the whole pass completes it, and then the frame is whole.
+        Ok(image) => {
+            let frame = prepare(&dense_scene(), &Viewport3D::full(3840, 2160));
+            let backed = draw_metal(&executor, &MetalScene3d::default(), &frame);
+            let d = diff(&backed, image.as_raw());
+            assert_eq!(d.outliers, 0, "{d:?}");
+        }
+    }
 }
 
 #[test]

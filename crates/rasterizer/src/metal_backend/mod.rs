@@ -16,9 +16,9 @@ mod scene3d;
 use image::RgbaImage;
 use metal::foreign_types::{ForeignType, ForeignTypeRef};
 use metal::{
-    CommandBuffer, CommandQueue, CompileOptions, ComputePipelineState, Device, MTLOrigin,
-    MTLPixelFormat, MTLRegion, MTLResourceOptions, MTLSize, MTLStorageMode, MTLTextureType,
-    MTLTextureUsage, Texture, TextureDescriptor, TextureRef,
+    CommandBuffer, CommandQueue, CompileOptions, ComputePipelineState, Device,
+    MTLCommandBufferStatus, MTLOrigin, MTLPixelFormat, MTLRegion, MTLResourceOptions, MTLSize,
+    MTLStorageMode, MTLTextureType, MTLTextureUsage, Texture, TextureDescriptor, TextureRef,
 };
 use rust_motion_media_hwaccel::{HardwarePixelBuffer, HardwarePixelFormat, MetalTextureCache};
 
@@ -27,14 +27,34 @@ use crate::backend::{
 };
 use crate::render_ir::{
     decode_lut3d_params, lower_scene_to_plan, CapabilityFlags, ClearOp, ExecutionError,
-    ExecutionPlan, ExecutionReport, ExecutorCapabilities, LowerOptions, PassOp, PixelFormat,
-    RenderExecutor, ResourceId, KERNEL_COLOR_MATRIX, KERNEL_LUT_3D, KERNEL_SEPARABLE_BOX_BLUR_H,
-    KERNEL_SEPARABLE_BOX_BLUR_V,
+    ExecutionPlan, ExecutionReport, ExecutorCapabilities, LowerOptions, PassId, PassOp,
+    PixelFormat, RenderExecutor, ResourceId, KERNEL_COLOR_MATRIX, KERNEL_LUT_3D,
+    KERNEL_SEPARABLE_BOX_BLUR_H, KERNEL_SEPARABLE_BOX_BLUR_V,
 };
 use crate::scene::{BlendMode, Scene, SceneNode, Transform2D};
 use crate::tiny_skia_backend::color_blend::composite_custom_psd_blend;
 use crate::tiny_skia_backend::{svgpath_to_tiny_skia, TinySkiaBackend};
 use tiny_skia::{FillRule, Paint, Pixmap, Transform};
+
+/// Commit `cmd` and wait for it. The GPU can give up on a command buffer, for example when a
+/// pass overflows the tiler's parameter buffer, and leave its targets half drawn. That must
+/// fail the frame instead of returning those pixels.
+fn commit_and_wait(cmd: &metal::CommandBufferRef, pass: PassId) -> Result<(), ExecutionError> {
+    cmd.commit();
+    cmd.wait_until_completed();
+    match cmd.status() {
+        MTLCommandBufferStatus::Completed => Ok(()),
+        status => Err(ExecutionError::SubmissionFailed {
+            pass,
+            reason: format!("the GPU did not complete the work queued up to here ({status:?})"),
+        }),
+    }
+}
+
+/// The pass that errors in the work after the pass loop are reported against.
+fn last_pass(plan: &ExecutionPlan) -> PassId {
+    plan.pass_order.last().copied().unwrap_or(PassId(0))
+}
 
 const METAL_COMPUTE_MSL: &str = r#"
 #include <metal_stdlib>
@@ -716,11 +736,9 @@ impl MetalComputeExecutor {
         };
 
         let mut pending_cmd: Option<CommandBuffer> = None;
-        let flush_gpu = |pending: &mut Option<CommandBuffer>| {
-            if let Some(cmd) = pending.take() {
-                cmd.commit();
-                cmd.wait_until_completed();
-            }
+        let flush_gpu = |pending: &mut Option<CommandBuffer>, pass| match pending.take() {
+            Some(cmd) => commit_and_wait(&cmd, pass),
+            None => Ok(()),
         };
 
         for &pid in &plan.pass_order {
@@ -732,7 +750,7 @@ impl MetalComputeExecutor {
 
             match &pass.op {
                 PassOp::PathMask { path_d, transform } => {
-                    flush_gpu(&mut pending_cmd);
+                    flush_gpu(&mut pending_cmd, pid)?;
                     let path = svgpath_to_tiny_skia(path_d).ok_or_else(|| {
                         ExecutionError::SubmissionFailed {
                             pass: pid,
@@ -804,7 +822,7 @@ impl MetalComputeExecutor {
                             continue;
                         }
                     }
-                    flush_gpu(&mut pending_cmd);
+                    flush_gpu(&mut pending_cmd, pid)?;
                     self.cpu_raster2d_passes.fetch_add(1, Ordering::Relaxed);
                     let mask_bytes = match path_mask {
                         Some(mid) => {
@@ -889,7 +907,7 @@ impl MetalComputeExecutor {
                     opacity,
                     clear,
                 } => {
-                    flush_gpu(&mut pending_cmd);
+                    flush_gpu(&mut pending_cmd, pid)?;
                     let dst =
                         surfaces
                             .get(&dst_id)
@@ -959,7 +977,7 @@ impl MetalComputeExecutor {
                     bounds,
                     reason,
                 } => {
-                    flush_gpu(&mut pending_cmd);
+                    flush_gpu(&mut pending_cmd, pid)?;
                     let dst =
                         surfaces
                             .get(&dst_id)
@@ -1248,7 +1266,7 @@ impl MetalComputeExecutor {
                         );
                         report.gpu_passes += 1;
                     } else {
-                        flush_gpu(&mut pending_cmd);
+                        flush_gpu(&mut pending_cmd, pid)?;
                         let src_bytes = self.readback_rgba(&src.texture, src.width, src.height);
                         let dst_bytes = self.readback_rgba(&dst.texture, dst.width, dst.height);
                         let mut src_pm = Pixmap::new(src.width, src.height).expect("valid dims");
@@ -1312,7 +1330,7 @@ impl MetalComputeExecutor {
             report.passes_executed += 1;
         }
 
-        flush_gpu(&mut pending_cmd);
+        flush_gpu(&mut pending_cmd, last_pass(plan))?;
 
         let out_id = plan
             .graph
@@ -1412,8 +1430,7 @@ impl MetalComputeExecutor {
             out_surf.width,
             out_surf.height,
         );
-        cmd.commit();
-        cmd.wait_until_completed();
+        commit_and_wait(cmd, last_pass(plan))?;
         drop(bound);
         cache.flush();
 
@@ -1549,8 +1566,7 @@ impl MetalComputeExecutor {
             out_surf.width / 2,
             out_surf.height / 2,
         );
-        cmd.commit();
-        cmd.wait_until_completed();
+        commit_and_wait(cmd, last_pass(plan))?;
         drop(bound_uv);
         drop(bound_y);
         cache.flush();
