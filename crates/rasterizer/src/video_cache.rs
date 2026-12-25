@@ -77,6 +77,18 @@ pub(crate) struct VideoFrameCache {
 }
 
 impl VideoFrameCache {
+    /// The size of the decoded frames of the video at `src`, when it opens.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn dimensions(
+        &self,
+        src: &str,
+        policy: &crate::security::MediaSecurityPolicy,
+    ) -> Option<(u32, u32)> {
+        let path = canonical_local_path_with_policy(src, policy).ok()?;
+        let metadata = self.metadata_for(&SourceKey::new(path, policy)).ok()?;
+        Some((metadata.display_width, metadata.display_height))
+    }
+
     #[cfg(feature = "gpu")]
     pub(crate) fn frame_index_for(
         &self,

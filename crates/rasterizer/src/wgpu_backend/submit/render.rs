@@ -15,6 +15,20 @@ impl WgpuBackend {
     where
         F: FnOnce(&wgpu::TextureView, u32, u32),
     {
+        self.ctx
+            .errors
+            .guard(|| self.submit_frame_for(scene, config, consume))
+    }
+
+    fn submit_frame_for<F>(
+        &self,
+        scene: &Scene,
+        config: &FrameConfig,
+        consume: F,
+    ) -> Result<(), RasterError>
+    where
+        F: FnOnce(&wgpu::TextureView, u32, u32),
+    {
         self.ctx.ensure_device_alive()?;
         if config.width > self.ctx.max_texture_dimension_2d
             || config.height > self.ctx.max_texture_dimension_2d
@@ -23,9 +37,7 @@ impl WgpuBackend {
                 "GPU-native frame dimensions exceed the device limit".into(),
             ));
         }
-        let Some((commands, path_mask, _)) =
-            compile_scene_with_path_mask(scene, &self.fallback, (config.width, config.height))
-        else {
+        let Some((commands, path_mask, _)) = self.compile_for_gpu_texture(scene, config) else {
             return Err(RasterError::Scene(
                 "scene requires the CPU fallback and has no GPU texture handle".into(),
             ));
@@ -75,6 +87,7 @@ impl WgpuBackend {
             Ordering::Relaxed,
         );
         let (_, view) = slot.resolve(&self.ctx.device);
+        self.ctx.errors.check()?;
         consume(view, config.width, config.height);
         self.gpu_frame_count.fetch_add(1, Ordering::Relaxed);
         Ok(())
@@ -86,6 +99,36 @@ impl WgpuBackend {
     /// valid only for the duration of `consume`; a consumer that needs to
     /// retain GPU work must enqueue it before returning from the callback.
     pub fn render_stream_gpu<S, C, F>(
+        &self,
+        total: u32,
+        scene_fn: &S,
+        config_fn: &C,
+        consume: F,
+    ) -> Result<(), RasterError>
+    where
+        S: Fn(u32) -> Result<Scene, RasterError> + Sync,
+        C: Fn(u32) -> FrameConfig + Sync,
+        F: FnMut(u32, &wgpu::TextureView, u32, u32),
+    {
+        self.ctx
+            .errors
+            .guard(|| self.submit_stream_for(total, scene_fn, config_fn, consume))
+    }
+
+    /// Compile `scene` for a path that hands out GPU textures, which has no CPU
+    /// fallback to draw an oversized picture.
+    fn compile_for_gpu_texture(
+        &self,
+        scene: &Scene,
+        config: &FrameConfig,
+    ) -> Option<(Vec<DrawCommand>, Option<GpuPathMask>, u64)> {
+        if self.oversized_picture(scene).is_some() {
+            return None;
+        }
+        compile_scene_with_path_mask(scene, &self.fallback, (config.width, config.height))
+    }
+
+    fn submit_stream_for<S, C, F>(
         &self,
         total: u32,
         scene_fn: &S,
@@ -139,8 +182,7 @@ impl WgpuBackend {
                     "GPU-native stream cannot change dimensions mid-stream".into(),
                 ));
             }
-            let Some((commands, path_mask, _)) =
-                compile_scene_with_path_mask(&scene, &self.fallback, (config.width, config.height))
+            let Some((commands, path_mask, _)) = self.compile_for_gpu_texture(&scene, &config)
             else {
                 return Err(RasterError::Scene(format!(
                     "frame {frame} requires the CPU fallback"
@@ -158,6 +200,7 @@ impl WgpuBackend {
                     gpu_submit_start.elapsed().as_nanos() as u64,
                     Ordering::Relaxed,
                 );
+                self.ctx.errors.check()?;
                 consume(
                     queued_frame,
                     &resources
@@ -196,6 +239,7 @@ impl WgpuBackend {
                 gpu_submit_start.elapsed().as_nanos() as u64,
                 Ordering::Relaxed,
             );
+            self.ctx.errors.check()?;
             consume(
                 queued_frame,
                 &resources

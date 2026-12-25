@@ -80,9 +80,26 @@ impl TinySkiaBackend {
         Arc::clone(&self.images)
     }
 
+    /// The size of the image at `src`, when it loads.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn image_size(&self, src: &str) -> Option<(u32, u32)> {
+        let image = self.images.load_with_policy(src, &self.security).ok()?;
+        Some(image.dimensions())
+    }
+
     #[cfg(feature = "gpu")]
     pub(crate) fn video_cache(&self) -> Arc<VideoFrameCache> {
         Arc::clone(&self.videos)
+    }
+
+    /// The size of the GIF at `src`, when it loads.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn gif_size(&self, src: &str) -> Option<(u32, u32)> {
+        let frames = self
+            .gifs
+            .load_frames_with_policy(src, &self.security)
+            .ok()?;
+        Some(frames.first()?.image.dimensions())
     }
 
     /// Configure the rendered Lottie frame cache budget in bytes.

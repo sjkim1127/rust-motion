@@ -13,6 +13,7 @@ pub(crate) mod composition_shim;
 pub mod doctor;
 pub mod font;
 pub mod gpu_report;
+pub(crate) mod gpu_retry;
 pub mod inspect;
 pub mod migrate;
 pub mod remotion;

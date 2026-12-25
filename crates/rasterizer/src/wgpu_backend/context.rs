@@ -1,4 +1,5 @@
 use super::compute::GpuComputePipelines;
+use super::errors::DeviceErrors;
 use super::pipeline::*;
 use super::types::*;
 use crate::backend::RasterError;
@@ -115,6 +116,7 @@ fn save_pipeline_cache(path: &std::path::Path, adapter_key: &str, cache: &wgpu::
 pub(crate) struct GpuContext {
     pub(crate) device: Arc<wgpu::Device>,
     pub(crate) queue: Arc<wgpu::Queue>,
+    pub(crate) errors: Arc<DeviceErrors>,
     shader_analytic: wgpu::ShaderModule,
     shader_mesh: OnceLock<wgpu::ShaderModule>,
     shader_image: OnceLock<wgpu::ShaderModule>,
@@ -218,6 +220,16 @@ impl GpuContext {
             )
             .await
             .map_err(|e| RasterError::Init(format!("GPU device creation failed: {e}")))?;
+
+        // wgpu's own handler panics, which would take the process with it.
+        let errors = Arc::new(DeviceErrors::default());
+        {
+            let errors = Arc::clone(&errors);
+            device.on_uncaptured_error(Box::new(move |error| {
+                tracing::error!(%error, "GPU error");
+                errors.record(error.to_string());
+            }));
+        }
 
         let device_lost = Arc::new(AtomicBool::new(false));
         let device_lost_reason = Arc::new(Mutex::new(None::<String>));
@@ -529,7 +541,16 @@ impl GpuContext {
             )));
         }
 
+        // Out-of-memory and internal errors are not caught by the scope above.
+        if let Err(error) = errors.check() {
+            return Err(RasterError::Init(format!(
+                "GPU adapter '{}' ({}) cannot run the renderer: {error}",
+                adapter_info.name, adapter_info.backend
+            )));
+        }
+
         Ok(Self {
+            errors,
             device: Arc::new(device),
             queue: Arc::new(queue),
             shader_analytic,
@@ -590,12 +611,17 @@ impl GpuContext {
             .and_then(|guard| guard.clone())
     }
 
+    #[cfg(test)]
+    pub(crate) fn mark_device_lost_for_test(&self) {
+        self.device_lost.store(true, Ordering::Release);
+    }
+
     pub(crate) fn ensure_device_alive(&self) -> Result<(), RasterError> {
         if self.is_device_lost() {
             let reason = self
                 .device_lost_reason()
                 .unwrap_or_else(|| "unknown reason".to_string());
-            return Err(RasterError::Init(format!("GPU device lost ({reason})")));
+            return Err(RasterError::Gpu(format!("device lost ({reason})")));
         }
         Ok(())
     }

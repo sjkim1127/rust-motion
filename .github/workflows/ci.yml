@@ -177,11 +177,19 @@ jobs:
           vulkaninfo --summary
 
       - name: GPU backend unit tests
-        run: 'cargo test --locked -p rust-motion-rasterizer --features gpu --lib -- wgpu_backend:: render_ir:: ${{ runner.os == ''Windows'' && ''--test-threads=1'' || '''' }}'
+        run: 'cargo test --locked -p rust-motion-rasterizer --features gpu --lib -- wgpu_backend:: render_ir:: --skip wgpu_backend::error_tests ${{ runner.os == ''Windows'' && ''--test-threads=1'' || '''' }}'
+
+      # In a process of their own: they break several devices, and the tests
+      # above already take WARP close to the memory of the runner.
+      - name: GPU device error tests
+        run: 'cargo test --locked -p rust-motion-rasterizer --features gpu --lib -- wgpu_backend::error_tests ${{ runner.os == ''Windows'' && ''--test-threads=1'' || '''' }}'
 
       # On macOS the matrix features include `metal`, which adds the Metal comparison.
       - name: CPU/GPU parity and differential tests
         run: cargo test --locked -p rust-motion-rasterizer --features ${{ matrix.features }} --test gpu_cpu_parity --test differential_backends -- --nocapture
+
+      - name: Work the GPU cannot take
+        run: cargo test --locked -p rust-motion-rasterizer --features ${{ matrix.features }} --test gpu_errors
 
       # CPU, WGPU and (on macOS) Metal against the same fixtures and hand-computed pixels.
       - name: Renderer conformance

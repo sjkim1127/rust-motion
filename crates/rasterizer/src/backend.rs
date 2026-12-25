@@ -28,6 +28,9 @@ pub enum RasterError {
     FontAsset { path: String, reason: String },
     #[error("Scene compositing error: {0}")]
     Scene(String),
+    /// The GPU rejected work, or ran out of memory, during a render.
+    #[error("GPU error: {0}")]
+    Gpu(String),
     #[error("Render cancelled")]
     Cancelled,
     #[error("Render timed out")]

@@ -5656,14 +5656,14 @@ fn device_lost_marks_backend_and_returns_error() {
         .render_frame(&scene, &cfg)
         .expect_err("render_frame must fail after device loss");
     assert!(
-        matches!(err, RasterError::Init(ref msg) if msg.contains("device lost")),
+        matches!(err, RasterError::Gpu(ref msg) if msg.contains("device lost")),
         "unexpected error: {err:?}"
     );
     let gpu_err = gpu
         .render_frame_gpu(&scene, &cfg, |_, _, _| {})
         .expect_err("render_frame_gpu must fail after device loss");
     assert!(
-        matches!(gpu_err, RasterError::Init(ref msg) if msg.contains("device lost")),
+        matches!(gpu_err, RasterError::Gpu(ref msg) if msg.contains("device lost")),
         "unexpected error: {gpu_err:?}"
     );
     assert_eq!(gpu.plan_cache_stats().entries, 0);
