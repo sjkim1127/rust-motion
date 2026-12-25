@@ -29,6 +29,7 @@
 
 ### Fixed
 
+- A color string such as `"#aé€"` no longer panics: hex colors must be made of hex digits, so a sign as in `"#+f+f+f"` is refused too.
 - **A GPU error no longer aborts the process.** An error `wgpu` reports or panics with during a render, such as running out of memory, now fails that render with `GPU error: ...`; no frame rendered after it is handed on.
 - **Pictures larger than a GPU texture** (an image, GIF, video or painted stroke, or a Lottie drawn that large) panicked the GPU backend. The whole frame is now rendered by the CPU fallback and counted as `texture_limit`.
 - **`rust-motion-media-hwaccel`**: validated `CpuYuv420` plane sizes and strides before locking the `CVPixelBuffer`, guarded `CFDataGetLength` against negative `CFIndex` before casting to `usize`, checked `AudioBufferList::m_number_buffers` and `u32` chunk bounds in `feed_pcm_callback`, mapped `TransferCharacteristics::{Srgb, Pq, Hlg}` to their matching CoreVideo transfer constants instead of collapsing to BT.709, and documented `// SAFETY:` invariants on the three C callbacks.

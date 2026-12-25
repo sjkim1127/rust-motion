@@ -31,6 +31,10 @@ impl Rgba {
     /// Parse a hex color string like `"#ff0000"`, `"#ff0000ff"`, `"#f00"`, `"#f00f"`.
     pub fn from_hex(hex: &str) -> Option<Self> {
         let hex = hex.strip_prefix('#')?;
+        // The digits below are cut at byte offsets, and `from_str_radix` accepts a sign.
+        if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
         match hex.len() {
             3 => {
                 let r = u8::from_str_radix(&hex[0..1].repeat(2), 16).ok()? as f64 / 255.0;
@@ -178,6 +182,14 @@ pub fn interpolate_colors_range(input: f64, input_range: &[f64], output_range: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hex_parse_rejects_what_is_not_hex_digits() {
+        // Three, four, six and eight bytes: every length the parser accepts.
+        for text in ["#é€", "#aé€", "#é€é", "#+f+f", "#+f+f+f", "#ffffff+f"] {
+            assert!(Rgba::from_hex(text).is_none(), "{text}");
+        }
+    }
 
     #[test]
     fn hex_parse() {
