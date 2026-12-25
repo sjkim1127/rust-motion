@@ -132,9 +132,10 @@ jobs:
           cargo test --locked --workspace --exclude rust-motion-python --exclude rust-motion-affinity --bench micro
           cargo test --locked -p rust-motion-affinity --features synth --bench micro
 
+      # `--no-fail-fast` reports every failure in one run, as the nextest `ci` profile does.
       - name: Run All Workspace Tests (Windows)
         if: runner.os == 'Windows'
-        run: cargo test --locked --workspace --exclude rust-motion-python
+        run: cargo test --locked --workspace --exclude rust-motion-python --no-fail-fast
 
   # ── 2b. GPU backend on real wgpu adapters ──────────────────────────────────
   # Hosted runners have no GPU, so Linux uses lavapipe (software Vulkan) and Windows uses
