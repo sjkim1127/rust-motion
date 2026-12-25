@@ -2157,3 +2157,37 @@ fn an_island_under_a_null_object_is_placed_as_the_cpu_draws_it() {
         assert_island_matches_the_cpu_render(label, &scene, &cfg);
     }
 }
+
+/// The CPU renderer draws a viewport of NaN opacity as an opaque one, and every plan must.
+#[test]
+fn a_viewport_of_non_finite_opacity_is_drawn_like_the_cpu_render() {
+    let backend = TinySkiaBackend::headless();
+    let executor = CpuReferenceExecutor::new(&backend);
+    let opts = LowerOptions {
+        max_texture_dimension_2d: 8192,
+        capabilities: executor.capabilities().flags,
+        msaa_samples: 1,
+    };
+    let cfg = FrameConfig::new(96, 64, 0, 30.0);
+    for (label, group_opacity, node_opacity) in [
+        ("node NaN", 1.0, f32::NAN),
+        ("group NaN", f32::NAN, 1.0),
+        ("infinity times nothing", f32::INFINITY, 0.0),
+    ] {
+        let scene = Scene {
+            nodes: vec![SceneNode::Group {
+                transform: Transform2D::default(),
+                opacity: group_opacity,
+                children: vec![viewport_of(96.0, 64.0, lit_cube(), node_opacity)],
+            }],
+        };
+        let direct = backend.render_frame(&scene, &cfg).unwrap();
+        assert!(
+            direct.pixels().any(|p| p.0[3] > 0),
+            "{label}: CPU frame is empty"
+        );
+        let plan = lower_scene_to_plan(&scene, &cfg, &opts).unwrap();
+        let (planned, _) = executor.execute_plan(&plan, &cfg).unwrap();
+        assert_eq!(planned.as_raw(), direct.as_raw(), "{label}");
+    }
+}

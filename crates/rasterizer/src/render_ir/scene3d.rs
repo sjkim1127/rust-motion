@@ -11,7 +11,7 @@
 //! in which it has a blend mode is not split at all.
 
 use crate::scene::{BlendMode, SceneNode};
-use crate::scene3d::frame::{place_viewport, Placement3D};
+use crate::scene3d::frame::{place_viewport, viewport_opacity, Placement3D};
 use crate::scene3d::Scene3D;
 use std::borrow::Cow;
 use tiny_skia::Transform;
@@ -110,18 +110,18 @@ fn split_node<'a>(
             scene,
             opacity: node_opacity,
         } => {
-            let effective = opacity * node_opacity;
-            // Written so that NaN draws nothing, as on the CPU.
-            if !(effective > 0.0 && *w > 0.0 && *h > 0.0) {
+            let Some(effective) =
+                viewport_opacity(opacity, *node_opacity).filter(|_| *w > 0.0 && *h > 0.0)
+            else {
                 return Some(Vec::new());
-            }
+            };
             let placement = place_viewport(*x, *y, *w, *h, transform, canvas[0], canvas[1])?;
             Some(
                 placement
                     .map(|placement| Segment::Scene3D {
                         scene,
                         placement,
-                        opacity: effective.min(1.0),
+                        opacity: effective,
                     })
                     .into_iter()
                     .collect(),

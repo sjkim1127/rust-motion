@@ -12,7 +12,7 @@ use super::types::*;
 use super::validate::{ExecutionPlan, GraphValidationError};
 use crate::backend::FrameConfig;
 use crate::scene::{BlendMode, ClipRegion, Color, Scene, SceneFilter, SceneNode};
-use crate::scene3d::frame::Placement3D;
+use crate::scene3d::frame::{viewport_opacity, Placement3D};
 use std::borrow::Cow;
 use tiny_skia::Transform;
 
@@ -373,7 +373,7 @@ pub(crate) fn required_capabilities_for_nodes(nodes: &[SceneNode]) -> Capability
             // A viewport gets a pass of its own or is drawn by the CPU renderer: no GPU
             // raster pass draws one. One that draws nothing needs neither.
             SceneNode::Scene3D { w, h, opacity, .. } => {
-                if *w > 0.0 && *h > 0.0 && *opacity > 0.0 {
+                if *w > 0.0 && *h > 0.0 && viewport_opacity(1.0, *opacity).is_some() {
                     caps = caps.union(CapabilityFlags::RASTER_EXTENDED);
                 }
             }

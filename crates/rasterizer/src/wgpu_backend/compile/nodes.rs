@@ -1,6 +1,7 @@
 //! Scene compilation entry points: turns a scene tree into GPU draw commands.
 
 use super::*;
+use crate::scene3d::frame::viewport_opacity;
 
 #[cfg(test)]
 pub(crate) fn compile_scene(scene: &Scene, font: &TinySkiaBackend) -> Option<Vec<DrawCommand>> {
@@ -1050,7 +1051,7 @@ pub(crate) fn compile_nodes(
                 opacity: node_opacity,
                 ..
             } => {
-                if opacity * node_opacity > 0.0 && *w > 0.0 && *h > 0.0 {
+                if viewport_opacity(opacity, *node_opacity).is_some() && *w > 0.0 && *h > 0.0 {
                     return None;
                 }
             }

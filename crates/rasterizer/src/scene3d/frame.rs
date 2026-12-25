@@ -73,6 +73,14 @@ impl Viewport3D {
     }
 }
 
+/// The opacity a viewport of `node_opacity` is drawn with under the `inherited` opacity of
+/// its groups, or `None` if it draws nothing. The CPU renderer and every GPU path decide with
+/// this. A NaN counts as opaque, since `f32::min` drops it.
+pub(crate) fn viewport_opacity(inherited: f32, node_opacity: f32) -> Option<f32> {
+    let opacity = (inherited * node_opacity).min(1.0);
+    (opacity > 0.0).then_some(opacity)
+}
+
 /// Where a viewport lands on a canvas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Placement3D {

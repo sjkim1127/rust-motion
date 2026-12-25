@@ -1029,3 +1029,18 @@ fn islands_under_a_null_object_match_the_cpu_renderer() {
         );
     }
 }
+
+#[test]
+fn viewports_of_non_finite_opacity_match_the_cpu_renderer() {
+    let Some(executor) = executor() else {
+        return;
+    };
+    for (name, opacity) in [("NaN", f32::NAN), ("infinity", f32::INFINITY)] {
+        assert_frame_parity(
+            &executor,
+            name,
+            vec![viewport_node(8.0, 6.0, unlit_scene(), opacity)],
+            1,
+        );
+    }
+}

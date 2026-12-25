@@ -8447,6 +8447,65 @@ fn a_null_object_in_a_translucent_layer_moves_its_island() {
     }
 }
 
+/// The CPU renderer draws a viewport of NaN opacity as an opaque one.
+#[test]
+fn viewports_of_non_finite_opacity_are_drawn_like_the_cpu_reference() {
+    use crate::scene::Transform2D;
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping non-finite Scene3D opacity test");
+        return;
+    };
+    let Ok(strict) = WgpuBackend::new() else {
+        return;
+    };
+    let strict = strict.with_strict_gpu(true);
+    let lights = casting_lights(false);
+    let viewport = |node_opacity| {
+        let mut node = cube_viewport([8.0, 4.0, 80.0, 56.0], &lights, 0.5);
+        if let SceneNode::Scene3D { opacity, .. } = &mut node {
+            *opacity = node_opacity;
+        }
+        node
+    };
+    let group = |transform, opacity, child| SceneNode::Group {
+        transform,
+        opacity,
+        children: vec![child],
+    };
+    let still = Transform2D::default;
+    let cfg = FrameConfig::new(96, 64, 0, 30.0);
+    // Whether the viewport can still get a pass of its own.
+    for (label, node, native) in [
+        ("node NaN", viewport(f32::NAN), true),
+        ("group NaN", group(still(), f32::NAN, viewport(1.0)), true),
+        (
+            "infinity times nothing",
+            group(still(), f32::INFINITY, viewport(0.0)),
+            true,
+        ),
+        (
+            "node NaN under a turned group",
+            group(still().with_rotate(5.0), 1.0, viewport(f32::NAN)),
+            false,
+        ),
+        (
+            "node NaN in a translucent layer",
+            faded_layer(vec![backdrop_rect(20.0), viewport(f32::NAN)]),
+            false,
+        ),
+    ] {
+        let scene = Scene { nodes: vec![node] };
+        let image = gpu.render_frame(&scene, &cfg).unwrap();
+        assert_scene3d_close(label, image.as_raw(), &scene, &cfg);
+        if native {
+            let image = strict
+                .render_frame(&scene, &cfg)
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+            assert_scene3d_close(label, image.as_raw(), &scene, &cfg);
+        }
+    }
+}
+
 #[test]
 fn nested_groups_place_a_3d_viewport_the_same_on_gpu_and_cpu() {
     use crate::scene::Transform2D;
