@@ -102,6 +102,8 @@ fn test_cli_inspect_codecs_json() {
     assert!(codec_names.contains(&"h264"));
     assert!(codec_names.contains(&"png"));
     assert!(codec_names.contains(&"webp"));
+    let gif = codecs.iter().find(|c| c["codec"] == "gif").expect("gif");
+    assert_eq!(gif["available"], true);
 }
 
 #[test]

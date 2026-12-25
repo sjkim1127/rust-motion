@@ -43,8 +43,8 @@ impl NativeRenderConfig {
 /// Requested output video codec.
 ///
 /// The built-in encoders support [`VideoCodec::H264`] (all platforms), [`VideoCodec::H265`]
-/// (macOS VideoToolbox) and [`VideoCodec::Lossless`] (all platforms, pure-Rust RMLC); the other
-/// codecs return an error.
+/// (macOS VideoToolbox), [`VideoCodec::Gif`] and [`VideoCodec::Lossless`] (both on all
+/// platforms, pure Rust); the other codecs return an error.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum VideoCodec {
     #[default]

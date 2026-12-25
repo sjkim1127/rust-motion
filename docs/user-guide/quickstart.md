@@ -7,7 +7,7 @@ Get up and running with Rust Motion in under 5 minutes.
 ## 1. System Requirements
 
 - **Rust**: Not required for the prebuilt binary. Building from source needs Rust 1.92 or newer.
-- **External media tools**: Not required. H.264 MP4 output, RMLC lossless (`.rmlc`) output, and H.264/HEVC MP4 input are built in. See [Codec and container support](media-support.md).
+- **External media tools**: Not required. H.264 MP4 output, animated GIF output, RMLC lossless (`.rmlc`) output, and H.264/HEVC MP4 input are built in. See [Codec and container support](media-support.md).
 - **Node.js**: (Optional) 18+ only if using the experimental `--backend browser`.
 
 ---

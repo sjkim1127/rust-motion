@@ -3733,6 +3733,7 @@ dependencies = [
  "rust-motion-dng",
  "rust-motion-doc",
  "rust-motion-geom",
+ "rust-motion-gif",
  "rust-motion-h264dec",
  "rust-motion-h264enc",
  "rust-motion-hevc",

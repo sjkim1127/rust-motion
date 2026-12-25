@@ -204,9 +204,14 @@ fn solid_with(width: u32, height: u32, changes: &[(u32, u32, [u8; 3])]) -> Vec<u
     })
 }
 
-/// A frame of one grey level per `value`, so successive values always differ.
+/// A solid grey frame; successive values differ by enough to be stored.
 fn grey(value: u32) -> Vec<u8> {
-    frame(4, 4, |_| [(value % 256) as u8; 3])
+    level((value * 7 % 256) as u8)
+}
+
+/// A solid frame of one grey level.
+fn level(level: u8) -> Vec<u8> {
+    frame(4, 4, |_| [level; 3])
 }
 
 fn delays(decoded: &Decoded) -> Vec<u16> {
@@ -365,4 +370,38 @@ fn an_animation_without_frames_is_refused() {
     let encoder = GifEncoder::new(Vec::new(), 4, 4, 25, 1).unwrap();
 
     assert!(matches!(encoder.finish(), Err(GifError::NoFrames)));
+}
+
+#[test]
+fn a_change_of_one_level_is_not_stored() {
+    let decoded = decode(&encode(4, 4, (10, 1), &[level(100), level(101)]));
+
+    assert_eq!(delays(&decoded), [20]);
+    assert_eq!(decoded.shown[0].canvas, level(100));
+}
+
+#[test]
+fn a_slow_fade_beside_a_moving_pixel_never_drifts_further_than_one_level() {
+    // The blinking pixel makes every frame an image, while the rest fades too slowly to be
+    // stored each time.
+    let frames: Vec<_> = (100u8..=110)
+        .map(|fade| {
+            frame(4, 4, |i| match i {
+                0 => [if fade % 2 == 0 { 0 } else { 255 }; 3],
+                _ => [fade; 3],
+            })
+        })
+        .collect();
+
+    let decoded = decode(&encode(4, 4, (10, 1), &frames));
+
+    assert_eq!(decoded.shown.len(), frames.len());
+    for (shown, source) in decoded.shown.iter().zip(&frames) {
+        let drift = shown
+            .canvas
+            .iter()
+            .zip(source)
+            .map(|(&a, &b)| a.abs_diff(b));
+        assert!(drift.max() <= Some(1), "{:?}", shown.canvas);
+    }
 }

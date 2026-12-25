@@ -4,6 +4,8 @@
 //! rectangle that changed, with a palette of its own, and unchanged pixels inside it are
 //! transparent. Alpha is ignored: the animation is opaque.
 //!
+//! A pixel within one level of what is on screen, in every channel, counts as unchanged.
+//!
 //! GIF delays are whole hundredths of a second, and browsers play a delay below two
 //! hundredths as ten. Above 50 frames per second, frames are therefore left out so that the
 //! animation keeps its duration.
@@ -29,6 +31,14 @@ use palette::Palette;
 const MIN_DELAY: u64 = 2;
 /// The longest delay one image can carry.
 const MAX_DELAY: u64 = u16::MAX as u64;
+/// A pixel that differs from what is on screen by at most this much in every channel keeps the
+/// colour shown. A slowly moving gradient would otherwise be stored again in every image.
+const TOLERANCE: u8 = 1;
+
+/// Whether `new` has to be stored over `shown`.
+fn differs(shown: [u8; 3], new: [u8; 3]) -> bool {
+    (0..3).any(|channel| shown[channel].abs_diff(new[channel]) > TOLERANCE)
+}
 
 /// Why a GIF could not be written.
 #[derive(Debug, thiserror::Error)]
@@ -80,7 +90,7 @@ pub struct GifEncoder<W: Write> {
     fps_den: u32,
     /// Frames received so far.
     frames: u64,
-    /// The source colours of the latest image, to find what the next frame changes.
+    /// For each pixel the source colour it was last stored with, to find what changes next.
     canvas: Vec<[u8; 3]>,
     /// The latest image and when it appears. It is written once its delay is known.
     pending: Option<(u64, Image)>,
@@ -154,7 +164,7 @@ impl<W: Write> GifEncoder<W> {
         if let Some((since, previous)) = self.pending.replace((start, image)) {
             self.show(previous, start - since)?;
         }
-        self.canvas = pixels;
+        self.draw(pixels);
         Ok(())
     }
 
@@ -175,12 +185,26 @@ impl<W: Write> GifEncoder<W> {
         u64::try_from(time).unwrap_or(u64::MAX)
     }
 
-    /// The image that turns the canvas into `pixels`, or `None` if they are the same.
+    /// Records what the image made from `pixels` puts on the canvas. Pixels left unstored keep
+    /// their old colour here too, so small changes add up until they are stored.
+    fn draw(&mut self, pixels: Vec<[u8; 3]>) {
+        if self.canvas.is_empty() {
+            self.canvas = pixels;
+            return;
+        }
+        for (shown, new) in self.canvas.iter_mut().zip(pixels) {
+            if differs(*shown, new) {
+                *shown = new;
+            }
+        }
+    }
+
+    /// The image that brings the canvas to `pixels`, or `None` if nothing has to change.
     fn image(&self, pixels: &[[u8; 3]]) -> Option<Image> {
         let width = usize::from(self.width);
         // The first image has no canvas to build on, so all of it is drawn.
         let first = self.canvas.is_empty();
-        let changed = |at: usize| first || self.canvas[at] != pixels[at];
+        let changed = |at: usize| first || differs(self.canvas[at], pixels[at]);
 
         let (mut left, mut top, mut right, mut bottom) = (usize::MAX, usize::MAX, 0, 0);
         for at in (0..pixels.len()).filter(|&at| changed(at)) {

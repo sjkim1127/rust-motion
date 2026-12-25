@@ -12,7 +12,8 @@ that names the limitation; it is never replaced silently by another codec.
 |---|---|
 | H.264 video in MP4 (`.mp4`, `.m4v`, `.mov`) | Built-in pure-Rust encoder, every platform; VideoToolbox on macOS |
 | H.265 / HEVC in MP4 | macOS only, through VideoToolbox |
-| VP9, AV1, ProRes, GIF, WebM, MKV | Not supported (returns an error) |
+| Animated GIF (`.gif`) | Built-in pure-Rust encoder (`rust-motion-gif`), every platform |
+| VP9, AV1, ProRes, WebM, MKV | Not supported (returns an error) |
 | Lossless RGBA8 in RMLC (`.rmlc`) | Built-in pure-Rust encoder (`rust-motion-rmlc`), every platform |
 | AAC audio muxed into MP4 | macOS AudioToolbox, or the built-in pure-Rust AAC-LC encoder |
 | Opus / PCM audio | Not supported (returns an error) |
@@ -20,8 +21,15 @@ that names the limitation; it is never replaced silently by another codec.
 
 Notes on the built-in encoders:
 
-- The built-in lossy video encoder only writes MP4. An output path that does not end in `.mp4`, `.m4v`
+- The built-in H.264 and H.265 encoders only write MP4. An output path that does not end in `.mp4`, `.m4v`
   or `.mov` is rejected.
+- `--codec gif` writes a GIF89a animation that loops forever:
+  - Each image has its own palette of 256 entries. Up to 255 colours are stored exactly; more are reduced
+    by median cut with ordered dithering. A pixel within one level of what is already on screen is not
+    stored again, so a shown channel can differ from the render by 1 of 255.
+  - The animation is opaque (alpha is ignored), has no audio track, and accepts odd dimensions.
+  - GIF delays are hundredths of a second and browsers slow down delays below two, so at most 50 frames per
+    second are stored. A faster render keeps its duration and leaves frames out.
 - `--codec lossless` (alias `rmlc`) writes the RMLC v1 container (`.rmlc`) and preserves every RGBA8
   byte, including alpha. It accepts odd dimensions, fails if `--audio` or the scene supplies an audio
   track, and always uses the built-in encoder. The format is specified in

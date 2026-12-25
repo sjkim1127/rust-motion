@@ -156,6 +156,6 @@ rust-motion font build --weight 700 --width 90 --name Heading -o Heading.ttf
 | `Invalid frame range` | `--frame-end` is not less than `--duration` |
 | Empty boxes instead of letters | No font has the character |
 | Nothing is visible | Coordinates outside the frame, opacity `0.0`, or a later drawing covers it |
-| `not supported by the built-in codecs` | Use `h264` (the default), `lossless` or an image format; `hevc` needs macOS |
+| `not supported by the built-in codecs` | Use `h264` (the default), `gif`, `lossless` or an image format; `hevc` needs macOS |
 
 `rust-motion doctor` checks the installation. The full reference is at <https://github.com/rust-motion/rust-motion/blob/main/docs/user-guide/rhai.md>.

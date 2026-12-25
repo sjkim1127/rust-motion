@@ -78,7 +78,7 @@ Rust Motion は [SemVer 2.x](docs/specifications/stability.md) に従います�
 
 ## インストール
 
-外部のメディアツールは不要で、使用されません。H.264 動画(AAC 音声を含む)は組み込みコードでエンコードされ、H.264 および HEVC の MP4 ファイルも組み込みコードでデコードされます(progressive 8-bit 4:2:0 H.264; 制限事項は[コーデックとコンテナのサポート](docs/user-guide/media-support.md)を参照)。ロスレス RGBA8 の RMLC 出力(`--codec lossless`、`.rmlc`)も組み込まれていますが、外部プレーヤーではまだ再生できません。再生は [RMLC v1 仕様](docs/specifications/rmlc-v1.md)に基づくアップストリームの FFmpeg デマルチプレクサ/デコーダーで計画しています。オプションの `ffmpeg-cli` バックエンドは削除されました([ADR 0007](docs/adr/0007-remove-ffmpeg-cli.md))。VP9、AV1、ProRes、GIF 動画出力、WebM/MKV コンテナおよび macOS 以外での H.265 出力はサポートされていません。[コーデックとコンテナのサポート](docs/user-guide/media-support.md)を参照し、`rust-motion doctor` で環境を確認してください。
+外部のメディアツールは不要で、使用されません。H.264 動画(AAC 音声を含む)は組み込みコードでエンコードされ、H.264 および HEVC の MP4 ファイルも組み込みコードでデコードされます(progressive 8-bit 4:2:0 H.264; 制限事項は[コーデックとコンテナのサポート](docs/user-guide/media-support.md)を参照)。アニメーション GIF 出力(`--codec gif`、`.gif`)とロスレス RGBA8 の RMLC 出力(`--codec lossless`、`.rmlc`)も組み込まれています。外部プレーヤーは RMLC を読み込めません。形式は [RMLC v1 仕様](docs/specifications/rmlc-v1.md)に記載されています。VP9、AV1、ProRes の出力、WebM/MKV コンテナおよび macOS 以外での H.265 出力はサポートされていません。[コーデックとコンテナのサポート](docs/user-guide/media-support.md)を参照し、`rust-motion doctor` で環境を確認してください。
 
 ### CLI
 
@@ -313,7 +313,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
                                      ▼  ordered frames
  ┌────────────────────────────────────────────────────────────────────────┐
  │ Encoder: built-in pure-Rust H.264 + MP4 (VideoToolbox H.264/HEVC on    │
- │ macOS), and RMLC lossless (.rmlc)                                      │
+ │ macOS), animated GIF (.gif) and RMLC lossless (.rmlc)                  │
  │ Stills: PNG, JPEG, WebP                                                │
  └────────────────────────────────────────────────────────────────────────┘
 ```

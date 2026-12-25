@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 
 mod audio;
 mod frames;
+mod native_gif;
 mod native_h264;
 mod native_rmlc;
 mod pipe;
@@ -49,6 +50,7 @@ mod types;
 
 use audio::*;
 pub use frames::*;
+use native_gif::NativeGifFrameSink;
 use native_h264::NativeH264FrameSink;
 use native_rmlc::NativeLosslessFrameSink;
 pub use pipe::*;
