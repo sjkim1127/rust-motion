@@ -8283,10 +8283,23 @@ fn strict_gpu_stream_draws_3d_viewports_natively() {
     };
     let gpu = gpu.with_strict_gpu(true);
     let lights = casting_lights(false);
+    // The second viewport has not faded in yet. It shares a translucent layer, so it stays
+    // in the layer, and no raster pass may stumble over it.
     let scene_for = |frame: u32| Scene {
         nodes: vec![
             backdrop_rect(128.0),
             cube_viewport([16.0, 8.0, 96.0, 96.0], &lights, frame as f32 * 0.4),
+            faded_layer(vec![
+                backdrop_rect(20.0),
+                SceneNode::Scene3D {
+                    x: 40.0,
+                    y: 40.0,
+                    w: 32.0,
+                    h: 32.0,
+                    scene: Default::default(),
+                    opacity: 0.0,
+                },
+            ]),
         ],
     };
     let config_for = |frame| FrameConfig::new(128, 128, frame, 30.0);
