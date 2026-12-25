@@ -24,6 +24,7 @@ pub mod scene3d;
 pub mod serve;
 pub mod skill;
 pub mod studio;
+pub mod studio_guard;
 pub mod validate;
 pub mod vector;
 

@@ -1,11 +1,13 @@
 //! `rust-motion studio` — Lightweight web-based studio with real-time preview,
 //! scrubbing, and hybrid native/Chromium pipeline management.
 
+use crate::studio_guard::refuse_foreign;
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         Query, State,
     },
+    middleware,
     response::{Html, IntoResponse},
     routing::get,
     Json, Router,
@@ -57,6 +59,43 @@ pub fn open_browser(url: &str) {
 }
 
 pub async fn run_studio(port: u16, open: bool, project: Option<&Path>) -> anyhow::Result<()> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let port = listener.local_addr()?.port();
+    let local_url = format!("http://localhost:{port}");
+
+    println!("\n=======================================================");
+    println!("  Rust Motion Studio (Hybrid Native + Chromium)");
+    println!("=======================================================");
+    println!("  • Web Studio:  {local_url}");
+    println!("  • WebSocket:   ws://localhost:{port}/ws");
+    println!("  • Architecture: Hybrid Engine");
+    println!("    - Native:   tiny-skia / wgpu (10x faster motion graphics)");
+    println!("    - Web/3D:   Chromium worker (Three.js & Remotion parity)");
+    if let Some(p) = project {
+        println!("  • Loaded Project: {}", p.display());
+    }
+
+    println!("=======================================================\n");
+
+    if open {
+        info!("Opening default web browser to {local_url}");
+        open_browser(&local_url);
+    }
+
+    serve_studio(listener, project).await
+}
+
+/// Serve the studio on `listener` until it fails.
+///
+/// # Errors
+///
+/// Fails when the listener has no address or the server stops with an error.
+pub async fn serve_studio(
+    listener: tokio::net::TcpListener,
+    project: Option<&Path>,
+) -> anyhow::Result<()> {
+    let port = listener.local_addr()?.port();
     let state = StudioState {
         port,
         project_path: project.map(Path::to_path_buf),
@@ -86,30 +125,9 @@ pub async fn run_studio(port: u16, open: bool, project: Option<&Path>) -> anyhow
         router = router.route("/", get(embedded_studio_html));
     }
 
-    let router = router.with_state(state.clone());
-
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    let local_url = format!("http://localhost:{port}");
-
-    println!("\n=======================================================");
-    println!("  Rust Motion Studio (Hybrid Native + Chromium)");
-    println!("=======================================================");
-    println!("  • Web Studio:  {local_url}");
-    println!("  • WebSocket:   ws://localhost:{port}/ws");
-    println!("  • Architecture: Hybrid Engine");
-    println!("    - Native:   tiny-skia / wgpu (10x faster motion graphics)");
-    println!("    - Web/3D:   Chromium worker (Three.js & Remotion parity)");
-    if let Some(p) = project {
-        println!("  • Loaded Project: {}", p.display());
-    }
-
-    println!("=======================================================\n");
-
-    if open {
-        info!("Opening default web browser to {local_url}");
-        open_browser(&local_url);
-    }
+    let router = router
+        .layer(middleware::from_fn_with_state(port, refuse_foreign))
+        .with_state(state);
 
     axum::serve(listener, router).await?;
     Ok(())
