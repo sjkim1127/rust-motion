@@ -28,7 +28,7 @@
 - **`studio` listens on `127.0.0.1` only**, like `serve`, so other machines can no longer reach it.
 - **`studio` refuses foreign callers**: a request whose `Host` or `Origin` is not `localhost` or `127.0.0.1` on its port gets 403, so another web page cannot read from it.
 - **`rust_motion_cli::Commands`** has a new variant, `Scene3d`; exhaustive matches on it need an arm.
-- **`asset_import` in the MCP server reads `..` from the text of a path**, no longer on disk. With `current` a symlink, `current/../shared/s.wav` now means `shared/s.wav`, not `shared` beside the link's target, and a relative path that climbs out of the media root is refused even if it would come back. Absolute paths that name a file inside the root work as before, however the root is written in them.
+- **`asset_import` in the MCP server reads `..` from the text of a path**, no longer on disk. With `current` a symlink, `current/../shared/s.wav` now means `shared/s.wav`, not `shared` beside the link's target, and a relative path that climbs out of the media root is refused even if it would come back. Absolute paths that name a file inside the root work as before, however the root is written in them, except that on Windows they must start on the root's drive or network share: one that reaches the root from another, such as through `subst` or a mapped drive, is now refused.
 
 ### Fixed
 

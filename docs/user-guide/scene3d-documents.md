@@ -58,11 +58,13 @@ uses meters).
 
 The path is relative to the scene file's folder, or through MCP to the server's media root. An
 absolute path is accepted when it names something inside that folder, however the folder is written
-in it, such as through `/tmp` for `/private/tmp` on macOS. `.` and `..` are worked out from the text
-of the path, so `..` after a symlink leads back to the folder that holds the link, not to the parent
-of the link's target. A relative path that climbs out of the folder is refused from its text alone,
-before anything on disk is looked up for it. Every other path that leads outside is refused in the
-same words whether or not anything is there.
+in it, such as through `/tmp` for `/private/tmp` on macOS. On Windows it must start on the drive or
+network share of that folder, as the folder is given or as it resolves: one that reaches the folder
+from another, such as through `subst` or a mapped drive, is refused without being looked up. `.`
+and `..` are worked out from the text of the path, so `..` after a symlink leads back to the folder
+that holds the link, not to the parent of the link's target. A relative path that climbs out of the
+folder is refused from its text alone, before anything on disk is looked up for it. Every other
+path that leads outside is refused in the same words whether or not anything is there.
 
 The file must be a regular file of at most 256 MiB. Its `POSITION` values must be finite numbers,
 every accessor must lie inside its `bufferView`, and only the first buffer of a GLB may leave out
