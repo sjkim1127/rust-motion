@@ -1,5 +1,4 @@
 //! The GPU backend selected from the CLI must enforce the media sandbox.
-#![cfg(all(feature = "gpu", feature = "rhai"))]
 
 use rust_motion_cli::{execute_render_command, RenderBackend, RenderCodec, RenderRequest};
 use rust_motion_rasterizer::WgpuBackend;

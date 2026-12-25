@@ -93,6 +93,8 @@ jobs:
           sudo apt-get install -y libssl-dev
 
       - name: Cargo Check Workspace
+        # Linux already runs `cargo clippy --all-targets --all-features` in fmt_clippy.
+        if: runner.os != 'Linux'
         run: cargo check --locked --workspace --all-targets --all-features
 
       # nextest runs test binaries in parallel instead of one after another. On the hosted runners
@@ -121,17 +123,17 @@ jobs:
       # Every crate's `benches/micro.rs` runs once per benchmark in test mode (debug build, no
       # timing), so a benchmark that no longer builds or panics fails CI. `--bench micro` keeps
       # cargo from running the lib unit tests a second time. affinity's benchmarks build their
-      # inputs with its `synth` feature.
+      # inputs with its `synth` feature; run it separately so feature unification does not rebuild
+      # rasterizer and every crate above it.
       - name: Micro-benchmark smoke
         if: runner.os == 'Linux'
-        run: cargo test --locked --workspace --exclude rust-motion-python --features rust-motion-affinity/synth --bench micro
+        run: |
+          cargo test --locked --workspace --exclude rust-motion-python --exclude rust-motion-affinity --bench micro
+          cargo test --locked -p rust-motion-affinity --features synth --bench micro
 
       - name: Run All Workspace Tests (Windows)
         if: runner.os == 'Windows'
         run: cargo test --locked --workspace --exclude rust-motion-python
-
-      - name: Test GPU scene compilation without device initialization
-        run: 'cargo test --locked -p rust-motion-rasterizer --features gpu support_tests::'
 
   # ── 2b. GPU backend on real wgpu adapters ──────────────────────────────────
   # Hosted runners have no GPU, so Linux uses lavapipe (software Vulkan) and Windows uses

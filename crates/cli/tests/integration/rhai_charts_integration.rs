@@ -1,5 +1,3 @@
-#![cfg(feature = "rhai")]
-
 use rust_motion_cli::rhai_runtime::RhaiComposition;
 use rust_motion_composition::{Composition, NativeCompositionContext};
 use rust_motion_rasterizer::SceneNode;

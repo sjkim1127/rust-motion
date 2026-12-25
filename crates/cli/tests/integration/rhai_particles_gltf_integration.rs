@@ -1,5 +1,3 @@
-#![cfg(feature = "rhai")]
-
 use base64::Engine;
 use rust_motion_cli::rhai_runtime::RhaiComposition;
 use rust_motion_composition::{Composition, NativeCompositionContext};

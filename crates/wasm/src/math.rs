@@ -6,7 +6,24 @@ use rust_motion_animation::{
     SpringOptions,
 };
 use rust_motion_noise::{fbm_2d, noise2d, noise3d, FbmOptions};
+#[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
+
+#[cfg(target_arch = "wasm32")]
+type InterpolateError = JsValue;
+#[cfg(not(target_arch = "wasm32"))]
+type InterpolateError = String;
+
+fn interpolate_error(msg: &str) -> InterpolateError {
+    #[cfg(target_arch = "wasm32")]
+    {
+        JsValue::from_str(msg)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        msg.to_string()
+    }
+}
 
 fn parse_extrapolate(s: Option<&str>) -> ExtrapolateType {
     match s {
@@ -19,16 +36,16 @@ fn parse_extrapolate(s: Option<&str>) -> ExtrapolateType {
 /// Remotion-compatible `interpolate()` function in WebAssembly.
 ///
 /// Maps a numeric value from an input range to an output range with optional clamping.
-#[wasm_bindgen]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub fn wasm_interpolate(
     input: f64,
     input_range: &[f64],
     output_range: &[f64],
     extrapolate_left: Option<String>,
     extrapolate_right: Option<String>,
-) -> Result<f64, JsValue> {
+) -> Result<f64, InterpolateError> {
     if input_range.len() != output_range.len() || input_range.len() < 2 {
-        return Err(JsValue::from_str(
+        return Err(interpolate_error(
             "input_range and output_range must have equal length and at least 2 elements",
         ));
     }
@@ -45,7 +62,7 @@ pub fn wasm_interpolate(
 /// Remotion-compatible `spring()` physics evaluation in WebAssembly.
 ///
 /// Returns normalized progress (typically `0.0` to `1.0`, possibly overshooting based on damping).
-#[wasm_bindgen]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub fn wasm_spring(
     frame: f64,
     fps: f64,
@@ -73,7 +90,7 @@ pub fn wasm_spring(
 }
 
 /// Computes the exact frame count until a spring reaches physical rest.
-#[wasm_bindgen]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub fn wasm_measure_spring(
     fps: f64,
     damping: Option<f64>,
@@ -97,19 +114,19 @@ pub fn wasm_measure_spring(
 }
 
 /// Procedural 2D Simplex Noise in WebAssembly.
-#[wasm_bindgen]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub fn wasm_noise2d(x: f64, y: f64) -> f64 {
     noise2d("wasm", x, y)
 }
 
 /// Procedural 3D Simplex Noise in WebAssembly.
-#[wasm_bindgen]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub fn wasm_noise3d(x: f64, y: f64, z: f64) -> f64 {
     noise3d("wasm", x, y, z)
 }
 
 /// Fractal Brownian Motion (fBm) in WebAssembly.
-#[wasm_bindgen]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub fn wasm_fbm2d(
     x: f64,
     y: f64,
