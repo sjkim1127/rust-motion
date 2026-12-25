@@ -186,7 +186,7 @@ pub fn get_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "scene3d_render",
-            description: "Draw the current 3D scene and return it as a PNG, so that you can look at it. It uses the CPU preview renderer, which is rough: flat shading, no shadows and visible seams. It paints whole faces from far to near, so a floor or another large face can hide objects on it, and it leaves out a face that reaches behind the camera. An object missing from the picture may still be in the scene: check positions and framing with scene3d_inspect.",
+            description: "Draw the current 3D scene and return it as a PNG, so that you can look at it. It uses the CPU preview renderer, which is rough: flat shading, no shadows and visible seams. It paints whole faces from far to near, so a floor or another large face can hide objects on it, and it leaves out a face with a corner behind the camera or outside its near and far planes. An object missing from the picture may still be in the scene: check positions and framing with scene3d_inspect.",
             input_schema: json!({
                 "type": "object",
                 "properties": {

@@ -135,7 +135,8 @@ This renderer is a preview, not a finished look. It draws whole flat-shaded face
 
 - A large face, such as a floor or a table top, can be painted over objects that rest on it, so they
   disappear from the picture.
-- A face with a corner behind the camera is left out.
+- A face with a corner behind the camera, nearer than `camera.near` or farther than `camera.far`
+  (1000 m by default) is left out.
 - There are no shadows, surfaces that cross each other can be drawn in the wrong order, and thin
   seams show between faces.
 
@@ -147,8 +148,9 @@ In Rust, `render_png(&resolved, None)` returns the PNG. `ResolvedScene::scene` i
 `Scene3DEmitter::from_scene`. Scene documents are not placed on the MCP timeline yet.
 
 A `gltf` path given on the command line or to the studio must be relative and stay inside the
-scene file's folder. A path that leaves it is refused from its text alone, before anything on disk
-is read.
+scene file's folder. An absolute path, or one that climbs out with `..`, is refused from its text
+alone, before anything on disk is read; a symlink that leads out is refused once it is resolved.
+The MCP server also accepts an absolute path inside its media root, which these two refuse.
 
 ### Live preview
 
