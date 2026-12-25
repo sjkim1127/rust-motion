@@ -38,6 +38,11 @@ fn fixture(rect: Rect, ctx: &Ctx, pattern: u32) -> Image {
 fn assert_bits(got: &[f32], want: &[f32]) {
     assert_eq!(got.len(), want.len());
     for (i, (a, b)) in got.iter().zip(want).enumerate() {
+        // NaN sign/payload bits are unspecified by IEEE 754 and can differ across
+        // optimization levels on x86_64.
+        if a.is_nan() && b.is_nan() {
+            continue;
+        }
         assert_eq!(a.to_bits(), b.to_bits(), "sample {i}: {a} != {b}");
     }
 }

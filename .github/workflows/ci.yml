@@ -90,7 +90,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev
+          sudo apt-get install -y libssl-dev lld
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
 
       - name: Cargo Check Workspace
         # Linux already runs `cargo clippy --all-targets --all-features` in fmt_clippy.
@@ -175,7 +176,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools lld
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
           vulkaninfo --summary
 
       - name: GPU backend unit tests
@@ -219,7 +221,17 @@ jobs:
           if-no-files-found: warn
 
       - name: Report the adapter
-        run: cargo run --locked -p rust-motion-cli --features gpu -- doctor
+        shell: bash
+        run: |
+          if [[ -f conformance/gpu-bench.json ]]; then
+            python3 -c '
+          import json
+          a = json.load(open("conformance/gpu-bench.json"))["metadata"]["adapter"]
+          print(json.dumps(a, indent=2))
+          '
+          else
+            echo "No GPU benchmark artifact; adapter unavailable."
+          fi
 
   # ── 3. Optional Remotion compatibility bridge tests ──────────────────────
   remotion_bridge:

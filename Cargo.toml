@@ -301,9 +301,6 @@ opt-level = 2
 [profile.dev.package.rust-motion-aacenc]
 opt-level = 2
 
-[profile.dev.package.rust-motion-cms]
-opt-level = 2
-
 [profile.dev.package.rust-motion-color]
 opt-level = 2
 
@@ -317,7 +314,7 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.rust-motion-h264enc]
-opt-level = 2
+opt-level = 1
 
 [profile.dev.package.rust-motion-inpaint]
 opt-level = 2
