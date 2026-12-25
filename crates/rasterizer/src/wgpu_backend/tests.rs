@@ -8240,3 +8240,155 @@ fn pooled_3d_targets_do_not_leak_earlier_frames() {
         assert_eq!(pooled.as_raw(), fresh.as_raw(), "{rect:?} spin {spin}");
     }
 }
+
+/// The CPU frame of `scene` must be within the conformance suite's `SCENE_3D` tolerance of
+/// `frame`: a mean channel difference of 0.5, and at most 1% of pixels more than 8 apart.
+fn assert_scene3d_close(label: &str, frame: &[u8], scene: &Scene, cfg: &FrameConfig) {
+    let expected = TinySkiaBackend::headless()
+        .render_frame(scene, cfg)
+        .expect("CPU frame");
+    assert_eq!(frame.len(), expected.as_raw().len(), "{label}: frame size");
+    let (mut sum, mut outliers) = (0u64, 0usize);
+    for (a, b) in frame.chunks_exact(4).zip(expected.as_raw().chunks_exact(4)) {
+        let apart = [0, 1, 2, 3].map(|i| a[i].abs_diff(b[i]));
+        sum += apart.iter().map(|d| u64::from(*d)).sum::<u64>();
+        outliers += usize::from(apart.iter().any(|d| *d > 8));
+    }
+    let mean = sum as f64 / frame.len() as f64;
+    let share = outliers as f64 / (frame.len() / 4) as f64;
+    assert!(
+        mean <= 0.5 && share <= 0.01,
+        "{label}: mean difference {mean:.3}, {share:.4} of the pixels more than 8 apart"
+    );
+}
+
+fn faded_layer(children: Vec<SceneNode>) -> SceneNode {
+    SceneNode::Layer {
+        opacity: 0.5,
+        blend_mode: crate::scene::BlendMode::Normal,
+        clip: None,
+        mask: None,
+        mask_mode: Default::default(),
+        filters: Vec::new(),
+        shadow: None,
+        children,
+    }
+}
+
+#[test]
+fn strict_gpu_stream_draws_3d_viewports_natively() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping strict Scene3D stream test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let lights = casting_lights(false);
+    let scene_for = |frame: u32| Scene {
+        nodes: vec![
+            backdrop_rect(128.0),
+            cube_viewport([16.0, 8.0, 96.0, 96.0], &lights, frame as f32 * 0.4),
+        ],
+    };
+    let config_for = |frame| FrameConfig::new(128, 128, frame, 30.0);
+    let mut frames = 0;
+    gpu.render_stream(
+        4,
+        &|f| Ok(scene_for(f)),
+        &|f| config_for(f),
+        &mut |f, rgba: &[u8]| {
+            assert_scene3d_close(&format!("frame {f}"), rgba, &scene_for(f), &config_for(f));
+            frames += 1;
+            Ok(())
+        },
+    )
+    .expect("strict mode renders a lit 3D scene on the GPU");
+    assert_eq!(frames, 4);
+    assert_eq!(gpu.cpu_island_frames(), 0);
+    assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+}
+
+/// A viewport that shares a translucent layer has no pass of its own. No raster pass may
+/// draw it either, so the layer costs one bounded CPU island.
+#[test]
+fn a_viewport_in_a_translucent_layer_costs_a_bounded_island() {
+    use crate::render_ir::{PassOp, RenderExecutor};
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping Scene3D island test");
+        return;
+    };
+    let lights = casting_lights(false);
+    let scene = Scene {
+        nodes: vec![
+            backdrop_rect(128.0),
+            faded_layer(vec![
+                backdrop_rect(40.0),
+                cube_viewport([32.0, 32.0, 64.0, 64.0], &lights, 0.5),
+            ]),
+        ],
+    };
+    let cfg = FrameConfig::new(128, 128, 0, 30.0);
+    let plan = gpu.compile_render_plan(&scene, &cfg).unwrap();
+    let islands = plan
+        .pass_order
+        .iter()
+        .filter_map(|pid| plan.graph.pass(*pid))
+        .filter(|pass| {
+            matches!(
+                pass.op,
+                PassOp::CpuIsland {
+                    bounds: Some(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(islands, 1);
+    let (image, report) = gpu.execute_plan(&plan, &cfg).unwrap();
+    assert_eq!(report.cpu_island_passes, 1);
+    assert_scene3d_close("translucent layer", image.as_raw(), &scene, &cfg);
+}
+
+/// Animations pass through viewports of no size and no opacity; strict mode must not
+/// refuse them wherever they are.
+#[test]
+fn a_viewport_that_draws_nothing_costs_no_fallback() {
+    use crate::scene::Transform2D;
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping empty Scene3D test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let empty = |w: f32, opacity: f32| SceneNode::Scene3D {
+        x: 8.0,
+        y: 8.0,
+        w,
+        h: 30.0,
+        scene: Default::default(),
+        opacity,
+    };
+    let cfg = FrameConfig::new(64, 64, 0, 30.0);
+    for (label, nodes) in [
+        ("no width", vec![empty(0.0, 1.0)]),
+        ("no opacity", vec![empty(40.0, 0.0)]),
+        (
+            "in a translucent layer",
+            vec![faded_layer(vec![backdrop_rect(40.0), empty(0.0, 1.0)])],
+        ),
+        (
+            "under a rotated group",
+            vec![SceneNode::Group {
+                transform: Transform2D::translate(60.0, 4.0).with_rotate(90.0),
+                opacity: 1.0,
+                children: vec![backdrop_rect(40.0), empty(40.0, 0.0)],
+            }],
+        ),
+    ] {
+        let scene = Scene { nodes };
+        let image = gpu
+            .render_frame(&scene, &cfg)
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+        assert_scene3d_close(label, image.as_raw(), &scene, &cfg);
+    }
+    assert_eq!(gpu.cpu_island_frames(), 0);
+    assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+}

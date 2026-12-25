@@ -370,8 +370,12 @@ pub(crate) fn required_capabilities_for_nodes(nodes: &[SceneNode]) -> Capability
             SceneNode::VectorShape { path, .. } if doc_path_is_gpu_patch_compatible(path) => {
                 caps = caps.union(CapabilityFlags::RASTER_2D_IMAGE);
             }
-            SceneNode::Scene3D { .. } => {
-                caps = caps.union(CapabilityFlags::RASTER_2D_MESH);
+            // A viewport gets a pass of its own or is drawn by the CPU renderer: no GPU
+            // raster pass draws one. One that draws nothing needs neither.
+            SceneNode::Scene3D { w, h, opacity, .. } => {
+                if *w > 0.0 && *h > 0.0 && *opacity > 0.0 {
+                    caps = caps.union(CapabilityFlags::RASTER_EXTENDED);
+                }
             }
             SceneNode::FractalNoise { .. } | SceneNode::VectorShape { .. } => {
                 caps = caps.union(CapabilityFlags::RASTER_EXTENDED);

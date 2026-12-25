@@ -1042,8 +1042,18 @@ pub(crate) fn compile_nodes(
             }
 
             // Drawn by a pass of its own (`PassOp::Scene3D`); a scene that gets none is
-            // drawn by the CPU renderer.
-            SceneNode::Scene3D { .. } => return None,
+            // drawn by the CPU renderer. A viewport that draws nothing, as the CPU
+            // decides it, needs neither.
+            SceneNode::Scene3D {
+                w,
+                h,
+                opacity: node_opacity,
+                ..
+            } => {
+                if opacity * node_opacity > 0.0 && *w > 0.0 && *h > 0.0 {
+                    return None;
+                }
+            }
 
             SceneNode::Audio { .. } => {}
             SceneNode::Shader {
