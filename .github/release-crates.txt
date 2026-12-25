@@ -11,6 +11,7 @@ rust-motion-bitstream
 rust-motion-hevc
 rust-motion-h264dec
 rust-motion-rmlc
+rust-motion-gif
 rust-motion-media-core
 rust-motion-aacenc
 rust-motion-media-container

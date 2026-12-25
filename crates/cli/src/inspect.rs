@@ -68,8 +68,8 @@ pub fn run_inspect_backends() -> Vec<BackendCapability> {
 
 /// Inspect supported codecs and encoder availability.
 ///
-/// H.264, lossless RMLC and the still formats are built in. HEVC requires macOS VideoToolbox.
-/// VP9, AV1, ProRes and GIF output are not built in.
+/// H.264, animated GIF, lossless RMLC and the still formats are built in. HEVC requires macOS
+/// VideoToolbox. VP9, AV1 and ProRes output are not built in.
 pub fn run_inspect_codecs() -> Vec<CodecCapability> {
     vec![
         CodecCapability {
@@ -106,7 +106,7 @@ pub fn run_inspect_codecs() -> Vec<CodecCapability> {
             codec: "gif".into(),
             extensions: vec!["gif".into()],
             is_video: true,
-            available: false,
+            available: true,
         },
         CodecCapability {
             codec: "lossless".into(),

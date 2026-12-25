@@ -35,6 +35,7 @@ roadmap is issue #193 (an agent-first graphics and geometry engine).
 | `tests/visual_golden/` | Golden frames for the bundled compositions, checked by `visual.yml` |
 | `benchmarks/` | Older benchmark harnesses and results; not run in CI |
 | `scripts/ci/`, `scripts/release/` | CI helpers and the release preparation script |
+| `orca.yaml`, `scripts/orca/`, `scripts/orca-vm/` | Orca workspace setup and optional per-workspace environments; see [scripts/orca-vm/README.md](scripts/orca-vm/README.md) |
 | `packaging/` | Homebrew formula and other packaging |
 | `docs/` | `user-guide/`, `specifications/`, `architecture/`, `adr/` (decision records), `performance/` and `development/`; [docs/README.md](docs/README.md) is the index |
 
@@ -46,7 +47,7 @@ The crates fall into these groups:
 - **Timeline:** `animation`, `composition`, `transitions`, `captions`, `charts`, `project`,
   `doc` and `plugins`.
 - **Media:** `media`, `media-core`, `media-container`, `media-hwaccel`, `bitstream`, `h264enc`,
-  `h264dec`, `hevc`, `rmlc`, `apv`, `aacenc`, `mxf` and `audio-dsp`.
+  `h264dec`, `hevc`, `rmlc`, `gif`, `apv`, `aacenc`, `mxf` and `audio-dsp`.
 - **File formats:** `psd`, `cfb`, `dng`, `affinity` and `lensdb`.
 - **Front ends:** `cli` (the `rust-motion` binary), `mcp`, `python`, `wasm` and `tablet`.
 

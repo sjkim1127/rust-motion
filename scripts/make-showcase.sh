@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# Regenerate the README showcase video (assets/showcase.mp4) from examples/showcase.rhai, so the banner always matches the current renderer and
-# project name.
+# Regenerate the README showcase (assets/showcase.mp4 and assets/showcase.gif) from
+# examples/showcase.rhai, so the banner always matches the current renderer and project name.
 #
 # Usage: scripts/make-showcase.sh [path/to/rust-motion]
-# assets/showcase.gif is not regenerated: Rust Motion does not write GIF yet.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -21,4 +20,9 @@ fi
   --width 1920 --height 1080 --fps 60 --duration 300 \
   --codec h264 --output "$OUT/showcase.mp4" >/dev/null
 
-ls -lh "$OUT/showcase.mp4"
+# The same timeline for the README banner: half size and every third frame (20 fps).
+"$BIN" render --script "$ROOT/examples/showcase.rhai" \
+  --width 1920 --height 1080 --fps 60 --duration 300 --frame-step 3 --scale 0.5 \
+  --codec gif --output "$OUT/showcase.gif" >/dev/null
+
+ls -lh "$OUT/showcase.mp4" "$OUT/showcase.gif"

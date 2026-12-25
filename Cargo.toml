@@ -28,6 +28,7 @@ members = [
     "crates/bitstream",
     "crates/hevc",
     "crates/h264dec",
+    "crates/gif",
     "crates/dng",
     "crates/cfb",
     "crates/cms",
@@ -89,6 +90,8 @@ base64            = "0.23"
 urlencoding       = "2.1"
 
 # Image / rasterizer
+gif               = "0.14"
+weezl             = "0.1"
 image             = "0.25"
 tiny-skia         = "0.12"
 resvg             = { version = "0.51", default-features = false }
@@ -146,6 +149,7 @@ rust-motion-rasterizer  = { version = "2.0.0", path = "crates/rasterizer" }
 rust-motion-charts      = { version = "2.0.0", path = "crates/charts" }
 rust-motion-h264enc     = { version = "2.0.0", path = "crates/h264enc" }
 rust-motion-rmlc        = { version = "2.0.0", path = "crates/rmlc" }
+rust-motion-gif         = { version = "2.0.0", path = "crates/gif" }
 rust-motion-project     = { version = "2.0.0", path = "crates/project" }
 rust-motion-bitstream   = { version = "2.0.0", path = "crates/bitstream" }
 rust-motion-hevc        = { version = "2.0.0", path = "crates/hevc" }

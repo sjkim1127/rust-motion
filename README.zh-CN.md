@@ -78,7 +78,7 @@ Rust Motion 遵循 [SemVer 2.x](docs/specifications/stability.md)。
 
 ## 安装
 
-不需要也不使用任何外部媒体工具。H.264 视频(含 AAC 音频)由内置代码编码,H.264 和 HEVC MP4 文件也由内置代码解码(progressive 8-bit 4:2:0 H.264;限制见[编解码器与容器支持](docs/user-guide/media-support.md))。无损 RGBA8 RMLC 输出(`--codec lossless`、`.rmlc`)也已内置,但外部播放器尚不能读取;播放计划通过基于 [RMLC v1 规范](docs/specifications/rmlc-v1.md)的上游 FFmpeg 解复用器/解码器实现。可选的 `ffmpeg-cli` 后端已移除([ADR 0007](docs/adr/0007-remove-ffmpeg-cli.md)),不再支持 VP9、AV1、ProRes、GIF 视频输出、WebM/MKV 容器以及非 macOS 平台的 H.265 输出。参见[编解码器与容器支持](docs/user-guide/media-support.md),并可运行 `rust-motion doctor` 检查环境。
+不需要也不使用任何外部媒体工具。H.264 视频(含 AAC 音频)由内置代码编码,H.264 和 HEVC MP4 文件也由内置代码解码(progressive 8-bit 4:2:0 H.264;限制见[编解码器与容器支持](docs/user-guide/media-support.md))。动画 GIF 输出(`--codec gif`、`.gif`)和无损 RGBA8 RMLC 输出(`--codec lossless`、`.rmlc`)也已内置。外部播放器无法读取 RMLC;其格式记录在 [RMLC v1 规范](docs/specifications/rmlc-v1.md)中。不支持 VP9、AV1 和 ProRes 输出、WebM/MKV 容器以及非 macOS 平台的 H.265 输出。参见[编解码器与容器支持](docs/user-guide/media-support.md),并可运行 `rust-motion doctor` 检查环境。
 
 ### CLI
 
@@ -313,7 +313,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
                                      ▼  ordered frames
  ┌────────────────────────────────────────────────────────────────────────┐
  │ Encoder: built-in pure-Rust H.264 + MP4 (VideoToolbox H.264/HEVC on    │
- │ macOS), and RMLC lossless (.rmlc)                                      │
+ │ macOS), animated GIF (.gif) and RMLC lossless (.rmlc)                  │
  │ Stills: PNG, JPEG, WebP                                                │
  └────────────────────────────────────────────────────────────────────────┘
 ```

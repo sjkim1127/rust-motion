@@ -3483,6 +3483,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rust-motion-gif"
+version = "2.0.0"
+dependencies = [
+ "criterion",
+ "gif",
+ "thiserror 2.0.21",
+ "weezl",
+]
+
+[[package]]
 name = "rust-motion-h264dec"
 version = "2.0.0"
 dependencies = [
@@ -3723,6 +3733,7 @@ dependencies = [
  "rust-motion-dng",
  "rust-motion-doc",
  "rust-motion-geom",
+ "rust-motion-gif",
  "rust-motion-h264dec",
  "rust-motion-h264enc",
  "rust-motion-hevc",

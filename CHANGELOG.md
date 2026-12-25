@@ -2,10 +2,20 @@
 
 ## Unreleased
 
+### Added
+
+- **Animated GIF output** (`--codec gif`, `VideoCodec::Gif`), encoded by the new `rust-motion-gif` crate: a palette for each image (exact up to 255 colours, median cut with ordered dithering beyond), only the changed rectangle stored, looping forever. A pixel that moves by one level or less is not stored again. The animation is opaque, holds at most 50 frames per second (a faster render leaves frames out and keeps its duration), and has no sound: a composition's audio is left out with a warning, and `--audio` is an error.
+- **Orca workspace environments** for contributors: `orca.yaml` fetches crates in new worktrees and offers disposable environments on local Docker, Azure, Google Cloud or Vultr, with the pinned toolchain and verification tools installed. See [scripts/orca-vm/README.md](scripts/orca-vm/README.md). Optional; nothing else depends on it.
+
+### Changed
+
+- **`render-project` is sandboxed**: media is read only from the project directory and the asset cache directory, no longer from anywhere. `--sandbox-root` (alias `--media-root`) replaces the project directory, as it does for `render`, and the asset cache is always allowed. `--permissive` restores unrestricted access.
+- **`studio` listens on `127.0.0.1` only**, like `serve`, so other machines can no longer reach it.
+
 ### Fixed
 
 - **`rust-motion-media-hwaccel`**: validated `CpuYuv420` plane sizes and strides before locking the `CVPixelBuffer`, guarded `CFDataGetLength` against negative `CFIndex` before casting to `usize`, checked `AudioBufferList::m_number_buffers` and `u32` chunk bounds in `feed_pcm_callback`, mapped `TransferCharacteristics::{Srgb, Pq, Hlg}` to their matching CoreVideo transfer constants instead of collapsing to BT.709, and documented `// SAFETY:` invariants on the three C callbacks.
-- **`rust-motion-cli`**: fixed `serve` sandbox root resolution for bare relative script filenames (falling back to the current working directory instead of the script file path), added `--sandbox-root`/`--media-root` and `--permissive` flags to `render-project` (defaulting to project dir + optional asset cache dir instead of hardcoded `permissive: true`) with RAII cleanup for the unique temp props file and browser env vars, bound `studio` to `127.0.0.1` instead of `0.0.0.0`, moved `studio` WebSocket preview rendering to `spawn_blocking`, and checked `seek` bounds with `u32::try_from`.
+- **`rust-motion-cli`**: fixed `serve` sandbox root resolution for bare relative script filenames (falling back to the current working directory instead of the script file path), gave `render-project` a unique temp props file, cleaned up together with its browser env vars, moved `studio` WebSocket preview rendering to `spawn_blocking`, and checked `seek` bounds with `u32::try_from`.
 - **`rust-motion-rasterizer`**: replaced `partial_cmp().unwrap()` in `TimeRemapCurve` with `f64::total_cmp` to handle `NaN` timestamps, changed internal `build_circle`/`build_rounded_rect` helpers to return `Option<Path>` instead of panicking on degenerate bounds, fixed `generate_fractal_noise_pixmap` panicking on `width == 0`, guarded `Pixmap::new` allocations against zero/overflow dimensions in `vfx`, `panorama`, `hdr_merge`, `slideshow`, and `genai_orchestrator`, and recovered poisoned locks in `gif_cache` and `emoji`.
 - **CI & Docs**: added a `python` job to `ci.yml` to build and test `crates/python` on PRs and pushes to `main`, removed the stale `ts` crate reference from `AGENTS.md`, and resolved the contradictory ADR 0007 / ADR 0009 bullet under `2.0.0` in `CHANGELOG.md`.
 
