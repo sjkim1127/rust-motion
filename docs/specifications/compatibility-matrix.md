@@ -16,14 +16,14 @@ This document records the source-backed compatibility and capability inventory o
 | `@remotion/shapes` (`Rect`, `Circle`, `Triangle`, `Star`, `Polygon`, `Pie`) | **Supported** | `crates/shapes` | `crates/shapes/tests/e2e_shapes_tier1_tier2.rs` |
 | `@remotion/paths` (`parsePath`, `interpolatePath`, `evolvePath`, `getPointAtLength`) | **Supported** | `crates/paths` | `crates/paths/src/lib.rs` unit & parity tests |
 | `@remotion/transitions` (`fade`, `slide`, `wipe`, `flip`, `clockWipe`, `iris`) | **Supported** | `crates/transitions` | `crates/transitions/tests/e2e_transitions_tier1_tier2.rs` |
-| `@remotion/noise` (`noise2D`, `noise3D`, `noise4D`) | **Supported** | `crates/noise` | `crates/noise/tests/e2e_noise_tier1_tier2.rs` |
+| `@remotion/noise` (`noise2D`, `noise3D`, `noise4D`) | **Supported** | `crates/noise` | `crates/noise/tests/integration/e2e_noise_tier1_tier2.rs` |
 | `@remotion/captions` (SRT, WebVTT, ASS Karaoke, TikTok word paging, TTS) | **Supported** | `crates/captions` | `crates/captions/src/ass.rs`, `crates/captions/src/tts.rs` |
-| `@remotion/gif` & `@remotion/lottie` | **Supported** | `crates/rasterizer/src/gif_cache.rs`, `lottie_cache.rs` | `crates/rasterizer/tests/lottie_and_emoji_tests.rs` |
+| `@remotion/gif` & `@remotion/lottie` | **Supported** | `crates/rasterizer/src/gif_cache.rs`, `lottie_cache.rs` | `crates/rasterizer/tests/integration/lottie_and_emoji_tests.rs` |
 | `@remotion/three` & Web DOM Hybrid Rendering | **Supported** | `crates/rasterizer/src/web_backend.rs`, `crates/rasterizer/src/camera3d.rs` | `docs/architecture/hybrid-rendering.md` |
 | `@remotion/mcp` (Model Context Protocol Server) | **Supported** | `crates/mcp` (`rust-motion-mcp`) | `crates/mcp/src/lib.rs` (10 tools + PNG frame preview) |
-| `@remotion/motion-blur` (Subframe Shutter-Angle Motion Blur) | **Supported** | `crates/rasterizer/src/motion_blur.rs` | `crates/rasterizer/tests/visual_effects_tests.rs` |
-| `@remotion/video-matting` (Green-screen-less AI Video Matting) | **Supported** | `crates/rasterizer/src/ai_vision.rs` | `crates/rasterizer/tests/ai_vision_matting_tests.rs` |
-| `@remotion/lambda` (serverless rendering) | **Not supported** | Only a scheduling primitive exists: `DistributedWorkerCluster` in `crates/rasterizer/src/genai_orchestrator.rs` selects a worker and partitions frame ranges. There is no remote transport, deployment, or job execution. | `crates/rasterizer/tests/genai_math_schedule_media_tests.rs` (scheduler logic only) |
+| `@remotion/motion-blur` (Subframe Shutter-Angle Motion Blur) | **Supported** | `crates/rasterizer/src/motion_blur.rs` | `crates/rasterizer/tests/integration/visual_effects_tests.rs` |
+| `@remotion/video-matting` (Green-screen-less AI Video Matting) | **Supported** | `crates/rasterizer/src/ai_vision.rs` | `crates/rasterizer/tests/integration/ai_vision_matting_tests.rs` |
+| `@remotion/lambda` (serverless rendering) | **Not supported** | Only a scheduling primitive exists: `DistributedWorkerCluster` in `crates/rasterizer/src/genai_orchestrator.rs` selects a worker and partitions frame ranges. There is no remote transport, deployment, or job execution. | `crates/rasterizer/tests/integration/genai_math_schedule_media_tests.rs` (scheduler logic only) |
 
 **Scope of the Status column.** "Supported" refers to the native Rust crates (and Rhai/Python bindings where noted). It does **not** mean the API is exposed as a built-in TypeScript SDK or that Remotion-style Rust and Remotion React code share an implementation.
 

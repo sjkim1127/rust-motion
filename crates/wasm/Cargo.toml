@@ -13,6 +13,14 @@ readme.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+serde_json = { workspace = true }
+
+rust-motion-animation = { workspace = true }
+rust-motion-composition = { workspace = true }
+rust-motion-rasterizer = { workspace = true }
+rust-motion-noise = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = { workspace = true }
 js-sys = { workspace = true }
 web-sys = { workspace = true, features = [
@@ -25,13 +33,7 @@ web-sys = { workspace = true, features = [
     "Performance",
     "console",
 ] }
-serde_json = { workspace = true }
 console_error_panic_hook = { workspace = true, optional = true }
-
-rust-motion-animation = { workspace = true }
-rust-motion-composition = { workspace = true }
-rust-motion-rasterizer = { workspace = true }
-rust-motion-noise = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }

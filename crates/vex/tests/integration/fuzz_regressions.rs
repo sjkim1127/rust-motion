@@ -5,7 +5,7 @@
 
 use rust_motion_vex::{binary, compile_scene, dsl, evaluate_frame, json};
 
-const FIXTURE: &str = include_str!("fixtures/logo.vext");
+const FIXTURE: &str = include_str!("../fixtures/logo.vext");
 
 fn fixture_bytes() -> Vec<u8> {
     let scene = dsl::parse(FIXTURE).expect("fixture parses");

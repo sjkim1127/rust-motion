@@ -21,7 +21,6 @@ wasmi = { version = "2.0.0", default-features = false, features = ["std", "valid
 rayon = { workspace = true }
 
 [dev-dependencies]
-wat = "1.228"
 criterion = { workspace = true }
 
 [[bench]]

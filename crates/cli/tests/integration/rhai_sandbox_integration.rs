@@ -1,5 +1,4 @@
 //! Files a script reads while it is evaluated must stay inside the media sandbox.
-#![cfg(feature = "rhai")]
 
 use rust_motion_cli::{execute_render_command, RenderBackend, RenderCodec, RenderRequest};
 use std::path::{Path, PathBuf};

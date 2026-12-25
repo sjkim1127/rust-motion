@@ -13,12 +13,13 @@ const USAGE: &str = "\
 Usage: cargo xtask <command> [options]
 
 Commands:
-  ci      Run the pull-request checks locally:
-            L0  rustfmt, clippy
-            L1  workspace tests (nextest when installed), custom-harness tests, doctests
-            L2  cargo deny (licences, bans, sources) when cargo-deny is installed
-            L3  one run of every micro-benchmark (debug build, no timing)
-  help    Show this message
+  ci           Run the pull-request checks locally:
+                 L0  rustfmt, clippy
+                 L1  workspace tests (nextest when installed), custom-harness tests, doctests
+                 L2  cargo deny (licences, bans, sources) when cargo-deny is installed
+                 L3  one run of every micro-benchmark (debug build, no timing)
+  bench-smoke  Run every crate's micro-benchmarks once (debug build, no timing)
+  help         Show this message
 
 Options for `ci`:
   --quick        Only run L0 (rustfmt and clippy)
@@ -29,6 +30,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("ci") => ci(&args[1..]),
+        Some("bench-smoke") => bench_smoke(),
         None | Some("help" | "-h" | "--help") => {
             print!("{USAGE}");
             ExitCode::SUCCESS
@@ -177,7 +179,33 @@ fn ci(options: &[String]) -> ExitCode {
                 "cargo-deny is not installed",
             ),
         );
-        checks.push(Check::new("micro-benchmark smoke", &["bench-smoke"]));
+        checks.push(Check::new(
+            "micro-benchmark smoke",
+            &[
+                "test",
+                "--locked",
+                "--workspace",
+                "--exclude",
+                "rust-motion-python",
+                "--exclude",
+                "rust-motion-affinity",
+                "--bench",
+                "micro",
+            ],
+        ));
+        checks.push(Check::new(
+            "micro-benchmark smoke (affinity)",
+            &[
+                "test",
+                "--locked",
+                "-p",
+                "rust-motion-affinity",
+                "--features",
+                "synth",
+                "--bench",
+                "micro",
+            ],
+        ));
     }
 
     let root = workspace_root();
@@ -235,6 +263,52 @@ fn ci(options: &[String]) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+fn bench_smoke() -> ExitCode {
+    let root = workspace_root();
+    let commands: &[&[&str]] = &[
+        &[
+            "test",
+            "--locked",
+            "--workspace",
+            "--exclude",
+            "rust-motion-python",
+            "--exclude",
+            "rust-motion-affinity",
+            "--bench",
+            "micro",
+        ],
+        &[
+            "test",
+            "--locked",
+            "-p",
+            "rust-motion-affinity",
+            "--features",
+            "synth",
+            "--bench",
+            "micro",
+        ],
+    ];
+    for args in commands {
+        eprintln!("==> cargo {}", args.join(" "));
+        match Command::new(cargo())
+            .args(*args)
+            .current_dir(&root)
+            .status()
+        {
+            Ok(status) if status.success() => {}
+            Ok(status) => {
+                eprintln!("error: cargo {} failed with {status}", args.join(" "));
+                return ExitCode::FAILURE;
+            }
+            Err(error) => {
+                eprintln!("error: could not run cargo: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn cargo() -> String {
