@@ -113,9 +113,9 @@ impl WgpuBackend {
         });
 
         let Some((commands, path_mask, asset_decode_ns)) = compiled else {
-            let reason = gpu_fallback_reason(scene);
+            let reason = self.fallback_reason(scene);
             self.surface_scene_error(scene, config)?;
-            self.record_cpu_fallback(config.frame, reason)?;
+            self.record_cpu_fallback(config.frame, &reason)?;
             let fb_start = if is_profiling {
                 Some(Instant::now())
             } else {
@@ -484,9 +484,9 @@ impl WgpuBackend {
                         gpu_passes += 1;
                     } else {
                         // Local pass-level CPU fallback if compile_scene_with_path_mask declines.
-                        let reason = gpu_fallback_reason(&effective_scene);
+                        let reason = self.fallback_reason(&effective_scene);
                         self.surface_scene_error(&effective_scene, config)?;
-                        self.check_cpu_island(config.frame, reason)?;
+                        self.check_cpu_island(config.frame, &reason)?;
                         let img = self.fallback.render_frame(
                             &effective_scene,
                             &FrameConfig::new(dst_w, dst_h, config.frame, config.fps),
@@ -1779,9 +1779,9 @@ impl RenderExecutor for WgpuBackend {
                     let combined_scene = Scene {
                         nodes: combined_nodes,
                     };
-                    let reason = gpu_fallback_reason(&combined_scene);
+                    let reason = self.fallback_reason(&combined_scene);
                     self.surface_scene_error(&combined_scene, config)?;
-                    self.record_cpu_fallback(config.frame, reason)?;
+                    self.record_cpu_fallback(config.frame, &reason)?;
                     let img = self.fallback.render_frame(&combined_scene, config)?;
                     return Ok((
                         img,

@@ -71,7 +71,7 @@ impl From<ExecutionError> for RasterError {
         match err {
             ExecutionError::Raster(r) => r,
             ExecutionError::Cancelled => RasterError::Cancelled,
-            ExecutionError::DeviceLost(msg) => RasterError::Init(format!("GPU device lost: {msg}")),
+            ExecutionError::DeviceLost(msg) => RasterError::Gpu(format!("device lost: {msg}")),
             other => RasterError::Scene(other.to_string()),
         }
     }

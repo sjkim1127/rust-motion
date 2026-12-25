@@ -183,6 +183,9 @@ jobs:
       - name: CPU/GPU parity and differential tests
         run: cargo test --locked -p rust-motion-rasterizer --features ${{ matrix.features }} --test gpu_cpu_parity --test differential_backends -- --nocapture
 
+      - name: Work the GPU cannot take
+        run: cargo test --locked -p rust-motion-rasterizer --features ${{ matrix.features }} --test gpu_errors
+
       # CPU, WGPU and (on macOS) Metal against the same fixtures and hand-computed pixels.
       - name: Renderer conformance
         run: cargo test --locked -p rust-motion-rasterizer --features ${{ matrix.features }} --test conformance -- --nocapture

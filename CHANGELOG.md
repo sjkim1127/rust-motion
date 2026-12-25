@@ -9,11 +9,16 @@
 
 ### Changed
 
+- **`RasterError` has a `Gpu` variant**, so an exhaustive `match` on it needs a new arm. A lost device is now reported with it instead of `RasterError::Init`.
+- **A `WgpuBackend` that hit a GPU error refuses later renders**: create a new one. A rejected texture could stay in its caches and be drawn as blank without any error.
+- **`--backend auto` renders again on the native backend** when the GPU fails a render, and says why on stderr and in `backend_fallback_reason`, within what is left of `--timeout`. `--backend gpu` and `--strict-gpu` report the error.
 - **`render-project` is sandboxed**: media is read only from the project directory and the asset cache directory, no longer from anywhere. `--sandbox-root` (alias `--media-root`) replaces the project directory, as it does for `render`, and the asset cache is always allowed. `--permissive` restores unrestricted access.
 - **`studio` listens on `127.0.0.1` only**, like `serve`, so other machines can no longer reach it.
 
 ### Fixed
 
+- **A GPU error no longer aborts the process.** An error `wgpu` reports or panics with during a render, such as running out of memory, now fails that render with `GPU error: ...`; no frame rendered after it is handed on.
+- **Pictures larger than a GPU texture** (an image, GIF, video or painted stroke, or a Lottie drawn that large) panicked the GPU backend. The whole frame is now rendered by the CPU fallback and counted as `texture_limit`.
 - **`rust-motion-media-hwaccel`**: validated `CpuYuv420` plane sizes and strides before locking the `CVPixelBuffer`, guarded `CFDataGetLength` against negative `CFIndex` before casting to `usize`, checked `AudioBufferList::m_number_buffers` and `u32` chunk bounds in `feed_pcm_callback`, mapped `TransferCharacteristics::{Srgb, Pq, Hlg}` to their matching CoreVideo transfer constants instead of collapsing to BT.709, and documented `// SAFETY:` invariants on the three C callbacks.
 - **`rust-motion-cli`**: fixed `serve` sandbox root resolution for bare relative script filenames (falling back to the current working directory instead of the script file path), gave `render-project` a unique temp props file, cleaned up together with its browser env vars, moved `studio` WebSocket preview rendering to `spawn_blocking`, and checked `seek` bounds with `u32::try_from`.
 - **`rust-motion-rasterizer`**: replaced `partial_cmp().unwrap()` in `TimeRemapCurve` with `f64::total_cmp` to handle `NaN` timestamps, changed internal `build_circle`/`build_rounded_rect` helpers to return `Option<Path>` instead of panicking on degenerate bounds, fixed `generate_fractal_noise_pixmap` panicking on `width == 0`, guarded `Pixmap::new` allocations against zero/overflow dimensions in `vfx`, `panorama`, `hdr_merge`, `slideshow`, and `genai_orchestrator`, and recovered poisoned locks in `gif_cache` and `emoji`.

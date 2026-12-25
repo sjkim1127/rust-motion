@@ -14,6 +14,7 @@ use crate::composition::{
 use crate::composition_shim::{
     uses_project_timeline, BrowserComposition, ProjectTimelineComposition,
 };
+use crate::gpu_retry::{cpu_retry_reason, remaining_timeout};
 use crate::validate::{
     validate_composition_source, validate_render_options, validate_render_params_for_codec,
 };
@@ -212,6 +213,40 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
     time_events: TimeEventSchedule,
     control: rust_motion_rasterizer::RenderControl,
 ) -> anyhow::Result<()> {
+    let started = std::time::Instant::now();
+    let outcome = render_request(
+        request,
+        registry,
+        time_events.clone(),
+        control.clone(),
+        None,
+    )
+    .await;
+    let retry = outcome
+        .as_ref()
+        .err()
+        .and_then(|error| cpu_retry_reason(request.backend, control.strict_gpu(), error));
+    let Some(reason) = retry else {
+        return outcome;
+    };
+    // The failed attempt wrote to a temporary file, so nothing is left to remove.
+    eprintln!("rust-motion: {reason}");
+    let control = match remaining_timeout(request.timeout_seconds, started.elapsed()) {
+        Some(left) => control.with_timeout(left),
+        None => control,
+    };
+    render_request(request, registry, time_events, control, Some(reason)).await
+}
+
+/// One attempt at a render. `gpu_failure` is why an earlier attempt on the GPU
+/// failed; with it, `--backend auto` stays on the native backend.
+async fn render_request(
+    request: &RenderRequest,
+    registry: &CompositionRegistry,
+    time_events: TimeEventSchedule,
+    control: rust_motion_rasterizer::RenderControl,
+    gpu_failure: Option<String>,
+) -> anyhow::Result<()> {
     let render_started = std::time::Instant::now();
     validate_composition_source(request.composition.as_deref(), request.script.as_ref())?;
     validate_render_params_for_codec(
@@ -272,10 +307,12 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
     // would render, and says so when it settles for the CPU instead. An explicit
     // `--backend gpu` never degrades silently: it fails if no adapter works.
     #[cfg(feature = "gpu")]
-    let (effective_backend, backend_fallback_reason, mut preinit_gpu) =
-        prefer_gpu(request.backend, effective_backend);
+    let (effective_backend, backend_fallback_reason, mut preinit_gpu) = match gpu_failure {
+        Some(reason) => (effective_backend, Some(reason), None),
+        None => prefer_gpu(request.backend, effective_backend),
+    };
     #[cfg(not(feature = "gpu"))]
-    let backend_fallback_reason: Option<String> = None;
+    let backend_fallback_reason: Option<String> = gpu_failure;
 
     if control.strict_gpu() && effective_backend != RenderBackend::Gpu {
         let why = backend_fallback_reason
