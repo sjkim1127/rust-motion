@@ -452,6 +452,12 @@ pub enum Commands {
         /// Maximum combined bytes downloaded for this project render.
         #[arg(long, default_value_t = 1024 * 1024 * 1024)]
         max_total_asset_bytes: usize,
+        /// Allowed root directory for media assets. May be repeated (alias: --media-root).
+        #[arg(long = "sandbox-root", alias = "media-root", value_name = "DIR")]
+        sandbox_roots: Vec<PathBuf>,
+        /// Run in permissive mode without sandbox jail (unrestricted filesystem access).
+        #[arg(long, default_value_t = false)]
+        permissive: bool,
     },
 
     /// (Experimental) Scaffold a Rust Motion component from a Remotion (.tsx) file.
@@ -882,25 +888,26 @@ impl RenderRequest {
             );
         }
         if let Some(ref script_path) = self.script {
-            let mut roots = Vec::new();
-            if let Some(parent) = script_path.parent() {
-                if let Ok(canon) = parent.canonicalize() {
-                    roots.push(canon);
-                } else if !parent.as_os_str().is_empty() {
-                    roots.push(parent.to_path_buf());
-                }
-            }
-            if roots.is_empty() {
-                // If script_path had no parent directory component (e.g. "script.rhai"),
-                // the script resides in current_dir.
-                if let Ok(cwd) = std::env::current_dir() {
-                    roots.push(cwd);
-                }
-            }
-            return rust_motion_rasterizer::MediaSecurityPolicy::sandboxed(roots);
+            let root = script_sandbox_root(script_path);
+            return rust_motion_rasterizer::MediaSecurityPolicy::sandboxed(vec![root]);
         }
         rust_motion_rasterizer::MediaSecurityPolicy::Permissive
     }
+}
+
+/// Resolves the sandbox root directory for a script file.
+///
+/// For a bare relative filename (e.g. `"foo.rhai"`), `Path::parent()` is `""`,
+/// so this falls back to the current working directory instead of the file path.
+pub fn script_sandbox_root(script_path: &std::path::Path) -> PathBuf {
+    if let Some(parent) = script_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            return parent
+                .canonicalize()
+                .unwrap_or_else(|_| parent.to_path_buf());
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| script_path.to_path_buf())
 }
 
 #[cfg(test)]

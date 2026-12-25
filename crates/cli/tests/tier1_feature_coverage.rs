@@ -312,11 +312,43 @@ fn test_cli_render_project_accepts_remote_asset_cache() {
             output,
             asset_cache_dir,
             max_total_asset_bytes,
+            sandbox_roots,
+            permissive,
         } => {
             assert_eq!(input, PathBuf::from("project.rust_motion.json"));
             assert_eq!(output, PathBuf::from("out.mp4"));
             assert_eq!(asset_cache_dir, Some(PathBuf::from(".rust-motion-assets")));
             assert_eq!(max_total_asset_bytes, 2048);
+            assert!(sandbox_roots.is_empty());
+            assert!(!permissive);
+        }
+        _ => panic!("Expected Commands::RenderProject"),
+    }
+}
+
+#[test]
+fn test_cli_render_project_accepts_sandbox_flags() {
+    let cli = Cli::try_parse_from([
+        "rust-motion",
+        "render-project",
+        "project.rust_motion.json",
+        "--sandbox-root",
+        "/tmp/assets",
+        "--media-root",
+        "/tmp/audio",
+    ])
+    .expect("Failed to parse render-project sandbox options");
+    match cli.command {
+        Commands::RenderProject {
+            sandbox_roots,
+            permissive,
+            ..
+        } => {
+            assert_eq!(
+                sandbox_roots,
+                vec![PathBuf::from("/tmp/assets"), PathBuf::from("/tmp/audio")]
+            );
+            assert!(!permissive);
         }
         _ => panic!("Expected Commands::RenderProject"),
     }

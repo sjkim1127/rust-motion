@@ -403,11 +403,7 @@ fn render_frame(config: &ServeConfig, frame: u32) -> anyhow::Result<(Vec<u8>, De
         use rust_motion_composition::{Composition, NativeCompositionContext};
         use rust_motion_rasterizer::{FrameConfig, RasterizerBackend};
 
-        let script_dir = config
-            .script
-            .parent()
-            .and_then(|p| p.canonicalize().ok())
-            .unwrap_or_else(|| config.script.clone());
+        let script_dir = crate::args::script_sandbox_root(&config.script);
 
         let policy = MediaSecurityPolicy::sandboxed(vec![script_dir]);
         let cache_bytes = std::env::var("RUST_MOTION_IMAGE_CACHE_BYTES")
@@ -1354,6 +1350,17 @@ mod tests {
                 .unwrap();
             assert_eq!(next_json(&mut client).await["type"], "frame");
             server.abort();
+        }
+
+        #[test]
+        fn bare_relative_script_uses_current_dir_as_sandbox_root() {
+            let root = crate::args::script_sandbox_root(std::path::Path::new("foo.rhai"));
+            assert_ne!(root, std::path::PathBuf::from("foo.rhai"));
+            assert!(
+                root.is_dir(),
+                "expected directory sandbox root, got {root:?}"
+            );
+            assert_eq!(root, std::env::current_dir().unwrap());
         }
     }
 }
