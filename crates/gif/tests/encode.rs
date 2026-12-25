@@ -303,6 +303,30 @@ fn frames_faster_than_browsers_play_are_left_out() {
 }
 
 #[test]
+fn above_fifty_frames_per_second_each_two_hundredths_show_one_frame() {
+    let frames: Vec<_> = (0..12).map(grey).collect();
+
+    let decoded = decode(&encode(4, 4, (60, 1), &frames));
+
+    assert_eq!(delays(&decoded), [2; 10]);
+    let kept: Vec<_> = decoded
+        .shown
+        .into_iter()
+        .map(|shown| shown.canvas)
+        .collect();
+    assert_eq!(kept, [0, 2, 3, 4, 5, 6, 8, 9, 10, 11].map(grey));
+}
+
+#[test]
+fn a_very_high_frame_rate_keeps_the_duration() {
+    let frames: Vec<_> = (0..240).map(grey).collect();
+
+    let decoded = decode(&encode(4, 4, (240, 1), &frames));
+
+    assert_eq!(delays(&decoded).iter().sum::<u16>(), 100);
+}
+
+#[test]
 fn a_change_left_out_for_timing_appears_with_the_next_frame() {
     let decoded = decode(&encode(
         4,
@@ -404,4 +428,106 @@ fn a_slow_fade_beside_a_moving_pixel_never_drifts_further_than_one_level() {
             .map(|(&a, &b)| a.abs_diff(b));
         assert!(drift.max() <= Some(1), "{:?}", shown.canvas);
     }
+}
+
+/// How far each pixel of `shown` is from `source` in its worst channel, above one level.
+fn wrong_pixels(shown: &[u8], source: &[u8]) -> usize {
+    shown
+        .chunks(4)
+        .zip(source.chunks(4))
+        .filter(|(shown, source)| (0..3).any(|c| shown[c].abs_diff(source[c]) > 1))
+        .count()
+}
+
+#[test]
+fn a_flat_frame_after_a_colourful_one_has_no_remnants() {
+    // Some pixels of the ramps already have the card's colour, but were only approximated.
+    let card = frame(256, 256, |_| [100, 100, 128]);
+
+    let decoded = decode(&encode(256, 256, (25, 1), &[ramps(), card.clone()]));
+
+    assert_eq!(wrong_pixels(&decoded.shown[1].canvas, &card), 0);
+}
+
+#[test]
+fn a_remnant_outside_the_changed_rectangle_is_redrawn() {
+    // A small patch changes to a colour that one far pixel, at (122, 101), already has but was
+    // only approximated.
+    let second = frame(256, 256, |i| {
+        let (x, y) = (i % 256, i / 256);
+        if x < 4 && y < 4 {
+            [122, 101, 128]
+        } else {
+            [x as u8, y as u8, 128]
+        }
+    });
+
+    let decoded = decode(&encode(256, 256, (25, 1), &[ramps(), second.clone()]));
+
+    let at = (101 * 256 + 122) * 4;
+    assert_eq!(
+        wrong_pixels(&decoded.shown[1].canvas[at..at + 4], &second[at..at + 4]),
+        0
+    );
+}
+
+#[test]
+fn a_pixel_left_behind_in_a_frame_of_few_colours_is_drawn_exactly() {
+    // One pixel keeps its colour from the ramps; its colour appears nowhere else.
+    let second = frame(256, 256, |i| {
+        if i == 100 * 256 + 100 {
+            [100, 100, 128]
+        } else {
+            [200, 10, 10]
+        }
+    });
+
+    let decoded = decode(&encode(256, 256, (25, 1), &[ramps(), second.clone()]));
+
+    assert_eq!(wrong_pixels(&decoded.shown[1].canvas, &second), 0);
+}
+
+#[test]
+fn a_slow_fade_of_a_colourful_frame_is_followed() {
+    // Blue rises one level per frame under ramps that have to be quantized. The first pixel
+    // blinks, so that every frame stores an image.
+    let frames: Vec<_> = (128u8..=136)
+        .map(|blue| {
+            frame(64, 64, |i| match i {
+                0 => [255 * (blue % 2), 0, 0],
+                _ => [(i % 64 * 4) as u8, (i / 64 * 4) as u8, blue],
+            })
+        })
+        .collect();
+
+    let decoded = decode(&encode(64, 64, (10, 1), &frames));
+
+    let last = decoded.shown.last().unwrap();
+    let off = last
+        .canvas
+        .chunks(4)
+        .skip(1)
+        .filter(|pixel| pixel[2].abs_diff(136) > 1)
+        .count();
+    assert_eq!(off, 0);
+}
+
+#[test]
+fn approximated_colours_are_corrected_once_few_enough_remain() {
+    // 300 well-separated colours, so 45 palette entries have to stand for two of them.
+    let blocks = |blue: u8| {
+        frame(80, 60, |i| {
+            let (column, row) = (i % 80 / 4, i / 80 / 4);
+            [10 + 12 * column as u8, 10 + 16 * row as u8, blue]
+        })
+    };
+    // The last step of a fade: within the tolerance of the frame before.
+    let (first, second) = (blocks(100), blocks(101));
+
+    let decoded = decode(&encode(80, 60, (10, 1), &[first, second.clone()]));
+
+    assert_eq!(
+        wrong_pixels(&decoded.shown.last().unwrap().canvas, &second),
+        0
+    );
 }

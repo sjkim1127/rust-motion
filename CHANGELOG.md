@@ -4,7 +4,7 @@
 
 ### Added
 
-- **Animated GIF output** (`--codec gif`, `VideoCodec::Gif`), encoded by the new `rust-motion-gif` crate: a palette for each image (exact up to 255 colours, median cut with ordered dithering beyond), only the changed rectangle stored, looping forever. The animation is opaque and silent, and holds at most 50 frames per second; a faster render keeps its duration and leaves frames out.
+- **Animated GIF output** (`--codec gif`, `VideoCodec::Gif`), encoded by the new `rust-motion-gif` crate: a palette for each image (exact up to 255 colours, median cut with ordered dithering beyond), only the changed rectangle stored, looping forever. A pixel that moves by one level or less is not stored again. The animation is opaque, holds at most 50 frames per second (a faster render leaves frames out and keeps its duration), and has no sound: a composition's audio is left out with a warning, and `--audio` is an error.
 
 ## 2.0.0 - 2026-12-25
 

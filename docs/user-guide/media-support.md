@@ -25,11 +25,13 @@ Notes on the built-in encoders:
   or `.mov` is rejected.
 - `--codec gif` writes a GIF89a animation that loops forever:
   - Each image has its own palette of 256 entries. Up to 255 colours are stored exactly; more are reduced
-    by median cut with ordered dithering. A pixel within one level of what is already on screen is not
-    stored again, so a shown channel can differ from the render by 1 of 255.
-  - The animation is opaque (alpha is ignored), has no audio track, and accepts odd dimensions.
+    by median cut with ordered dithering, which changes colours visibly in some places.
+  - A pixel whose colour moves by no more than one level per channel is not stored again, so even a frame
+    with 255 colours or fewer can be shown up to 1 of 255 off per channel.
+  - The animation is opaque (alpha is ignored) and accepts odd dimensions.
+  - There is no audio. Audio tracks of the composition are left out with a warning; `--audio` is an error.
   - GIF delays are hundredths of a second and browsers slow down delays below two, so at most 50 frames per
-    second are stored. A faster render keeps its duration and leaves frames out.
+    second are stored. A faster render leaves frames out and keeps its duration to within 2/100 s.
 - `--codec lossless` (alias `rmlc`) writes the RMLC v1 container (`.rmlc`) and preserves every RGBA8
   byte, including alpha. It accepts odd dimensions, fails if `--audio` or the scene supplies an audio
   track, and always uses the built-in encoder. The format is specified in

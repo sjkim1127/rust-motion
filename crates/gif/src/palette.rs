@@ -2,7 +2,7 @@
 //! ordered dithering. The dither pattern is fixed on the canvas, so it does not crawl between
 //! frames the way error diffusion does.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// One entry of the 256 stays free for the transparent index.
 const MAX_COLOURS: usize = 255;
@@ -21,6 +21,15 @@ const BAYER: [[u8; 8]; 8] = [
     [15, 47,  7, 39, 13, 45,  5, 37],
     [63, 31, 55, 23, 61, 29, 53, 21],
 ];
+
+/// Whether pixels of these colours can all be stored exactly.
+pub(crate) fn fits(mut pixels: impl Iterator<Item = Colour>) -> bool {
+    let mut colours = HashSet::new();
+    pixels.all(|pixel| {
+        colours.insert(pixel);
+        colours.len() <= MAX_COLOURS
+    })
+}
 
 pub(crate) struct Palette {
     colours: Vec<Colour>,
@@ -57,6 +66,13 @@ impl Palette {
 
     pub(crate) fn colours(&self) -> &[Colour] {
         &self.colours
+    }
+
+    /// Whether `colour` is an entry, so that a pixel of it is shown exactly.
+    pub(crate) fn holds(&self, colour: Colour) -> bool {
+        self.nearest
+            .get(&colour)
+            .is_some_and(|&index| self.colours[usize::from(index)] == colour)
     }
 
     /// The entry that stands for `colour` at canvas position `x`, `y`.

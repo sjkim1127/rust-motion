@@ -364,6 +364,12 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
         }
         None => first_scene.audio_tracks(),
     };
+    // A GIF has no sound, like a still, so a composition with music can still be rendered to
+    // one. An explicit `--audio` has already been refused by the request validation.
+    if request.codec == RenderCodec::Gif && !audio_tracks.is_empty() {
+        tracing::warn!("GIF has no audio; the composition's audio tracks are left out");
+        audio_tracks.clear();
+    }
     audio_tracks.extend(
         request.audio.iter().map(|path| {
             rust_motion_rasterizer::AudioTrack::new(path.to_string_lossy().into_owned())
