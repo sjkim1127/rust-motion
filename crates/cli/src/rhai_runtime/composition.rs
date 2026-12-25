@@ -13,11 +13,61 @@ pub struct RhaiComposition {
     may_emit_audio: bool,
 }
 
+fn strip_comments_and_plain_strings(source: &str) -> String {
+    // Strip `//`, `/* ... */`, `"..."`, and `'...'` so comments and plain text
+    // literals do not trigger a full-timeline audio pre-pass. Backtick strings
+    // are kept verbatim because Rhai allows `${...}` interpolation inside them.
+    let bytes = source.as_bytes();
+    let mut out = String::with_capacity(source.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'/' => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                out.push(' ');
+            }
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+                out.push(' ');
+            }
+            quote @ (b'"' | b'\'') => {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                        continue;
+                    }
+                    if bytes[i] == quote {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                out.push(' ');
+            }
+            _ => {
+                let ch = source[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+    }
+    out
+}
+
 fn source_may_emit_audio(source: &str) -> bool {
-    // Conservative identifier scan over the source: avoids pulling in Rhai's
-    // `internals` feature while guaranteeing no script that mentions `audio`,
-    // `audio_ducked`, `eval`, or `call` ever skips the audio pre-pass.
-    source
+    // Conservative identifier scan over code outside comments and plain strings:
+    // avoids pulling in Rhai's `internals` feature while guaranteeing no script
+    // that calls `audio`, `audio_ducked`, `eval`, or `call` ever skips the pre-pass.
+    let stripped = strip_comments_and_plain_strings(source);
+    stripped
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .any(|ident| matches!(ident, "audio" | "audio_ducked" | "eval" | "call"))
 }
@@ -118,5 +168,38 @@ impl PreparedComposition for PreparedRhaiComposition<'_> {
             )
             .map_err(|error| CompositionError::render(frame, format!("Rhai error: {error}")))?;
         Ok(builder.into_scene())
+    }
+}
+
+#[cfg(test)]
+mod audio_scan_tests {
+    use super::source_may_emit_audio;
+
+    #[test]
+    fn ignores_comments_and_plain_strings() {
+        let script = r##"
+            // synced to audio track; call eval() in prose
+            /* block comment mentioning audio_ducked */
+            fn render(ctx, props) {
+                let s = "--audio soundtrack.wav eval call";
+                let ch = 'audio';
+                let out = scene();
+                out.audio_visualizer(0.0, 0.0, 100.0, 100.0, "a.wav", ctx.time, "#fff", "bars");
+                out.text(0.0, 20.0, s, 20.0, "#fff");
+                out
+            }
+        "##;
+        assert!(!source_may_emit_audio(script));
+    }
+
+    #[test]
+    fn detects_real_calls_and_backtick_interpolation() {
+        assert!(source_may_emit_audio(r#"out.audio("a.wav", 1.0);"#));
+        assert!(source_may_emit_audio(
+            r#"out.audio_ducked("a.wav", 1.0, []);"#
+        ));
+        assert!(source_may_emit_audio(r#"eval("1 + 1");"#));
+        assert!(source_may_emit_audio(r#"fn_ptr.call(x);"#));
+        assert!(source_may_emit_audio(r#"let s = `${out.audio("a.wav")}`;"#));
     }
 }
