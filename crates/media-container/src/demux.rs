@@ -27,7 +27,10 @@ pub struct SampleEntry {
     pub index: usize,
     pub file_offset: u64,
     pub size: u32,
+    /// Decoding time in track timescale ticks, on the presentation timeline: negative when the
+    /// sample is decoded before presentation starts, as reordered (B) frames require.
     pub dts: i64,
+    /// Presentation time in track timescale ticks, with the edit list applied.
     pub pts: i64,
     pub duration: u32,
     pub is_keyframe: bool,
@@ -312,10 +315,9 @@ fn parse_demux_trak(
 
     let mut samples = Vec::with_capacity(sample_count);
     for i in 0..sample_count {
-        let dts = dts_list[i];
-        let pts = dts
-            .saturating_add(cts_offsets[i])
-            .saturating_sub(edit_media_time);
+        // Both times are on the presentation timeline, whose 0 is the edit list's `media_time`.
+        let dts = dts_list[i].saturating_sub(edit_media_time);
+        let pts = dts.saturating_add(cts_offsets[i]);
         samples.push(SampleEntry {
             index: i,
             file_offset: sample_offsets[i],
@@ -821,15 +823,20 @@ mod tests {
             assert_eq!((track.width, track.height), (128, 72));
             assert_eq!(track.codec_config, avcc);
             assert_eq!(track.samples.len(), 4);
-            assert_eq!(track.samples[0].pts, 2);
-            assert_eq!(track.samples[1].pts, 1);
+            // The one-tick reorder delay is edited away: presentation starts at 0, and the
+            // first sample decodes before it.
+            let pts: Vec<i64> = track.samples.iter().map(|s| s.pts).collect();
+            assert_eq!(pts, [1, 0, 2, 3]);
+            let dts: Vec<i64> = track.samples.iter().map(|s| s.dts).collect();
+            assert_eq!(dts, [-1, 0, 1, 2]);
             assert!(track.samples[0].is_keyframe);
             assert!(!track.samples[1].is_keyframe);
             assert!(track.samples[3].is_keyframe);
 
-            // Presentation time 1/24s maps to decode index 1 (pts=1); nearest keyframe is index 0.
+            // Presentation time 0 is decode index 1, and 1/24s is decode index 0.
+            assert_eq!(track.sample_index_for_time(0.0), 1);
             let sidx = track.sample_index_for_time(1.0 / 24.0);
-            assert_eq!(sidx, 1);
+            assert_eq!(sidx, 0);
             assert_eq!(track.keyframe_index_before_or_at(sidx), 0);
             assert_eq!(track.keyframe_index_before_or_at(3), 3);
 

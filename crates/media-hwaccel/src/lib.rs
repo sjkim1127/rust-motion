@@ -435,6 +435,27 @@ impl HardwareVideoEncoder {
             ))
         }
     }
+
+    /// [`Self::encode_rgba`] for premultiplied RGBA8, such as a rendered frame. Its colour
+    /// channels already are the frame over black, so it is encoded without compositing.
+    pub fn encode_premultiplied_rgba(
+        &mut self,
+        rgba: &[u8],
+        pts: i64,
+        duration: i64,
+    ) -> Result<Vec<EncodedPacket>, MediaError> {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.encode_premultiplied_rgba(rgba, pts, duration)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (rgba, pts, duration);
+            Err(MediaError::Unsupported(
+                "hardware video encoding via VideoToolbox is only available on macOS".into(),
+            ))
+        }
+    }
 }
 
 impl VideoEncoder for HardwareVideoEncoder {

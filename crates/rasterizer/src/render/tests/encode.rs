@@ -151,6 +151,52 @@ fn native_h264_streaming_pipe_renders_valid_faststart_mp4() {
 }
 
 #[test]
+fn every_preset_presents_every_frame_from_time_zero() {
+    const FRAMES: u32 = 12;
+    let temp = unique_temp_dir("native_timeline");
+    std::fs::create_dir_all(&temp).unwrap();
+    let wav_path = temp.join("tone.wav");
+    write_stereo_sine_wav(&wav_path, 48_000, 0.4, 440.0);
+
+    for preset in [
+        "ultrafast",
+        "fast",
+        "medium",
+        "slow",
+        "slower",
+        "veryslow",
+        "placebo",
+    ] {
+        for with_audio in [false, true] {
+            let out = temp.join(format!("{preset}_{with_audio}.mp4"));
+            let mut config = PipeConfig::new(64, 64, 30.0, FRAMES, &out)
+                .with_encoder_backend(EncoderBackend::Native)
+                .with_quality(23, preset);
+            if with_audio {
+                config = config
+                    .with_security_policy(crate::security::MediaSecurityPolicy::Permissive)
+                    .with_audio_tracks([AudioTrack::new(wav_path.to_string_lossy().into_owned())]);
+            }
+            render_to_video(
+                &TinySkiaBackend::headless(),
+                &config,
+                solid_scene(Color::rgb(30, 140, 220)),
+            )
+            .unwrap();
+
+            let demux = rust_motion_media_container::Mp4Demuxer::open_path(&out).unwrap();
+            let samples = &demux.video_tracks()[0].samples;
+            let frame_ticks = i64::from(samples[0].duration);
+            let mut presented: Vec<i64> = samples.iter().map(|s| s.pts).collect();
+            presented.sort_unstable();
+            let expected: Vec<i64> = (0..i64::from(FRAMES)).map(|n| n * frame_ticks).collect();
+            assert_eq!(presented, expected, "preset {preset}, audio {with_audio}");
+        }
+    }
+    std::fs::remove_dir_all(temp).unwrap();
+}
+
+#[test]
 fn native_h264_respects_cancellation_and_rejects_unsupported_inputs() {
     let temp = unique_temp_dir("native_h264_errors");
     std::fs::create_dir_all(&temp).unwrap();

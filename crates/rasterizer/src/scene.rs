@@ -1077,6 +1077,47 @@ pub enum SceneNode {
     },
 }
 
+/// Appends the source of every `shader()` node in `nodes`, wherever it is nested, including in
+/// masks and mattes and under an opacity of zero.
+pub(crate) fn collect_shader_sources<'a>(nodes: &'a [SceneNode], sources: &mut Vec<&'a str>) {
+    for node in nodes {
+        // Every variant is listed, so that a new container has to be added here.
+        match node {
+            SceneNode::Shader { source, .. } => sources.push(source),
+            SceneNode::Group { children, .. } | SceneNode::NullObject { children, .. } => {
+                collect_shader_sources(children, sources);
+            }
+            SceneNode::Layer { mask, children, .. } => {
+                if let Some(mask) = mask {
+                    collect_shader_sources(mask, sources);
+                }
+                collect_shader_sources(children, sources);
+            }
+            SceneNode::TrackMatte { target, matte, .. } => {
+                collect_shader_sources(std::slice::from_ref(&**target), sources);
+                collect_shader_sources(std::slice::from_ref(&**matte), sources);
+            }
+            SceneNode::Rect { .. }
+            | SceneNode::Circle { .. }
+            | SceneNode::Path { .. }
+            | SceneNode::Text { .. }
+            | SceneNode::Image { .. }
+            | SceneNode::Video { .. }
+            | SceneNode::Audio { .. }
+            | SceneNode::LinearGradient { .. }
+            | SceneNode::RadialGradient { .. }
+            | SceneNode::Gif { .. }
+            | SceneNode::Emoji { .. }
+            | SceneNode::Lottie { .. }
+            | SceneNode::AudioVisualizer { .. }
+            | SceneNode::FractalNoise { .. }
+            | SceneNode::AnimatedStroke { .. }
+            | SceneNode::VectorShape { .. }
+            | SceneNode::Scene3D { .. } => {}
+        }
+    }
+}
+
 const fn default_one() -> f32 {
     1.0
 }
@@ -1296,6 +1337,13 @@ impl Scene {
 
     pub fn push(&mut self, node: SceneNode) {
         self.nodes.push(node);
+    }
+
+    /// The WGSL source of every `shader()` node, wherever it is nested.
+    pub fn shader_sources(&self) -> Vec<&str> {
+        let mut sources = Vec::new();
+        collect_shader_sources(&self.nodes, &mut sources);
+        sources
     }
 
     /// Collect audio declared in this scene, including nested groups and layers.

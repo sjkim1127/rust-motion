@@ -352,13 +352,14 @@ pub(crate) fn fit_image_with_filter(
 pub(crate) fn rgba_to_pixmap(image: RgbaImage) -> Option<Pixmap> {
     let size = IntSize::from_wh(image.width(), image.height())?;
     let mut data = image.into_raw();
-    for pixel in data.chunks_exact_mut(4) {
-        let alpha = pixel[3] as u16;
-        pixel[0] = ((pixel[0] as u16 * alpha + 127) / 255) as u8;
-        pixel[1] = ((pixel[1] as u16 * alpha + 127) / 255) as u8;
-        pixel[2] = ((pixel[2] as u16 * alpha + 127) / 255) as u8;
-    }
+    crate::alpha::premultiply_alpha(&mut data);
     Pixmap::from_vec(data, size)
+}
+
+/// A pixmap of a rendered frame, which is premultiplied as a pixmap is.
+pub(crate) fn frame_to_pixmap(frame: RgbaImage) -> Option<Pixmap> {
+    let size = IntSize::from_wh(frame.width(), frame.height())?;
+    Pixmap::from_vec(frame.into_raw(), size)
 }
 
 #[cfg(test)]

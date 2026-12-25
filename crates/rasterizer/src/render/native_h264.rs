@@ -404,11 +404,13 @@ impl FrameSink for NativeH264FrameSink<'_> {
                 self.write_h264enc_packets(packets)?;
             }
             NativeVideoEncoderImpl::Hardware(hw) => {
-                let packets = hw.encode_rgba(&scaled, i64::from(frame), 1).map_err(|e| {
-                    RasterError::ImageEncode(format!(
-                        "Hardware video encode error on frame {frame}: {e}"
-                    ))
-                })?;
+                let packets = hw
+                    .encode_premultiplied_rgba(&scaled, i64::from(frame), 1)
+                    .map_err(|e| {
+                        RasterError::ImageEncode(format!(
+                            "Hardware video encode error on frame {frame}: {e}"
+                        ))
+                    })?;
                 self.write_media_packets(packets)?;
             }
         }
@@ -484,7 +486,10 @@ impl FrameSink for NativeH264FrameSink<'_> {
     }
 }
 
-/// Convert RGBA8 (straight alpha composited over black) into BT.709 limited-range planar YUV 4:2:0.
+/// Convert a rendered frame into BT.709 limited-range planar YUV 4:2:0.
+///
+/// The frame's alpha is premultiplied, so its colour channels already are the frame over black,
+/// which is what a format without alpha shows.
 ///
 /// Uses a single-pass 2x2 block fixed-point Q16 converter so each RGBA texel is
 /// read once (halving memory traffic vs separate Y and UV passes), and fans out
@@ -498,20 +503,8 @@ fn rgba_to_yuv420_bt709(
     v_plane: &mut [u8],
 ) {
     #[inline]
-    fn premul_pixel(p: &[u8]) -> (i32, i32, i32) {
-        let a = p[3];
-        if a == 255 {
-            (i32::from(p[0]), i32::from(p[1]), i32::from(p[2]))
-        } else if a == 0 {
-            (0, 0, 0)
-        } else {
-            let af = i32::from(a);
-            (
-                (i32::from(p[0]) * af + 127) / 255,
-                (i32::from(p[1]) * af + 127) / 255,
-                (i32::from(p[2]) * af + 127) / 255,
-            )
-        }
+    fn colour(p: &[u8]) -> (i32, i32, i32) {
+        (i32::from(p[0]), i32::from(p[1]), i32::from(p[2]))
     }
 
     // Q16 BT.709 limited-range coefficients:
@@ -610,10 +603,10 @@ fn rgba_to_yuv420_bt709(
         for cx in 0..u_row.len() {
             let x = cx * 2;
             let s = x * 4;
-            let (r0, g0, b0) = premul_pixel(&row0[s..s + 4]);
-            let (r1, g1, b1) = premul_pixel(&row0[s + 4..s + 8]);
-            let (r2, g2, b2) = premul_pixel(&row1[s..s + 4]);
-            let (r3, g3, b3) = premul_pixel(&row1[s + 4..s + 8]);
+            let (r0, g0, b0) = colour(&row0[s..s + 4]);
+            let (r1, g1, b1) = colour(&row0[s + 4..s + 8]);
+            let (r2, g2, b2) = colour(&row1[s..s + 4]);
+            let (r3, g3, b3) = colour(&row1[s + 4..s + 8]);
 
             y0[x] = luma_q16(r0, g0, b0);
             y0[x + 1] = luma_q16(r1, g1, b1);
@@ -644,39 +637,21 @@ fn rgba_to_yuv420_bt709(
                 let s = x * 4;
                 // SAFETY: `x + 16 <= uv_stride * 2 <= width`, `s + 64 <= width * 4`,
                 // and `cx + 8 <= uv_stride` because `blocks == uv_stride / 8`.
-                let opaque = unsafe {
+                unsafe {
                     let p0 = vld4q_u8(row0.as_ptr().add(s));
                     let p1 = vld4q_u8(row1.as_ptr().add(s));
-                    if vminvq_u8(vandq_u8(p0.3, p1.3)) == 255 {
-                        vst1q_u8(y0.as_mut_ptr().add(x), neon_luma_16(p0.0, p0.1, p0.2));
-                        vst1q_u8(y1.as_mut_ptr().add(x), neon_luma_16(p1.0, p1.1, p1.2));
-                        let rs =
-                            vreinterpretq_s16_u16(vaddq_u16(vpaddlq_u8(p0.0), vpaddlq_u8(p1.0)));
-                        let gs =
-                            vreinterpretq_s16_u16(vaddq_u16(vpaddlq_u8(p0.1), vpaddlq_u8(p1.1)));
-                        let bs =
-                            vreinterpretq_s16_u16(vaddq_u16(vpaddlq_u8(p0.2), vpaddlq_u8(p1.2)));
-                        vst1_u8(
-                            u_row.as_mut_ptr().add(cx),
-                            neon_chroma_8(rs, gs, bs, -6597, -22187, 28784),
-                        );
-                        vst1_u8(
-                            v_row.as_mut_ptr().add(cx),
-                            neon_chroma_8(rs, gs, bs, 28784, -26148, -2636),
-                        );
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if !opaque {
-                    convert_row_pair_scalar(
-                        &row0[s..s + 64],
-                        &row1[s..s + 64],
-                        &mut y0[x..x + 16],
-                        &mut y1[x..x + 16],
-                        &mut u_row[cx..cx + 8],
-                        &mut v_row[cx..cx + 8],
+                    vst1q_u8(y0.as_mut_ptr().add(x), neon_luma_16(p0.0, p0.1, p0.2));
+                    vst1q_u8(y1.as_mut_ptr().add(x), neon_luma_16(p1.0, p1.1, p1.2));
+                    let rs = vreinterpretq_s16_u16(vaddq_u16(vpaddlq_u8(p0.0), vpaddlq_u8(p1.0)));
+                    let gs = vreinterpretq_s16_u16(vaddq_u16(vpaddlq_u8(p0.1), vpaddlq_u8(p1.1)));
+                    let bs = vreinterpretq_s16_u16(vaddq_u16(vpaddlq_u8(p0.2), vpaddlq_u8(p1.2)));
+                    vst1_u8(
+                        u_row.as_mut_ptr().add(cx),
+                        neon_chroma_8(rs, gs, bs, -6597, -22187, 28784),
+                    );
+                    vst1_u8(
+                        v_row.as_mut_ptr().add(cx),
+                        neon_chroma_8(rs, gs, bs, 28784, -26148, -2636),
                     );
                 }
             }
@@ -746,23 +721,14 @@ mod yuv_tests {
         let mut y_plane = vec![0u8; width * height];
         let mut u_plane = vec![0u8; uv_stride * (height / 2)];
         let mut v_plane = vec![0u8; uv_stride * (height / 2)];
+        // Alpha is already in the colour channels of a rendered frame.
         let rgb = |x: usize, y: usize| -> (f32, f32, f32) {
             let i = (y * width + x) * 4;
-            let alpha = rgba[i + 3];
-            if alpha == 255 {
-                (
-                    f32::from(rgba[i]),
-                    f32::from(rgba[i + 1]),
-                    f32::from(rgba[i + 2]),
-                )
-            } else {
-                let a = f32::from(alpha) / 255.0;
-                (
-                    f32::from(rgba[i]) * a,
-                    f32::from(rgba[i + 1]) * a,
-                    f32::from(rgba[i + 2]) * a,
-                )
-            }
+            (
+                f32::from(rgba[i]),
+                f32::from(rgba[i + 1]),
+                f32::from(rgba[i + 2]),
+            )
         };
         for y in 0..height {
             for x in 0..width {

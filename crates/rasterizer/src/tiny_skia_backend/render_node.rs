@@ -745,6 +745,10 @@ pub(crate) fn render_node(
         } => {
             let eff_opacity = opacity * node_opacity;
             if eff_opacity > 0.0 && *w > 0.0 && *h > 0.0 {
+                // The CPU does not run the source; it draws this gradient in its place.
+                resources
+                    .warnings
+                    .raise(crate::shader::SHADER_PLACEHOLDER_WARNING);
                 let pw = (*w as u32).clamp(16, 256);
                 let ph = (*h as u32).clamp(16, 256);
                 if let Some(mut sm_pixmap) = Pixmap::new(pw, ph) {
@@ -768,7 +772,9 @@ pub(crate) fn render_node(
                             pixels[idx] = r;
                             pixels[idx + 1] = g;
                             pixels[idx + 2] = b;
-                            pixels[idx + 3] = (255.0 * eff_opacity).clamp(0.0, 255.0) as u8;
+                            // Opaque, so also premultiplied: the opacity is applied
+                            // when the gradient is drawn.
+                            pixels[idx + 3] = 255;
                         }
                     }
                     let sx = *w / pw as f32;

@@ -173,7 +173,8 @@ fn render_native(
             let cancellation = rust_motion_rasterizer::RenderCancellationToken::default();
             let control = rust_motion_rasterizer::RenderControl::new()
                 .with_cancellation(cancellation.clone())
-                .with_stderr_progress();
+                .with_stderr_progress()
+                .with_warnings(|warning| eprintln!("warning: {warning}"));
             let control = if let Some(callback) = progress_callback {
                 let callback_error = Arc::clone(&callback_error_for_render);
                 let cancellation = cancellation.clone();

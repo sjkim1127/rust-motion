@@ -50,6 +50,28 @@ To ensure AI coding agents never need to parse unstructured human logs:
 
 All structured outputs and error payloads conform to valid JSON schemas.
 
+The result of `render` has a `warnings` array of strings. It names what was not rendered as
+written, once for each render, however many frames it affects. For example, the CPU does not run
+`shader()` source and draws a placeholder gradient; render with `--backend gpu` to run it. Such
+warnings are also printed to stderr.
+
+A `render` that succeeds also prints one completion record to stderr, with or without `--json`: a
+single JSON line marked `"rust_motion_render": true`.
+
+| Field | Meaning |
+| :--- | :--- |
+| `backend` | `native`, `gpu` (also the Metal backend) or `browser` |
+| `elapsed_ms` | Time spent rendering, encoding and saving the output. Unlike `elapsed_ms` of the `--json` result, it leaves out loading the composition and setting up the backend |
+| `encoded_frames` | Frames rendered: 1 for a still |
+| `encoded_fps` | Frames rendered per second of `elapsed_ms` |
+| `fps` | Frame rate of the output: that of the composition, divided by `--frame-step` |
+| `resolution` | Size of the output, after `--scale` |
+| `gpu_frames`, `cpu_fallback_frames` | Frames drawn on the GPU, and on the CPU in its place |
+| `fallback_reason` | Why a frame used the CPU, or `null` when none did |
+
+The other fields are cache counters and stage timings, which are 0 where a backend does not measure
+them.
+
 ---
 
 ## 3. Subcommands
@@ -66,20 +88,34 @@ Exit code: `0` if ready, `3` if critical dependencies are missing.
 ---
 
 ### 3.2 `validate`
-Performs zero-render preflight checks on project files, Rhai scripts, or registered compositions.
+Evaluates a composition the way `render` does, without drawing it or needing a GPU: it loads the
+project file, Rhai script or registered composition and builds the scene of every frame. It reports
+script errors, including those that only some frames reach, and `shader()` sources that do not
+compile.
 
 ```bash
 # Validate a project file
 rust-motion validate --project project.rust_motion.json [--json]
 
 # Validate a Rhai script and props file
-rust-motion validate --script video.rhai --props props.json [--json]
+rust-motion validate --script video.rhai --props props.json [--width 1280 --height 720 --fps 60 --duration 300] [--sandbox-root DIR] [--permissive] [--json]
 
 # Validate a registered Rust composition
 rust-motion validate --composition HelloWorld [--json]
 ```
 
-Exit code: `0` if valid, `4` if invalid (`EXIT_VALIDATION_ERROR`).
+`--width`, `--height`, `--fps` and `--duration` take the same values and defaults as for `render`
+(1920, 1080, 30, 150). Pass what you render with, because a script sees them. A project file sets
+its own.
+
+A script may read files, such as fonts, from its own directory only. `--sandbox-root` (alias
+`--media-root`, repeatable) and `--permissive` change that as they do for `render`.
+
+The report lists `errors` and `warnings`, and `details.frames_evaluated` counts the frames that were
+built. A `shader()` node adds a warning, because only the GPU backend runs its source. Projects with
+the `browser` backend are checked against the schema and their assets only, with a warning.
+
+Exit code: `0` if valid, `4` if invalid (`EXIT_VALIDATION_ERROR`). Warnings do not change it.
 
 ---
 

@@ -14,6 +14,8 @@ after it is accepted; a later decision that changes it gets a new record that su
 | [0007](0007-remove-ffmpeg-cli.md) | Remove the optional `ffmpeg-cli` backend | Accepted |
 | [0008](0008-shader-output-is-outside-the-cpu-oracle.md) | Custom shader output is outside the CPU oracle | Accepted |
 | [0009](0009-no-ffmpeg.md) | The repository has no FFmpeg code, patch or tooling | Accepted |
+| [0010](0010-shader-sources-are-checked-on-every-backend.md) | Every backend checks shader sources | Accepted |
+| [0011](0011-frames-are-premultiplied.md) | Rendered frames have premultiplied alpha | Accepted |
 
 New records are numbered in order and use the sections of the existing ones: Context, Decision,
 Consequences.

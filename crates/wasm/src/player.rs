@@ -6,7 +6,8 @@ use rust_motion_composition::{
 };
 use rust_motion_composition::{NativeComposition, NativeCompositionContext};
 use rust_motion_noise::{fbm_2d, FbmOptions};
-#[cfg(target_arch = "wasm32")]
+// Native test builds need these too, for `canvas_pixels`.
+#[cfg(any(target_arch = "wasm32", test))]
 use rust_motion_rasterizer::{backend::FrameConfig, backend::RasterizerBackend, TinySkiaBackend};
 use rust_motion_rasterizer::{Color, Scene, SceneNode};
 #[cfg(target_arch = "wasm32")]
@@ -15,6 +16,20 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 #[cfg(target_arch = "wasm32")]
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
+
+/// Renders `scene` into the pixels a canvas takes: RGBA8 with straight alpha.
+#[cfg(any(target_arch = "wasm32", test))]
+fn canvas_pixels(
+    backend: &TinySkiaBackend,
+    scene: &Scene,
+    config: &FrameConfig,
+) -> Result<Vec<u8>, String> {
+    let mut frame = backend
+        .render_frame(scene, config)
+        .map_err(|e| e.to_string())?;
+    rust_motion_rasterizer::demultiply_alpha(&mut frame);
+    Ok(frame.into_raw())
+}
 
 /// Procedural TouchDesigner-style generative composition for real-time visual synthesis.
 pub struct TouchDesignerGenerativeComposition;
@@ -273,13 +288,11 @@ impl WasmPlayer {
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
 
         let config = FrameConfig::new(self.width, self.height, frame, self.fps);
-        let rgba = self
-            .backend
-            .render_frame(&scene, &config)
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let pixels =
+            canvas_pixels(&self.backend, &scene, &config).map_err(|e| JsValue::from_str(&e))?;
 
         let image_data = ImageData::new_with_u8_clamped_array_and_sh(
-            wasm_bindgen::Clamped(rgba.as_raw()),
+            wasm_bindgen::Clamped(&pixels),
             self.width,
             self.height,
         )?;
@@ -522,15 +535,38 @@ impl WasmPlayer {
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
 
         let config = FrameConfig::new(self.width, self.height, frame, self.fps);
-        let rgba = self
-            .backend
-            .render_frame(&scene, &config)
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let pixels =
+            canvas_pixels(&self.backend, &scene, &config).map_err(|e| JsValue::from_str(&e))?;
 
-        let slice = rgba.as_raw();
-        let uint8_array = js_sys::Uint8Array::new_with_length(slice.len() as u32);
-        uint8_array.copy_from(slice);
+        let uint8_array = js_sys::Uint8Array::new_with_length(pixels.len() as u32);
+        uint8_array.copy_from(&pixels);
 
         Ok(uint8_array)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The renderer's frames are premultiplied and `ImageData` holds straight alpha.
+    #[test]
+    fn canvas_pixels_have_straight_alpha() {
+        let mut scene = Scene::new();
+        scene.push(SceneNode::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 4.0,
+            h: 4.0,
+            fill: Color::rgba(255, 255, 255, 128),
+            stroke: None,
+            stroke_width: 0.0,
+            corner_radius: 0.0,
+        });
+
+        let config = FrameConfig::new(4, 4, 0, 30.0);
+        let pixels = canvas_pixels(&TinySkiaBackend::new(), &scene, &config).unwrap();
+
+        assert_eq!(pixels[..4], [255, 255, 255, 128]);
     }
 }

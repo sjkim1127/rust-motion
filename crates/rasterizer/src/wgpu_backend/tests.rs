@@ -269,6 +269,72 @@ fn gpu_overlapping_texture_layer_composites_on_gpu() {
 }
 
 #[test]
+fn a_frame_drawn_by_the_cpu_fallback_hands_on_its_warnings() {
+    let Ok(backend) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping fallback warning test");
+        return;
+    };
+    let backend = backend.with_execution_policy(ExecutionPolicy::ForceCpu);
+    let scene = Scene {
+        nodes: vec![SceneNode::Shader {
+            x: 0.0,
+            y: 0.0,
+            w: 16.0,
+            h: 16.0,
+            source: "return vec4<f32>(uv, 0.5, 1.0);".into(),
+            time: 0.0,
+            params: [0.0; 4],
+            opacity: 1.0,
+        }],
+    };
+    backend
+        .render_frame(&scene, &FrameConfig::new(16, 16, 0, 30.0))
+        .unwrap();
+
+    assert_eq!(
+        backend.take_warnings(),
+        vec![crate::SHADER_PLACEHOLDER_WARNING.to_string()]
+    );
+}
+
+/// The GPU-native paths never draw a hidden shader, and still reject its broken source, as
+/// `render_frame` does.
+#[test]
+fn gpu_native_paths_reject_a_shader_that_does_not_compile() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping native shader check test");
+        return;
+    };
+    let scene = Scene {
+        nodes: vec![SceneNode::Shader {
+            x: 0.0,
+            y: 0.0,
+            w: 16.0,
+            h: 16.0,
+            source: "return nothing;".into(),
+            time: 0.0,
+            params: [0.0; 4],
+            opacity: 0.0,
+        }],
+    };
+    let frame = gpu.render_frame_gpu(
+        &scene,
+        &FrameConfig::new(16, 16, 0, 30.0),
+        |_view, _width, _height| {},
+    );
+    let stream = gpu.render_stream_gpu(
+        1,
+        &|_frame| Ok(scene.clone()),
+        &|frame| FrameConfig::new(16, 16, frame, 30.0),
+        |_frame, _view, _width, _height| {},
+    );
+    for (path, result) in [("render_frame_gpu", frame), ("render_stream_gpu", stream)] {
+        let error = result.expect_err(path).to_string();
+        assert!(error.contains("shader does not compile"), "{path}: {error}");
+    }
+}
+
+#[test]
 fn render_stats_distinguish_gpu_and_cpu_fallback_frames() {
     let Ok(backend) = WgpuBackend::new() else {
         println!("GPU backend unavailable; skipping render stats test");

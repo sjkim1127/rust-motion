@@ -1286,4 +1286,61 @@ mod tests {
         assert!(message.contains(NOT_BUILT_IN), "{message}");
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    /// Output with B-frames must read back frame for frame: its timeline starts at 0.
+    #[test]
+    fn builtin_h264_decoder_reads_reordered_output_frame_for_frame() {
+        use crate::render::{render_to_video, EncoderBackend, PipeConfig};
+        use crate::scene::{Color, Scene, SceneNode};
+
+        const FRAMES: u32 = 10;
+        let dir = std::env::temp_dir().join(format!(
+            "rust-motion-reordered-readback-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("ramp.mp4");
+        let config = PipeConfig::new(64, 64, 10.0, FRAMES, &out)
+            .with_encoder_backend(EncoderBackend::Native)
+            .with_quality(10, "slow");
+        let level = |frame: u32| (30 + frame * 20) as u8;
+        render_to_video(&crate::TinySkiaBackend::headless(), &config, |frame| {
+            let mut scene = Scene::new();
+            scene.push(SceneNode::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 64.0,
+                h: 64.0,
+                fill: Color::rgb(level(frame), level(frame), level(frame)),
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: 0.0,
+            });
+            scene
+        })
+        .unwrap();
+
+        let metadata = probe_video_metadata(out.to_str().unwrap()).unwrap();
+        let mut decoder = NativeHevcDecoder::try_open(
+            &out,
+            &metadata,
+            10.0,
+            0,
+            rust_motion_media_core::VideoCodecId::H264,
+        )
+        .unwrap();
+        for frame in 0..FRAMES {
+            let shown = decoder
+                .read_frame(u64::from(frame))
+                .unwrap()
+                .get_pixel(32, 32)[0];
+            assert!(
+                shown.abs_diff(level(frame)) <= 6,
+                "frame {frame} reads back as level {shown}, rendered as {}",
+                level(frame)
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

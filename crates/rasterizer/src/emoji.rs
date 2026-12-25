@@ -203,7 +203,9 @@ fn render_emoji_internal(emoji: &str, size: u32) -> Option<RgbaImage> {
         }
     }
 
-    let rgba_data = pixmap.take();
+    // A sprite is an image, and images are straight alpha.
+    let mut rgba_data = pixmap.take();
+    crate::alpha::demultiply_alpha(&mut rgba_data);
     RgbaImage::from_raw(size, size, rgba_data)
 }
 

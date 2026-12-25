@@ -129,19 +129,8 @@ pub fn render_psd_to_image(data: &[u8]) -> Result<image::RgbaImage, RasterError>
 
 /// Parse and render a PSD file directly into a `tiny_skia::Pixmap`.
 pub fn render_psd_to_pixmap(data: &[u8]) -> Result<tiny_skia::Pixmap, RasterError> {
-    let img = render_psd_to_image(data)?;
-    let mut pixmap = tiny_skia::Pixmap::new(img.width(), img.height())
-        .ok_or_else(|| RasterError::Scene("failed to allocate Pixmap".into()))?;
-    let p_data = pixmap.data_mut();
-    let raw = img.as_raw();
-    for (dst, src) in p_data.chunks_exact_mut(4).zip(raw.chunks_exact(4)) {
-        let a = src[3] as f32 / 255.0;
-        dst[0] = (src[0] as f32 * a + 0.5) as u8;
-        dst[1] = (src[1] as f32 * a + 0.5) as u8;
-        dst[2] = (src[2] as f32 * a + 0.5) as u8;
-        dst[3] = src[3];
-    }
-    Ok(pixmap)
+    crate::tiny_skia_backend::media::frame_to_pixmap(render_psd_to_image(data)?)
+        .ok_or_else(|| RasterError::Scene("failed to allocate Pixmap".into()))
 }
 
 #[cfg(test)]

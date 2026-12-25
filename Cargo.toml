@@ -85,6 +85,9 @@ criterion         = "0.8"
 # Plain-old-data casts for GPU buffers (padding is checked at compile time)
 bytemuck          = { version = "1", features = ["derive"] }
 
+# WGSL front end and validator, at the version wgpu uses: the two move together
+naga              = { version = "22", features = ["wgsl-in"] }
+
 # Math / utilities
 base64            = "0.23"
 urlencoding       = "2.1"

@@ -23,6 +23,8 @@ Notes on the built-in encoders:
 
 - The built-in H.264 and H.265 encoders only write MP4. An output path that does not end in `.mp4`, `.m4v`
   or `.mov` is rejected.
+- With `--preset slow`, `slower`, `veryslow` or `placebo` the H.264 encoder uses B-frames. The MP4 then
+  carries an edit list for the video track, so that every frame is presented and the first one at time 0.
 - `--codec gif` writes a GIF89a animation that loops forever:
   - Each image has its own palette of 256 entries. Up to 255 colours are stored exactly; more are reduced
     by median cut with ordered dithering, which changes colours visibly in some places.
@@ -39,8 +41,8 @@ Notes on the built-in encoders:
   `.rmlc` files.
 - The mixed audio track is stereo, 48 kHz, 192 kbit/s AAC-LC. The pure-Rust AAC encoder uses long blocks only
   (no TNS, PNS, LTP, SBR or psychoacoustic model). Its output carries the usual AAC priming delay of 1024
-  samples and no edit list, so a player may start the audio about 21 ms late. The AudioToolbox encoder on
-  macOS is used when available.
+  samples, which no edit list declares, so a player may start the audio about 21 ms late. The AudioToolbox
+  encoder on macOS is used when available.
 - Audio is mixed in Rust (delay, trim, loop, playback rate, volume keyframes, sum with clipping at ±1.0).
 - Tracks are decoded with `symphonia` with the WAV, MP3, AAC, MP4/M4A and PCM readers enabled. Other audio
   formats (for example FLAC or Ogg) are not decoded.
