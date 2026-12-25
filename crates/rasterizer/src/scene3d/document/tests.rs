@@ -556,6 +556,50 @@ fn gltf_assets_keep_their_authored_size() {
     ));
 }
 
+#[test]
+fn a_model_cache_decodes_a_file_once_under_any_name() {
+    let folder = tempfile::tempdir().expect("folder");
+    let at = |name: &str| folder.path().join(name);
+    // A glTF of one triangle.
+    let bin: Vec<u8> = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    let gltf = json!({
+        "asset": { "version": "2.0" },
+        "buffers": [{ "byteLength": bin.len(), "uri": format!(
+            "data:application/octet-stream;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&bin)
+        )}],
+        "bufferViews": [{ "buffer": 0, "byteLength": bin.len() }],
+        "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
+        "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+    })
+    .to_string();
+    for name in ["m.gltf", "other.gltf"] {
+        std::fs::write(at(name), &gltf).expect("write");
+    }
+    let mut models = ModelCache::default();
+    let first = models.read(&at("m.gltf")).expect("reads");
+
+    let mut names = vec!["m.gltf", "./m.gltf"];
+    #[cfg(unix)]
+    {
+        std::fs::hard_link(at("m.gltf"), at("linked.gltf")).expect("link");
+        names.push("linked.gltf");
+    }
+    // Another case of the letters, where the file system takes it.
+    if at("M.GLTF").exists() {
+        names.push("M.GLTF");
+    }
+    for name in names {
+        let again = models.read(&at(name)).expect("reads");
+        assert!(Arc::ptr_eq(&first, &again), "{name}");
+    }
+    let other = models.read(&at("other.gltf")).expect("reads");
+    assert!(!Arc::ptr_eq(&first, &other), "each file is its own model");
+}
+
 fn picture_of(value: serde_json::Value, max_side: Option<u32>) -> (Picture, image::RgbaImage) {
     let picture = render_png(&resolved(&doc(value)), max_side).expect("renders");
     let decoded = image::load_from_memory(&picture.png)

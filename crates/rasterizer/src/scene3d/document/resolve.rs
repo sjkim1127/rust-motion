@@ -128,10 +128,55 @@ pub fn read_gltf_mesh(file: &Path) -> Result<Mesh3D, String> {
     gltf_mesh_from_bytes(&bytes)
 }
 
+/// The models read for one scene. Each file is decoded once, however its path is written, so that
+/// many spellings of one path do not hold many copies of the model.
+#[derive(Debug, Default)]
+pub struct ModelCache {
+    meshes: HashMap<FileIdentity, Arc<Mesh3D>>,
+}
+
+impl ModelCache {
+    /// [`read_gltf_mesh`], or the mesh already read from the same file.
+    ///
+    /// # Errors
+    ///
+    /// As for [`read_gltf_mesh`].
+    pub fn read(&mut self, file: &Path) -> Result<Arc<Mesh3D>, String> {
+        let identity = identity(file).map_err(|error| error.to_string())?;
+        if let Some(mesh) = self.meshes.get(&identity) {
+            return Ok(Arc::clone(mesh));
+        }
+        let mesh = Arc::new(read_gltf_mesh(file)?);
+        self.meshes.insert(identity, Arc::clone(&mesh));
+        Ok(mesh)
+    }
+}
+
+/// What stays the same under every name of a file: its device and inode.
+#[cfg(unix)]
+type FileIdentity = (u64, u64);
+
+#[cfg(unix)]
+fn identity(file: &Path) -> std::io::Result<FileIdentity> {
+    use std::os::unix::fs::MetadataExt as _;
+    let found = std::fs::metadata(file)?;
+    Ok((found.dev(), found.ino()))
+}
+
+/// Without inodes, the canonical path, which has the names as they are stored.
+#[cfg(not(unix))]
+type FileIdentity = std::path::PathBuf;
+
+#[cfg(not(unix))]
+fn identity(file: &Path) -> std::io::Result<FileIdentity> {
+    file.canonicalize()
+}
+
 /// Validate a document and resolve every relation into a transform.
 ///
 /// `load_asset` turns a `gltf` shape path into a mesh; pass [`no_assets`] when files are not
-/// allowed. Each path is requested once per call.
+/// allowed. Each path is requested once per call. A loader that reads files should read them
+/// through a [`ModelCache`], because different paths can name one file.
 pub fn resolve(
     document: &Scene3DDocument,
     load_asset: &mut dyn FnMut(&str) -> Result<Arc<Mesh3D>, String>,

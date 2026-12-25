@@ -3,7 +3,7 @@
 use crate::args::{Scene3dCommands, EXIT_GENERAL_ERROR, EXIT_VALIDATION_ERROR};
 use rust_motion_rasterizer::mesh3d::Mesh3D;
 use rust_motion_rasterizer::scene3d::document::{
-    read_gltf_mesh, render_png, resolve, DocumentError, Picture, Scene3DDocument,
+    render_png, resolve, DocumentError, ModelCache, Picture, Scene3DDocument,
 };
 use rust_motion_rasterizer::security::{MediaRoot, MediaRootError};
 use serde_json::{json, Value};
@@ -83,13 +83,17 @@ pub fn scene_folder(scene: &Path) -> &Path {
 pub fn draw_scene(text: &str, folder: &Path, max_side: Option<u32>) -> Result<Picture, String> {
     let coded = |error: DocumentError| format!("[{}] {error}", error.code());
     let document = Scene3DDocument::from_json(text).map_err(coded)?;
-    let resolved = resolve(&document, &mut |path: &str| load_asset(folder, path)).map_err(coded)?;
+    let mut models = ModelCache::default();
+    let resolved = resolve(&document, &mut |path: &str| {
+        load_asset(folder, path, &mut models)
+    })
+    .map_err(coded)?;
     render_png(&resolved, max_side)
 }
 
-fn load_asset(folder: &Path, path: &str) -> Result<Arc<Mesh3D>, String> {
+fn load_asset(folder: &Path, path: &str, models: &mut ModelCache) -> Result<Arc<Mesh3D>, String> {
     let file = model_file(folder, path)?;
-    read_gltf_mesh(&file).map(Arc::new)
+    models.read(&file)
 }
 
 /// Where the model named `path` by a scene in `folder` is: a relative path starting there, or an

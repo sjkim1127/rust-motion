@@ -6,7 +6,7 @@
 use crate::session::McpSession;
 use rust_motion_rasterizer::mesh3d::Mesh3D;
 use rust_motion_rasterizer::scene3d::document::{
-    apply_patch, inspect, read_gltf_mesh, render_png, resolve, DocumentError, InspectReport,
+    apply_patch, inspect, render_png, resolve, DocumentError, InspectReport, ModelCache,
     PatchError, PatchOp, Picture, ResolvedScene, Scene3DDocument,
 };
 use serde_json::{json, Value};
@@ -28,16 +28,19 @@ fn patch_error(error: &PatchError) -> String {
 }
 
 impl McpSession {
-    fn load_scene_asset(&self, path: &str) -> Result<Arc<Mesh3D>, String> {
+    fn load_scene_asset(&self, path: &str, models: &mut ModelCache) -> Result<Arc<Mesh3D>, String> {
         let file = self.resolve_media(path)?;
-        read_gltf_mesh(&file).map(Arc::new)
+        models.read(&file)
     }
 
     /// Replace the session's scene with `document`, if it resolves.
     pub fn scene3d_create(&mut self, document: Value) -> Result<InspectReport, String> {
         let document = Scene3DDocument::from_value(document).map_err(|e| document_error(&e))?;
-        let resolved = resolve(&document, &mut |path: &str| self.load_scene_asset(path))
-            .map_err(|e| document_error(&e))?;
+        let mut models = ModelCache::default();
+        let resolved = resolve(&document, &mut |path: &str| {
+            self.load_scene_asset(path, &mut models)
+        })
+        .map_err(|e| document_error(&e))?;
         let report = inspect(&resolved);
         self.scene3d = Some(Scene3DState { document, resolved });
         Ok(report)
@@ -58,8 +61,9 @@ impl McpSession {
         if ops.is_empty() {
             return Err("invalid 'ops': give at least one operation".to_string());
         }
+        let mut models = ModelCache::default();
         let (document, resolved) = apply_patch(&state.document, &ops, &mut |path: &str| {
-            self.load_scene_asset(path)
+            self.load_scene_asset(path, &mut models)
         })
         .map_err(|e| patch_error(&e))?;
 
@@ -113,5 +117,58 @@ impl McpSession {
                 serde_json::to_value(&state.document).map_err(|error| error.to_string())?;
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A self-contained glTF of one triangle.
+    const TRIANGLE: &str = r#"{"asset":{"version":"2.0"},
+        "buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],
+        "bufferViews":[{"buffer":0,"byteLength":36}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]}"#;
+
+    fn assert_one_mesh(session: &McpSession, count: usize) {
+        let nodes = &session.scene3d.as_ref().expect("a scene").resolved.nodes;
+        assert_eq!(nodes.len(), count);
+        for node in nodes {
+            assert!(Arc::ptr_eq(&node.mesh, &nodes[0].mesh), "{}", node.id);
+        }
+    }
+
+    #[test]
+    fn a_model_is_read_once_however_its_path_is_written() {
+        let root = tempfile::tempdir().expect("root");
+        std::fs::write(root.path().join("m.gltf"), TRIANGLE).expect("write");
+        let mut session = McpSession::with_media_root(root.path());
+        let node =
+            |id: &str, path: &str| json!({ "id": id, "shape": { "type": "gltf", "path": path } });
+        let absolute = root.path().join("m.gltf");
+        let mut nodes = vec![
+            node("a", "m.gltf"),
+            node("b", "./m.gltf"),
+            node("c", "none/../m.gltf"),
+            node("d", absolute.to_str().expect("utf-8")),
+        ];
+        // A second name of the same file.
+        #[cfg(unix)]
+        {
+            std::fs::hard_link(&absolute, root.path().join("h.gltf")).expect("link");
+            nodes.push(node("e", "h.gltf"));
+        }
+        let count = nodes.len();
+
+        session
+            .scene3d_create(json!({ "nodes": nodes }))
+            .expect("create");
+        assert_one_mesh(&session, count);
+
+        session
+            .scene3d_apply(json!([{ "op": "add", "node": node("f", "././m.gltf") }]))
+            .expect("apply");
+        assert_one_mesh(&session, count + 1);
     }
 }
