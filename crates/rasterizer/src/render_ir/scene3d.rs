@@ -140,7 +140,7 @@ fn split_node<'a>(
         } => {
             let (parts, split) = split_nodes(
                 children,
-                transform.post_concat(group_transform.to_tiny_skia()),
+                transform.pre_concat(group_transform.to_tiny_skia()),
                 opacity * group_opacity,
                 canvas,
             );
@@ -323,6 +323,21 @@ mod tests {
             panic!("content first");
         };
         assert_eq!(node.as_ref(), &group(8.0, 0.5, vec![rect()]));
+    }
+
+    /// The CPU renderer applies the innermost group first: translate(40, 0) of scale(2) of
+    /// translate(4, 0) puts x = 2 at 40 + 2 * (4 + 2).
+    #[test]
+    fn a_viewport_leaves_nested_groups_composed_as_the_cpu_draws_them() {
+        let scaled = SceneNode::Group {
+            transform: Transform2D::default().with_scale(2.0, 2.0),
+            opacity: 1.0,
+            children: vec![group(4.0, 1.0, vec![viewport(2.0, 1.0)])],
+        };
+        assert_eq!(
+            describe(&[group(40.0, 1.0, vec![scaled])]),
+            Some(vec!["[52, 1]".into()])
+        );
     }
 
     #[test]

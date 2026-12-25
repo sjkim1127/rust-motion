@@ -8392,3 +8392,51 @@ fn a_viewport_that_draws_nothing_costs_no_fallback() {
     assert_eq!(gpu.cpu_island_frames(), 0);
     assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
 }
+
+#[test]
+fn nested_groups_place_a_3d_viewport_the_same_on_gpu_and_cpu() {
+    use crate::scene::Transform2D;
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping nested Scene3D group test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let mut viewport = cube_viewport([2.0, 4.0, 40.0, 30.0], &casting_lights(false), 0.5);
+    if let SceneNode::Scene3D { scene, .. } = &mut viewport {
+        scene.background = crate::scene3d::Scene3DBackground::Solid {
+            color: Color::rgb(10, 120, 60),
+        };
+    }
+    let group = |transform, child| SceneNode::Group {
+        transform,
+        opacity: 1.0,
+        children: vec![child],
+    };
+    let scene = Scene {
+        nodes: vec![group(
+            Transform2D::translate(40.0, 20.0),
+            group(
+                Transform2D::default().with_scale(1.5, 1.5),
+                group(Transform2D::translate(4.0, 6.0), viewport),
+            ),
+        )],
+    };
+    let cfg = FrameConfig::new(160, 128, 0, 30.0);
+    let image = gpu.render_frame(&scene, &cfg).unwrap();
+
+    // The solid background fills the viewport, so what is drawn is its rectangle:
+    // translate(40, 20) of scale(1.5) of translate(4, 6) of [2, 4, 40, 30].
+    let drawn: Vec<(u32, u32)> = image
+        .enumerate_pixels()
+        .filter(|(_, _, pixel)| pixel.0[3] != 0)
+        .map(|(x, y, _)| (x, y))
+        .collect();
+    let xs = || drawn.iter().map(|(x, _)| *x);
+    let ys = || drawn.iter().map(|(_, y)| *y);
+    assert_eq!(
+        (xs().min(), ys().min(), xs().max(), ys().max()),
+        (Some(49), Some(35), Some(108), Some(79))
+    );
+    assert_eq!(drawn.len(), 60 * 45);
+    assert_scene3d_close("nested groups", image.as_raw(), &scene, &cfg);
+}
