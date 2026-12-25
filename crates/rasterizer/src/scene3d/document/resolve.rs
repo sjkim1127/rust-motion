@@ -76,12 +76,8 @@ pub fn no_assets(path: &str) -> Result<Arc<Mesh3D>, String> {
 
 /// Decode a `.glb` (binary) or self-contained `.gltf` file into a mesh in the file's own units.
 pub fn gltf_mesh_from_bytes(bytes: &[u8]) -> Result<Mesh3D, String> {
-    let model = if bytes.starts_with(b"glTF") {
-        crate::gltf::parse_glb(bytes)?
-    } else {
-        let text = std::str::from_utf8(bytes).map_err(|_| "not a glTF file".to_string())?;
-        crate::gltf::parse_gltf(text, None)?
-    };
+    // A scene document never plays a model's animations, so they are not decoded.
+    let model = crate::gltf::parse_mesh(bytes)?;
     // The parser normalizes vertices to a unit size around the origin; undo that so the mesh keeps
     // its authored dimensions.
     let scale = model.rest_scale;

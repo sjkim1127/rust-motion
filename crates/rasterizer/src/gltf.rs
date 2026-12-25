@@ -195,8 +195,42 @@ struct GltfAnimSamplerDef {
     output: usize,
 }
 
+/// The most bytes of keyframes that the animations of one model may decode to. Channels may read
+/// the same accessor over and over, so the size of the file does not bound this.
+const MAX_KEYFRAME_BYTES: usize = 256 * 1024 * 1024;
+
 /// Load a glTF model from a JSON string, optionally with external/binary buffer data.
+///
+/// The model must be well formed where it is read: finite positions, accessors inside their
+/// buffer views, no URI only on the first buffer (the binary chunk of a GLB), and at most
+/// 256 MiB of decoded animation keyframes.
 pub fn parse_gltf(json_str: &str, bin_buffer: Option<&[u8]>) -> Result<GltfModel, String> {
+    parse(json_str, bin_buffer, Parts::All)
+}
+
+/// What of a model is decoded.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Parts {
+    /// The mesh with its skin, nodes and animations.
+    All,
+    /// The mesh as it stands: what a still picture needs, and nothing that could cost more than
+    /// the file is large.
+    Mesh,
+}
+
+/// The mesh of a `.glb` or `.gltf` file, without its skin, nodes and animations, which are left
+/// empty and are not decoded.
+pub(crate) fn parse_mesh(bytes: &[u8]) -> Result<GltfModel, String> {
+    if bytes.starts_with(b"glTF") {
+        let (json, bin) = glb_chunks(bytes)?;
+        parse(json, bin, Parts::Mesh)
+    } else {
+        let json = std::str::from_utf8(bytes).map_err(|_| "not a glTF file".to_string())?;
+        parse(json, None, Parts::Mesh)
+    }
+}
+
+fn parse(json_str: &str, bin_buffer: Option<&[u8]>, parts: Parts) -> Result<GltfModel, String> {
     let root: GltfRoot =
         serde_json::from_str(json_str).map_err(|e| format!("glTF JSON parse error: {e}"))?;
 
@@ -292,6 +326,25 @@ pub fn parse_gltf(json_str: &str, bin_buffer: Option<&[u8]>) -> Result<GltfModel
         }
     }
 
+    let (rest_center, rest_scale) = compute_bounds(&vertices);
+    let name = mesh_def.name.clone().unwrap_or_else(|| "Model3D".into());
+
+    if parts == Parts::Mesh {
+        let mut mesh = Mesh3D::new(vertices, faces);
+        apply_normalization(&mut mesh, rest_center, rest_scale);
+        return Ok(GltfModel {
+            name,
+            mesh,
+            base_color,
+            skinned_vertices: Vec::new(),
+            skin: None,
+            nodes: Vec::new(),
+            animations: Vec::new(),
+            rest_center,
+            rest_scale,
+        });
+    }
+
     // Parse JOINTS_0 & WEIGHTS_0
     let joints_opt = prim
         .attributes
@@ -369,6 +422,7 @@ pub fn parse_gltf(json_str: &str, bin_buffer: Option<&[u8]>) -> Result<GltfModel
 
     // Parse Animations
     let mut animations = Vec::new();
+    let mut keyframe_bytes = 0_usize;
     for anim_def in &root.animations {
         let mut channels = Vec::new();
         let mut max_time = 0.0f32;
@@ -397,6 +451,14 @@ pub fn parse_gltf(json_str: &str, bin_buffer: Option<&[u8]>) -> Result<GltfModel
                 continue;
             };
 
+            keyframe_bytes += std::mem::size_of_val(timestamps.as_slice())
+                + std::mem::size_of_val(values.as_slice());
+            if keyframe_bytes > MAX_KEYFRAME_BYTES {
+                return Err(format!(
+                    "The animations decode to more than {MAX_KEYFRAME_BYTES} bytes of keyframes"
+                ));
+            }
+
             if let Some(&last) = timestamps.last() {
                 if last > max_time {
                     max_time = last;
@@ -418,13 +480,11 @@ pub fn parse_gltf(json_str: &str, bin_buffer: Option<&[u8]>) -> Result<GltfModel
         });
     }
 
-    let (rest_center, rest_scale) = compute_bounds(&vertices);
-
     let mut mesh = Mesh3D::new(vertices, faces);
     apply_normalization(&mut mesh, rest_center, rest_scale);
 
     Ok(GltfModel {
-        name: mesh_def.name.clone().unwrap_or_else(|| "Model3D".into()),
+        name,
         mesh,
         base_color,
         skinned_vertices,
@@ -619,6 +679,12 @@ impl GltfModel {
 
 /// Load a binary `.glb` model from raw bytes.
 pub fn parse_glb(bytes: &[u8]) -> Result<GltfModel, String> {
+    let (json, bin) = glb_chunks(bytes)?;
+    parse_gltf(json, bin)
+}
+
+/// The JSON chunk of a GLB, and its binary chunk if it has one.
+fn glb_chunks(bytes: &[u8]) -> Result<(&str, Option<&[u8]>), String> {
     if bytes.len() < 12 {
         return Err("Invalid GLB: file too short".into());
     }
@@ -664,7 +730,7 @@ pub fn parse_glb(bytes: &[u8]) -> Result<GltfModel, String> {
     }
 
     let json = json_str.ok_or_else(|| "GLB contains no JSON chunk".to_string())?;
-    parse_gltf(json, bin_chunk)
+    Ok((json, bin_chunk))
 }
 
 /// Where the accessor's data starts, once its buffer view and the buffer are known to hold all of
@@ -1265,6 +1331,48 @@ mod tests {
 
             assert!(error.contains("finite"), "{bad}: {error}");
         }
+    }
+
+    /// A 2 MB model whose 140 channels read the same 100,000 keys, 280 MB once decoded.
+    fn many_channels_of_the_same_keys() -> Vec<u8> {
+        const KEYS: usize = 100_000;
+        let mut bin = floats(&TRIANGLE);
+        bin.resize(36 + KEYS * 16, 0);
+        let mut json = triangle_json();
+        json["bufferViews"] = serde_json::json!([
+            { "buffer": 0, "byteLength": 36 },
+            { "buffer": 0, "byteOffset": 36, "byteLength": KEYS * 16 }
+        ]);
+        json["accessors"] = serde_json::json!([
+            { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" },
+            { "bufferView": 1, "componentType": 5126, "count": KEYS, "type": "SCALAR" },
+            { "bufferView": 1, "componentType": 5126, "count": KEYS, "type": "VEC4" }
+        ]);
+        json["nodes"] = serde_json::json!([{}]);
+        let channel =
+            serde_json::json!({ "sampler": 0, "target": { "node": 0, "path": "rotation" } });
+        json["animations"] = serde_json::json!([{
+            "samplers": [{ "input": 1, "output": 2 }],
+            "channels": vec![channel; 140]
+        }]);
+        glb(&json, &bin)
+    }
+
+    #[test]
+    fn keyframes_decoded_over_and_over_are_refused() {
+        let error = refusal(&many_channels_of_the_same_keys());
+
+        assert!(error.contains("keyframe"), "{error}");
+    }
+
+    #[test]
+    fn a_still_mesh_does_not_decode_the_animations() {
+        let file = many_channels_of_the_same_keys();
+
+        // Decoding them would be refused, as above.
+        let mesh = crate::scene3d::document::gltf_mesh_from_bytes(&file).expect("the mesh");
+
+        assert_eq!(mesh.vertices.len(), 3);
     }
 
     #[test]
