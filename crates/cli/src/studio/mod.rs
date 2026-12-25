@@ -1,14 +1,18 @@
 //! `rust-motion studio` — live project editing backend API, WebSocket preview
 //! protocol (latest-wins `tiny-skia` rendering), and lightweight embedded UI.
+//! `rust-motion mcp` runs the same server next to an MCP server on the same session.
 //!
 //! The protocol is described in `docs/user-guide/cli.md`.
 
 mod guard;
+mod mcp;
 mod preview;
 pub mod session;
 mod socket;
 #[cfg(test)]
 mod tests;
+
+pub use mcp::run_mcp;
 
 use axum::{
     body::Bytes,
@@ -26,6 +30,7 @@ use serde_json::{json, Value};
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{Arc, Mutex, MutexGuard},
 };
 use tokio::sync::{broadcast, Semaphore};
@@ -271,13 +276,20 @@ fn parse_ops(ops: Vec<Value>) -> Result<Vec<EditOp>, SessionError> {
 
 pub fn open_browser(url: &str) {
     #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(url).spawn();
+    let _ = detached(Command::new("open").arg(url)).spawn();
     #[cfg(target_os = "windows")]
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", "start", url])
-        .spawn();
+    let _ = detached(Command::new("cmd").args(["/C", "start", url])).spawn();
     #[cfg(target_os = "linux")]
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    let _ = detached(Command::new("xdg-open").arg(url)).spawn();
+}
+
+/// Gives a program none of our stdio: `rust-motion mcp` speaks its protocol there, and what a
+/// started browser inherits it can write into, read from or hold open.
+fn detached(command: &mut Command) -> &mut Command {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
 }
 
 /// Build the Axum router for `rust-motion studio` (reused by integration tests).
@@ -549,6 +561,8 @@ async fn embedded_studio_html(State(state): State<StudioState>) -> Html<String> 
     input[type=range] {{ width:100%; accent-color:var(--accent); }}
     .sidebar {{ width:320px; border-left:1px solid var(--border); background:var(--panel); padding:16px; display:flex; flex-direction:column; gap:12px; overflow:auto; }}
     pre {{ background:#090b12; border:1px solid var(--border); border-radius:6px; padding:8px; font-size:0.72rem; color:#cbd5e1; overflow:auto; max-height:360px; }}
+    #lost {{ background:#7f1d1d; color:#fee2e2; padding:8px 18px; font-size:0.85rem; }}
+    button:disabled, input:disabled {{ opacity:0.4; cursor:default; }}
   </style>
 </head>
 <body>
@@ -556,6 +570,7 @@ async fn embedded_studio_html(State(state): State<StudioState>) -> Html<String> 
     <b>Rust Motion Studio · Live Edit API</b>
     <span id="rev" style="font-size:0.8rem;color:var(--muted);">rev 0</span>
   </header>
+  <div id="lost" role="alert" hidden>The connection to the server is lost. What is shown may be out of date, and nothing done here reaches the project. Once the server runs again, open the address it gives.</div>
   <main>
     <div class="viewport">
       <img id="preview-image" src="/api/frame?frame=0" alt="Preview"/>
@@ -586,6 +601,13 @@ async fn embedded_studio_html(State(state): State<StudioState>) -> Html<String> 
     const playBtn = document.getElementById('play-btn');
     let maxFrame = {max_frame};
     let timer = null;
+    ws.onclose = () => {{
+      clearInterval(timer);
+      timer = null;
+      playBtn.textContent = '▶ Play';
+      document.querySelectorAll('button, input').forEach((control) => control.disabled = true);
+      document.getElementById('lost').hidden = false;
+    }};
     ws.onmessage = (e) => {{
       const msg = JSON.parse(e.data);
       if (msg.type === 'frame' && msg.data) {{

@@ -44,7 +44,7 @@ Rust Motion은 프레임 번호의 함수를 영상으로 바꿉니다. 웹 브�
 - **병렬입니다.** 프레임을 여러 스레드에서 동시에 래스터화하고 순서대로 인코딩합니다. 선택 사항으로 `wgpu` GPU 백엔드와 하드웨어 인코더(VideoToolbox, NVENC)를 사용할 수 있습니다.
 - **여러 프런트엔드, 하나의 엔진.** Rust, Rhai 스크립트, Python, WebAssembly가 모두 같은 `Scene` IR을 만들어 냅니다. 기존 Remotion 프로젝트는 선택적 위임 브리지를 사용합니다.
 - **기능이 풍부합니다.** 애니메이션(보간, 스프링, 이징), 전환 효과, 노이즈, 도형과 SVG 경로, 텍스트 맞춤과 레이아웃, 자막(SRT/VTT/Whisper/ASS), 오디오 DSP, 차트, 색상 도구가 이 워크스페이스의 별도 crate로 제공됩니다.
-- **에이전트 친화적인 CLI.** JSON 출력 모드, 안정적인 종료 코드, 미디어 에셋용 샌드박스, `validate` / `inspect` / `doctor` 명령을 제공합니다. [CLI & Agent Reference](docs/user-guide/cli.md)를 참고하세요. `rust-motion skill install`을 실행하면 코딩 에이전트가 사용법을 익힙니다.
+- **에이전트 친화적인 CLI.** JSON 출력 모드, 안정적인 종료 코드, 미디어 에셋용 샌드박스, `validate` / `inspect` / `doctor` 명령을 제공합니다. [CLI & Agent Reference](docs/user-guide/cli.md)를 참고하세요. `rust-motion skill install`을 실행하면 코딩 에이전트가 사용법을 익힙니다. [`rust-motion mcp`](docs/user-guide/cli.md#313-mcp)를 사용하면 에이전트가 MCP로 프로젝트를 편집하는 동안 브라우저에서 지켜볼 수 있습니다.
 
 ### Remotion과의 비교
 

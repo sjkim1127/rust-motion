@@ -388,3 +388,75 @@ The studio also sends, unasked:
 
 - `project_updated`, with the project and the session state, on connecting and after every change or save by any client. Updates arrive in revision order. A client that falls behind misses intermediate ones but gets the newest. A reply to `get_project` can be newer than updates still on their way, so compare `revision`.
 - `frame`, with `frame`, `revision`, `composition`, `cached` and the PNG in `data` as Base64, after a seek or an update. A render that has finished is always sent, even if a newer seek is waiting, and the next one shows the newest state. A frame can therefore be older than the last `project_updated`; its `revision` says which state it shows.
+
+### 3.13 `mcp`
+Lets an agent edit a project file over the [Model Context Protocol](https://modelcontextprotocol.io) while you watch the result in the browser.
+
+```bash
+rust-motion mcp --project video.rust_motion.json [--port 1421] [--open]
+```
+
+An MCP client starts this command and talks to it: MCP is read from stdin and written to stdout, and the process ends when stdin closes. The same process runs the [`studio`](#312-studio) server on the same editing session, so every edit of the agent reaches connected browsers like any other edit, and the agent sees the edits and undos made in the browser.
+
+- `--project` has to exist and be a valid project. The smallest one is below.
+- The preview is at `http://127.0.0.1:<port>`. Without `--port` the system picks a free port. The address is printed on stderr and returned by `project_get`; `--open` opens it in your browser.
+- The preview server is the studio's, with its [HTTP](#rest-endpoints) and [WebSocket](#websocket-ws) API, [trust model](#trust-model) and [limits](#limits). It always serves the built-in page, which says when it has lost the server. It has no authentication: any process on the machine can read, edit and save the project.
+- A line on stdin may be at most 9 MiB, like an HTTP body. A longer one, or one that is not UTF-8, is answered with an error and the server goes on.
+
+```json
+{
+  "version": 1,
+  "composition": "HelloWorld",
+  "settings": { "width": 1280, "height": 720, "fps": 30, "duration": 150 }
+}
+```
+
+#### Client configuration
+
+Clients that read an `mcpServers` object, such as Claude Desktop (`claude_desktop_config.json`) or a Claude Code `.mcp.json`, take an entry like this. Use absolute paths, because the client chooses the working directory, and give the full path of `rust-motion` if the client does not find it.
+
+```json
+{
+  "mcpServers": {
+    "rust-motion": {
+      "command": "rust-motion",
+      "args": ["mcp", "--project", "/absolute/path/video.rust_motion.json", "--open"]
+    }
+  }
+}
+```
+
+With Claude Code the same can be added from a shell:
+
+```bash
+claude mcp add rust-motion -- rust-motion mcp --project /absolute/path/video.rust_motion.json --open
+```
+
+#### Tools
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `project_get` | | `revision`, `dirty`, `can_undo`, `can_redo`, the project and its file path, `preview_url`, `compositions`: each built-in one with the `name`, `type` and `default` of its props |
+| `project_edit` | `ops`, `expected_revision` | The new `revision` and state, without the project |
+| `project_undo`, `project_redo` | `expected_revision` | As `project_edit` |
+| `project_save` | `expected_revision`, `force` | `path`, `revision` |
+| `preview_frame` | `frame` (default 0), `max_side` (64 to 4096, default 1280) | A PNG image of the frame, with its `revision` and size |
+
+Only `ops` is required. The operations, their atomicity, `expected_revision` and saving are those of the [studio](#operations). `project_save` writes the `--project` file and no other; `force` overwrites a file that changed on disk, which discards those changes. A composition ignores a prop it does not have, and takes its default for a value it cannot use. A `color` is `#rrggbb` or `#rrggbbaa`.
+
+#### Editing at the same time
+
+You can edit in the browser, or through the API, while the agent works. So that the agent does not take back, or replace wholesale, a change it has not been shown, these calls fail with `conflict` when they have no `expected_revision` and someone else has changed the project since the agent's last `project_get` (its own edits on top of what it has been shown do not count):
+
+- `project_undo` and `project_redo`,
+- a `project_edit` with `replace_project`, `set_props`, or `update_clip` with `props`.
+
+The agent has to call `project_get` again; a preview does not count, because a picture does not show what is in the project. Other operations apply on top of your changes, and one that sets or removes the very thing you changed still does so. Undo takes back the newest change, whoever made it: once the agent has read yours, it can undo it.
+
+#### Unsaved edits
+
+When the process ends with edits that the project file does not hold, yours included, they are written to a new file beside it, `video.unsaved.rust_motion.json` for `video.rust_motion.json` (`unsaved-2`, `unsaved-3` and so on if that exists), and its path is printed on stderr. No file is overwritten and the project file is not touched. This happens when stdin closes and on `SIGINT` or `SIGTERM` (Ctrl+C on Windows), but not if the process is killed. Open the file with `--project`, or copy what you want from it.
+
+`preview_frame` draws what the browser shows: built-in compositions, on the CPU reference renderer, without reading asset files. Once a project has tracks, frames are drawn from the clips, not from the project's `composition` and `props`. A picture with a side longer than `max_side` is scaled down.
+
+A failed call has `isError` set and a text that starts with `Error: [code]`, with the [codes of the REST API](#rest-endpoints), among them `invalid_request` for arguments that are wrong. A failed edit changes nothing.
