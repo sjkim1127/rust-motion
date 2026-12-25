@@ -20,6 +20,7 @@ pub mod remotion;
 pub mod render;
 #[cfg(feature = "rhai")]
 pub mod rhai_runtime;
+pub mod scene3d;
 pub mod serve;
 pub mod skill;
 pub mod studio;
@@ -28,9 +29,9 @@ pub mod vector;
 
 pub use args::{
     resolve_browser_worker_path, resolve_hybrid_backend, Cli, Commands, EncoderArg, HwAccelArg,
-    RenderBackend, RenderCodec, RenderRequest, ValidationError, VectorCommands, EXIT_GENERAL_ERROR,
-    EXIT_INVALID_ARGUMENTS, EXIT_MISSING_DEPENDENCY, EXIT_SUCCESS, EXIT_TIMEOUT_OR_CANCELLED,
-    EXIT_VALIDATION_ERROR,
+    RenderBackend, RenderCodec, RenderRequest, Scene3dCommands, ValidationError, VectorCommands,
+    EXIT_GENERAL_ERROR, EXIT_INVALID_ARGUMENTS, EXIT_MISSING_DEPENDENCY, EXIT_SUCCESS,
+    EXIT_TIMEOUT_OR_CANCELLED, EXIT_VALIDATION_ERROR,
 };
 pub use audio::{project_audio_assets, project_audio_assets_from_dir};
 pub use composition::{

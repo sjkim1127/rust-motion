@@ -1,0 +1,95 @@
+//! `rust-motion scene3d render`, run as a program.
+
+use serde_json::{json, Value};
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn render(dir: &Path, scene: &str) -> Output {
+    std::fs::write(dir.join("scene.json"), scene).unwrap();
+    Command::new(env!("CARGO_BIN_EXE_rust-motion"))
+        .args(["scene3d", "render", "scene.json", "-o", "out.png"])
+        .current_dir(dir)
+        .output()
+        .unwrap()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn renders_the_example_scene_to_png() {
+    let dir = tempfile::tempdir().unwrap();
+    let example =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/scene3d/cup-table-lamp.json");
+
+    let output = render(dir.path(), &std::fs::read_to_string(example).unwrap());
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let picture = image::open(dir.path().join("out.png")).unwrap();
+    assert_eq!((picture.width(), picture.height()), (1280, 720));
+}
+
+#[test]
+fn a_broken_scene_exits_1_and_keeps_the_old_output() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("out.png"), b"old").unwrap();
+
+    let output = render(dir.path(), r#"{"nodes": [{"id": "a"}]"#);
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(stderr(&output).contains("[parse]"), "{}", stderr(&output));
+    assert_eq!(std::fs::read(dir.path().join("out.png")).unwrap(), b"old");
+}
+
+#[test]
+fn an_asset_outside_the_scene_folder_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene_dir = dir.path().join("scene");
+    std::fs::create_dir(&scene_dir).unwrap();
+    std::fs::write(dir.path().join("secret.glb"), b"glTF").unwrap();
+
+    let output = render(
+        &scene_dir,
+        r#"{"nodes": [{"id": "a", "shape": {"type": "gltf", "path": "../secret.glb"}}]}"#,
+    );
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("[asset]") && stderr(&output).contains("outside"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!scene_dir.join("out.png").exists());
+}
+
+#[test]
+fn json_mode_reports_the_picture_and_the_error_as_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |scene: &str| {
+        std::fs::write(dir.path().join("scene.json"), scene).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_rust-motion"))
+            .args(["--json", "scene3d", "render", "scene.json", "-o", "out.png"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        let report: Value = serde_json::from_slice(&output.stdout).expect("JSON on stdout");
+        (output.status.code(), report)
+    };
+
+    let (code, done) = run(r#"{"viewport": {"width": 64, "height": 36},
+            "nodes": [{"id": "a", "shape": {"type": "sphere", "radius": 1.0}}]}"#);
+    assert_eq!(code, Some(0), "{done}");
+    assert_eq!(
+        done,
+        json!({"ok": true, "output": "out.png", "width": 64, "height": 36})
+    );
+
+    let (code, failed) = run("{");
+    assert_eq!(code, Some(1), "{failed}");
+    assert_eq!(failed["ok"], false);
+    assert!(
+        failed["error"].as_str().unwrap().starts_with("[parse]"),
+        "{failed}"
+    );
+}

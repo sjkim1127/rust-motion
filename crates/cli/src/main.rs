@@ -153,6 +153,21 @@ async fn main() -> anyhow::Result<()> {
                 Err(error) => return Err(error),
             }
         }
+        Commands::Scene3d { command } => {
+            let json_mode = cli.json || std::env::var_os("RUST_MOTION_JSON").is_some();
+            match rust_motion_cli::scene3d::run(command) {
+                Ok(output) if json_mode => {
+                    println!("{}", serde_json::to_string_pretty(&output.json)?);
+                }
+                Ok(output) => println!("{}", output.human),
+                Err(error) if json_mode => {
+                    let error = format!("{error:#}");
+                    println!("{}", serde_json::json!({"ok": false, "error": error}));
+                    std::process::exit(rust_motion_cli::EXIT_GENERAL_ERROR);
+                }
+                Err(error) => return Err(error),
+            }
+        }
         Commands::Skill { command } => {
             use rust_motion_cli::skill;
             let json_mode = cli.json || std::env::var_os("RUST_MOTION_JSON").is_some();

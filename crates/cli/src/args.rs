@@ -388,6 +388,13 @@ pub enum Commands {
         command: VectorCommands,
     },
 
+    /// Work with 3D scene documents.
+    #[command(name = "scene3d")]
+    Scene3d {
+        #[command(subcommand)]
+        command: Scene3dCommands,
+    },
+
     /// List compositions available to the native registry.
     ListCompositions,
 
@@ -577,6 +584,20 @@ pub enum Commands {
         /// Path to an optional project file or script to load on start.
         #[arg(long, short)]
         project: Option<PathBuf>,
+    },
+}
+
+/// Subcommands of `rust-motion scene3d`.
+#[derive(Subcommand, Debug, Clone, PartialEq)]
+pub enum Scene3dCommands {
+    /// Draw a scene document to a PNG with the CPU renderer.
+    Render {
+        /// Scene document (JSON).
+        scene: PathBuf,
+
+        /// PNG file to write.
+        #[arg(long, short)]
+        output: PathBuf,
     },
 }
 

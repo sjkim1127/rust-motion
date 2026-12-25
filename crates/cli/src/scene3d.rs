@@ -1,0 +1,100 @@
+//! 3D scene documents: `rust-motion scene3d`, and the drawing the studio shares with it.
+
+use crate::args::Scene3dCommands;
+use anyhow::Context as _;
+use rust_motion_rasterizer::mesh3d::Mesh3D;
+use rust_motion_rasterizer::scene3d::document::{
+    gltf_mesh_from_bytes, render_png, resolve, DocumentError, Picture, Scene3DDocument,
+};
+use serde_json::{json, Value};
+use std::path::Path;
+use std::sync::Arc;
+
+/// Largest glTF file a scene may reference.
+pub const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
+
+/// What a `scene3d` command prints.
+pub struct Scene3dOutput {
+    /// Text for people.
+    pub human: String,
+    /// The same facts for `--json`.
+    pub json: Value,
+}
+
+/// Run a `scene3d` command.
+///
+/// # Errors
+///
+/// Fails when the scene cannot be read, does not resolve or cannot be drawn, or when the output
+/// cannot be written. A failed render leaves an existing output file untouched.
+pub fn run(command: &Scene3dCommands) -> anyhow::Result<Scene3dOutput> {
+    match command {
+        Scene3dCommands::Render { scene, output } => {
+            let text = std::fs::read_to_string(scene)
+                .with_context(|| format!("cannot read {}", scene.display()))?;
+            let picture =
+                draw_scene(&text, scene_folder(scene), None).map_err(anyhow::Error::msg)?;
+            std::fs::write(output, &picture.png)
+                .with_context(|| format!("cannot write {}", output.display()))?;
+            Ok(Scene3dOutput {
+                human: format!(
+                    "Wrote {} ({}x{})",
+                    output.display(),
+                    picture.width,
+                    picture.height
+                ),
+                json: json!({
+                    "ok": true,
+                    "output": output,
+                    "width": picture.width,
+                    "height": picture.height,
+                }),
+            })
+        }
+    }
+}
+
+/// The folder that the glTF paths of the scene file `scene` start in, and may not leave.
+pub fn scene_folder(scene: &Path) -> &Path {
+    scene
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+/// Draw the scene document `text`. glTF files are read from inside `folder`. `max_side` shrinks
+/// the picture so that its longer side is at most that many pixels.
+///
+/// # Errors
+///
+/// A document that cannot be read gives `[<code>] <message>`, the same text the MCP tools return.
+pub fn draw_scene(text: &str, folder: &Path, max_side: Option<u32>) -> Result<Picture, String> {
+    let coded = |error: DocumentError| format!("[{}] {error}", error.code());
+    let document = Scene3DDocument::from_json(text).map_err(coded)?;
+    let resolved = resolve(&document, &mut |path: &str| load_asset(folder, path)).map_err(coded)?;
+    render_png(&resolved, max_side)
+}
+
+fn load_asset(folder: &Path, path: &str) -> Result<Arc<Mesh3D>, String> {
+    let root = folder
+        .canonicalize()
+        .map_err(|error| format!("cannot read the scene's folder: {error}"))?;
+    // Canonical before the check, so that neither `..` nor a symlink leads out of the folder.
+    let file = root
+        .join(path)
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    if !file.starts_with(&root) {
+        return Err("the file is outside the scene's folder".to_string());
+    }
+    let size = std::fs::metadata(&file)
+        .map_err(|error| error.to_string())?
+        .len();
+    if size > MAX_ASSET_BYTES {
+        return Err(format!(
+            "the file is {size} bytes; the limit is {MAX_ASSET_BYTES}"
+        ));
+    }
+    let bytes = std::fs::read(&file).map_err(|error| error.to_string())?;
+    gltf_mesh_from_bytes(&bytes).map(Arc::new)
+}
