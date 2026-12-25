@@ -88,9 +88,9 @@ impl Source {
 #[cfg(test)]
 mod tests {
     use super::{kind_of, Kind, PROJECT_KEYS, SCENE_KEYS};
-    use rust_motion_project::{Project, TimeEvent};
+    use rust_motion_project::Project;
     use rust_motion_rasterizer::scene3d::document::Scene3DDocument;
-    use serde_json::Value;
+    use serde::de::{Deserialize, Deserializer, Error as _, Visitor};
     use std::collections::BTreeSet;
 
     #[test]
@@ -107,12 +107,42 @@ mod tests {
         }
     }
 
-    /// The names of the top-level fields of `value`, without the `version` both kinds have.
-    fn fields(value: &Value) -> BTreeSet<&str> {
-        let object = value.as_object().expect("an object");
-        object
-            .keys()
-            .map(String::as_str)
+    /// The top-level keys that `T` reads, without the `version` both kinds have. The names come
+    /// from the type, so a field that is left out of a written file when empty counts too.
+    fn keys_of<'de, T: Deserialize<'de>>() -> BTreeSet<&'static str> {
+        /// Takes the field names a struct hands to its deserializer, and reads nothing.
+        struct Names<'a>(&'a mut &'static [&'static str]);
+
+        impl<'de> Deserializer<'de> for Names<'_> {
+            type Error = serde::de::value::Error;
+
+            fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Self::Error> {
+                Err(Self::Error::custom("not a struct with named fields"))
+            }
+
+            fn deserialize_struct<V: Visitor<'de>>(
+                self,
+                _: &'static str,
+                fields: &'static [&'static str],
+                _: V,
+            ) -> Result<V::Value, Self::Error> {
+                *self.0 = fields;
+                Err(Self::Error::custom("only the names are wanted"))
+            }
+
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes
+                byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct map enum
+                identifier ignored_any
+            }
+        }
+
+        let mut fields: &[&str] = &[];
+        // Always an error: there is nothing to read.
+        let _ = T::deserialize(Names(&mut fields));
+        fields
+            .iter()
+            .copied()
             .filter(|key| *key != "version")
             .collect()
     }
@@ -121,20 +151,10 @@ mod tests {
     /// of its kind would not be recognized.
     #[test]
     fn every_key_of_both_documents_is_listed() {
-        // Fields that are left out when empty are filled in.
-        let project = Project {
-            events: vec![TimeEvent {
-                id: "beat".into(),
-                frame: 0,
-            }],
-            voice_over_asset_id: Some("voice".into()),
-            ..super::super::session::default_project()
-        };
-        let project = serde_json::to_value(project).unwrap();
-        assert_eq!(fields(&project), PROJECT_KEYS.into_iter().collect());
-
-        let scene = r##"{ "background": "#000000", "lights": [] }"##;
-        let scene = serde_json::to_value(Scene3DDocument::from_json(scene).unwrap()).unwrap();
-        assert_eq!(fields(&scene), SCENE_KEYS.into_iter().collect());
+        assert_eq!(keys_of::<Project>(), PROJECT_KEYS.into_iter().collect());
+        assert_eq!(
+            keys_of::<Scene3DDocument>(),
+            SCENE_KEYS.into_iter().collect()
+        );
     }
 }
