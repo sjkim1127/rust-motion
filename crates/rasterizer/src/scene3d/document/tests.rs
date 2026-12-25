@@ -601,3 +601,19 @@ fn render_png_shrinks_the_longer_side_to_max_side() {
     assert_eq!(size(scene(900, 1600), Some(320)), (180, 320));
     assert_eq!(size(scene(1600, 900), Some(4000)), (1600, 900));
 }
+
+#[test]
+fn a_set_path_deeper_than_any_field_is_refused() {
+    let document = doc(cup_table_lamp());
+    // Nesting a value this deep overflows the stack, which no handler can catch.
+    let op = PatchOp::Set {
+        id: "cup".into(),
+        path: "a.".repeat(100_000) + "x",
+        value: json!(1),
+    };
+
+    let error = apply_patch(&document, &[op], &mut no_assets).expect_err("too deep");
+
+    assert_eq!(error.error.code(), "invalid_value");
+    assert!(error.to_string().len() < 200, "the path is not echoed");
+}
