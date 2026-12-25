@@ -25,6 +25,7 @@
 ### Fixed
 
 - **3D scene documents withstand hostile input**, in `rust-motion-rasterizer`, the CLI, the studio and the MCP server:
+  - A face that reaches far outside the picture is cut to a band around it before the CPU renderer draws it. Large but finite coordinates panicked the renderer, and in a release build ended the process.
   - A `set` patch whose path has more than 8 segments is refused; a path of some thousands overflowed the stack and ended the MCP server.
   - `inspect` lists the first 1000 interpenetrating pairs, and its `notes` give the total. Listing them all could take gigabytes.
   - A model that is not a regular file is refused, and the studio reads only a regular scene file, because reading a FIFO need never end.

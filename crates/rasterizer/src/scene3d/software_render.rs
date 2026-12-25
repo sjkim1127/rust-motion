@@ -5,7 +5,11 @@ use super::material::Material3D;
 use super::scene::Scene3D;
 use crate::mesh3d::{Mat4, Vec3};
 use crate::scene::Color;
+use std::borrow::Cow;
 use tiny_skia::{Color as SkColor, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
+
+/// How far past the pixmap, in pixels, a face is still handed to tiny-skia as it is.
+const GUARD_BAND: f64 = 4096.0;
 
 /// Renders a [`Scene3D`] into a 2D `tiny-skia` pixmap with perspective projection,
 /// face sorting, and lighting evaluation.
@@ -191,8 +195,12 @@ pub fn render_scene3d_software(
 
     // Draw all sorted faces
     for face in projected_faces {
+        let points = clip_to_band(&face.points, transform, pixmap.width(), pixmap.height());
+        if points.len() < 3 {
+            continue;
+        }
         let mut pb = PathBuilder::new();
-        for (i, &(px, py)) in face.points.iter().enumerate() {
+        for (i, &(px, py)) in points.iter().enumerate() {
             if i == 0 {
                 pb.move_to(px, py);
             } else {
@@ -233,6 +241,97 @@ pub fn render_scene3d_software(
             pixmap.stroke_path(&path, &paint, &sk_stroke, transform, None);
         }
     }
+}
+
+/// `face`, cut to [`GUARD_BAND`] around a `width` by `height` pixmap. tiny-skia panics on a path
+/// that reaches far outside the pixmap, and the unwinding can panic again, which ends the process.
+///
+/// `transform` maps the face to pixels, and the result is in the same coordinates as `face`. A face
+/// inside the band is returned as it is.
+fn clip_to_band(
+    face: &[(f32, f32)],
+    transform: Transform,
+    width: u32,
+    height: u32,
+) -> Cow<'_, [(f32, f32)]> {
+    let Transform {
+        sx,
+        kx,
+        ky,
+        sy,
+        tx,
+        ty,
+    } = transform;
+    let [sx, kx, ky, sy, tx, ty] = [sx, kx, ky, sy, tx, ty].map(f64::from);
+    let right = f64::from(width) + GUARD_BAND;
+    let bottom = f64::from(height) + GUARD_BAND;
+    // Each side of the band as `a*x + b*y + c >= 0` on the face's own coordinates; the left-hand
+    // side is the distance inside it, in pixels.
+    let sides = [
+        [sx, kx, tx + GUARD_BAND],
+        [-sx, -kx, right - tx],
+        [ky, sy, ty + GUARD_BAND],
+        [-ky, -sy, bottom - ty],
+    ];
+    let widen = |(x, y): (f32, f32)| (f64::from(x), f64::from(y));
+    let inside = |point: (f64, f64), slack: f64| {
+        sides
+            .iter()
+            .all(|&side| distance_inside(side, point) >= -slack)
+    };
+    if face.iter().all(|&point| inside(widen(point), 0.0)) {
+        return Cow::Borrowed(face);
+    }
+    let mut polygon: Vec<(f64, f64)> = face.iter().copied().map(widen).collect();
+    for side in sides {
+        polygon = clip_to_side(&polygon, side);
+    }
+    // A crossing is only as exact as the corners it lies between. Should a corner be so far away
+    // that the result misses the band, the face is left out.
+    if !polygon.iter().all(|&point| inside(point, GUARD_BAND)) {
+        return Cow::Borrowed(&[]);
+    }
+    Cow::Owned(
+        polygon
+            .into_iter()
+            .map(|(x, y)| (x as f32, y as f32))
+            .collect(),
+    )
+}
+
+fn distance_inside([a, b, c]: [f64; 3], (x, y): (f64, f64)) -> f64 {
+    a * x + b * y + c
+}
+
+/// The part of `polygon` on the inner side of `side` (Sutherland-Hodgman).
+fn clip_to_side(polygon: &[(f64, f64)], side: [f64; 3]) -> Vec<(f64, f64)> {
+    let mut kept = Vec::with_capacity(polygon.len() + 1);
+    let Some(&last) = polygon.last() else {
+        return kept;
+    };
+    let mut from = (last, distance_inside(side, last));
+    for &point in polygon {
+        let to = (point, distance_inside(side, point));
+        if (from.1 >= 0.0) != (to.1 >= 0.0) {
+            // Step from the nearer corner: the step is short, so the crossing stays accurate
+            // however far away the other corner is.
+            let (near, far) = if from.1.abs() <= to.1.abs() {
+                (from, to)
+            } else {
+                (to, from)
+            };
+            let t = near.1 / (near.1 - far.1);
+            kept.push((
+                near.0 .0 + (far.0 .0 - near.0 .0) * t,
+                near.0 .1 + (far.0 .1 - near.0 .1) * t,
+            ));
+        }
+        if to.1 >= 0.0 {
+            kept.push(point);
+        }
+        from = to;
+    }
+    kept
 }
 
 pub(crate) fn evaluate_face_color(
@@ -330,4 +429,67 @@ pub(crate) fn evaluate_face_color(
         (b_acc.clamp(0.0, 1.0) * 255.0).round() as u8,
         base_color.a,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Twice the area inside `polygon`.
+    fn double_area(polygon: &[(f32, f32)]) -> f64 {
+        let next = polygon.iter().cycle().skip(1);
+        polygon
+            .iter()
+            .zip(next)
+            .map(|(a, b)| f64::from(a.0) * f64::from(b.1) - f64::from(b.0) * f64::from(a.1))
+            .sum::<f64>()
+            .abs()
+    }
+
+    #[test]
+    fn a_face_inside_the_band_is_left_alone() {
+        let face = [(-4096.0, 0.0), (4196.0, 50.0), (10.0, 4196.0)];
+
+        let cut = clip_to_band(&face, Transform::identity(), 100, 100);
+
+        assert!(matches!(cut, Cow::Borrowed(kept) if kept == face));
+    }
+
+    #[test]
+    fn a_face_that_covers_the_band_is_cut_to_it() {
+        let face = [(-1e9, -1e9), (1e9, -1e9), (0.0, 1e9)];
+
+        let cut = clip_to_band(&face, Transform::identity(), 640, 360);
+
+        let band = 2.0 * (640.0 + 2.0 * GUARD_BAND) * (360.0 + 2.0 * GUARD_BAND);
+        assert!((double_area(&cut) - band).abs() < 1.0, "{cut:?}");
+    }
+
+    #[test]
+    fn a_face_is_cut_to_the_band_in_pixels_however_far_it_reaches() {
+        // Turned, scaled and moved: the band is around the pixels, not the face's coordinates.
+        let transform = Transform::from_row(2.0, 0.5, -0.5, 2.0, 30.0, -40.0);
+        for far in [1e5_f32, 1e9, 1e20, 3e38] {
+            for (x, y) in [
+                (far, far),
+                (-far, far),
+                (far, -far),
+                (-far, -far),
+                (0.0, far),
+            ] {
+                let face = [(0.0, 0.0), (100.0, 10.0), (x, y)];
+
+                for &(px, py) in clip_to_band(&face, transform, 640, 360).iter() {
+                    let [px, py] = [px, py].map(f64::from);
+                    let device = (2.0 * px - 0.5 * py + 30.0, 0.5 * px + 2.0 * py - 40.0);
+                    let slack = GUARD_BAND + 1.0;
+                    assert!(
+                        (-slack..=640.0 + slack).contains(&device.0)
+                            && (-slack..=360.0 + slack).contains(&device.1),
+                        "({x}, {y}): {device:?}"
+                    );
+                }
+            }
+        }
+    }
 }
