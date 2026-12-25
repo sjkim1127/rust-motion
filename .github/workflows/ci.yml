@@ -136,8 +136,13 @@ jobs:
           cargo test --locked --workspace --exclude rust-motion-python --exclude rust-motion-affinity --bench micro
           cargo test --locked -p rust-motion-affinity --features synth --bench micro
 
+      # The `gpu` job below runs the GPU tests on WARP one at a time. Run in parallel here they
+      # kill the test process. Windows has no Metal adapter, so asking for one makes them skip,
+      # as they do on the Linux runner.
       - name: Run All Workspace Tests (Windows)
         if: runner.os == 'Windows'
+        env:
+          WGPU_BACKEND: metal
         run: cargo test --locked --workspace --exclude rust-motion-python
 
   # ── 2b. GPU backend on real wgpu adapters ──────────────────────────────────
