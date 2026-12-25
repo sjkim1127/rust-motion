@@ -6,6 +6,9 @@ of the 2D timeline: the `SceneNode::Scene3D` node, `Scene3DEmitter` in compositi
 reference renderer draws. To describe a scene by relations between objects instead of by
 coordinates, see [3D scene documents](scene3d-documents.md).
 
+The `wgpu` and Metal backends draw viewports from the same data and are compared with this
+renderer by tests; [Backends](../architecture/backends.md) lists what still runs on the CPU.
+
 The renderer rasterizes triangles with a depth buffer and 4× multisampling, and shades once
 per pixel and triangle. The same scene gives the same bytes on every run, whatever the number of
 threads.
@@ -37,7 +40,9 @@ The aspect ratio is that of the viewport. Depth of field (`dof`) is ignored.
 Segment counts of planes, spheres, cylinders and tori are clamped to what closes the shape and
 to at most 1024 in each direction. Faces of a custom `Mesh3D` are convex polygons wound
 counter-clockwise seen from the front; a concave face draws wrongly. Normals are smoothed across
-faces that meet at 40° or less, and faces without area are dropped.
+faces that meet at 40° or less, and faces without area are dropped. Around a vertex shared by more
+than 64 faces, faces with nearly the same direction are smoothed together, so the limit is exact
+only to about 1° there.
 
 `Geometry3D::GltfAsset` is not loaded and draws a 100-unit cube. Decode the file with
 `scene3d::document::gltf_mesh_from_bytes` and use `Geometry3D::Mesh` instead.

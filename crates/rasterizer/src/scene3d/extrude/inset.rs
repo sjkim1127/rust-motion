@@ -13,6 +13,8 @@ use std::collections::BinaryHeap;
 const EPS: f64 = 1.0e-6;
 /// Edges tested for contact before the offset is given up.
 const MAX_CONTACT_TESTS: u64 = 1 << 26;
+/// Box references a grid holds at most; it gets coarser rather than hold more.
+const MAX_GRID_ENTRIES: usize = 1 << 22;
 
 type P = [f64; 2];
 
@@ -388,24 +390,37 @@ impl Grid {
         }
         let side = ((boxes.len() as f64).sqrt().ceil() as usize).clamp(1, 256);
         let extent = (bounds.max[0] - bounds.min[0]).max(bounds.max[1] - bounds.min[1]);
-        let cell = (extent / side as f64).max(1.0);
         let mut grid = Self {
             bounds,
-            cell,
+            cell: (extent / side as f64).max(1.0),
             side,
-            cells: vec![Vec::new(); side * side],
+            cells: Vec::new(),
         };
+        // Long boxes cover many cells each: halve the resolution until they fit the budget.
+        while grid.side > 1 && grid.entries(boxes) > MAX_GRID_ENTRIES {
+            grid.side /= 2;
+            grid.cell = (extent / grid.side as f64).max(1.0);
+        }
+        grid.cells = vec![Vec::new(); grid.side * grid.side];
         for (i, b) in boxes.iter().enumerate() {
             if !b.is_empty() {
                 let [x, y] = grid.span(b);
                 for row in y.0..=y.1 {
                     for column in x.0..=x.1 {
-                        grid.cells[row * side + column].push(i);
+                        grid.cells[row * grid.side + column].push(i);
                     }
                 }
             }
         }
         grid
+    }
+
+    /// The box references the cells would hold.
+    fn entries(&self, boxes: &[Bounds]) -> usize {
+        boxes.iter().filter(|b| !b.is_empty()).fold(0, |sum, b| {
+            let [x, y] = self.span(b);
+            sum.saturating_add((x.1 - x.0 + 1) * (y.1 - y.0 + 1))
+        })
     }
 
     /// The columns and rows a box covers.
@@ -496,6 +511,20 @@ mod tests {
             .limit()
             .expect("meets the hole");
         assert!((limit - 30.0).abs() < 1.0e-6, "{limit}");
+    }
+
+    #[test]
+    fn long_boxes_do_not_fill_the_grid() {
+        let whole = Bounds {
+            min: [0.0; 2],
+            max: [1.0e6; 2],
+        };
+        let grid = Grid::new(&vec![whole; 4000]);
+        let entries: usize = grid.cells.iter().map(Vec::len).sum();
+        assert!(entries <= MAX_GRID_ENTRIES, "{entries}");
+        let mut found = vec![false; 4000];
+        grid.query(&whole, |i| found[i] = true);
+        assert!(found.iter().all(|&f| f));
     }
 
     #[test]

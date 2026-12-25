@@ -86,7 +86,7 @@ fn on_grid(polylines: &[Vec<P>], origin: P, coarse: f64) -> Option<Outline> {
         }
     }
     let edges = resolve(edges)?;
-    let boundary = filled_boundary(&merge(&edges));
+    let boundary = filled_boundary(&merge(&edges))?;
 
     let mut points: Vec<Point> = boundary.iter().flatten().copied().collect();
     points.sort_unstable();
@@ -305,26 +305,89 @@ fn merge(edges: &[[Point; 2]]) -> Vec<(Point, Point, i64)> {
 }
 
 /// The segments with a zero winding number on exactly one side, directed with the filled side
-/// on their left.
-fn filled_boundary(segments: &[(Point, Point, i64)]) -> Vec<[Point; 2]> {
+/// on their left, or `None` when finding them would take too many tests.
+fn filled_boundary(segments: &[(Point, Point, i64)]) -> Option<Vec<[Point; 2]>> {
     if segments.is_empty() {
-        return Vec::new();
+        return Some(Vec::new());
     }
+    let transpose = |p: Point| Point { x: p.y, y: p.x };
+    let transposed: Vec<(Point, Point, i64)> = segments
+        .iter()
+        .map(|&(a, b, weight)| (transpose(a), transpose(b), weight))
+        .collect();
+    // Winding numbers are counted along rays: cast them along the axis in which they meet
+    // fewer segments, so that many edges side by side are only costly in both directions.
+    let (along_x, along_y) = (Strips::new(segments), Strips::new(&transposed));
+    if along_x.tests.min(along_y.tests) > MAX_PAIR_CHECKS {
+        tracing::warn!("SVG path has too many long edges side by side to extrude");
+        return None;
+    }
+    Some(if along_x.tests <= along_y.tests {
+        boundary_by_rays(segments, &along_x)
+    } else {
+        // Transposing mirrors the figure, which puts the filled side on the right.
+        boundary_by_rays(&transposed, &along_y)
+            .into_iter()
+            .map(|[a, b]| [transpose(b), transpose(a)])
+            .collect()
+    })
+}
+
+/// Horizontal strips of doubled y, which narrow down the segments a ray towards +x can meet.
+struct Strips {
+    low: i64,
+    height: i64,
+    count: usize,
+    /// Segments tested when a ray is cast from every segment.
+    tests: u64,
+}
+
+impl Strips {
+    fn new(segments: &[(Point, Point, i64)]) -> Self {
+        let ys = segments.iter().flat_map(|s| [2 * s.0.y, 2 * s.1.y]);
+        let (low, high) = ys.fold((i64::MAX, i64::MIN), |(l, h), y| (l.min(y), h.max(y)));
+        let count = (segments.len() as f64).sqrt().ceil().min(1024.0) as usize;
+        let mut strips = Self {
+            low,
+            height: (high - low) / count as i64 + 1,
+            count,
+            tests: 0,
+        };
+        // How many segments cross each strip, from where they enter and leave.
+        let mut load = vec![0i64; count + 1];
+        for &(a, b, _) in segments {
+            if a.y != b.y {
+                load[strips.of(2 * a.y.min(b.y))] += 1;
+                load[strips.of(2 * a.y.max(b.y)) + 1] -= 1;
+            }
+        }
+        for i in 1..load.len() {
+            load[i] += load[i - 1];
+        }
+        strips.tests = segments
+            .iter()
+            .map(|&(a, b, _)| load[strips.of(a.y + b.y)] as u64)
+            .sum();
+        strips
+    }
+
+    /// The strip of a doubled y within the range of the segments.
+    fn of(&self, y: i64) -> usize {
+        ((y - self.low) / self.height) as usize
+    }
+}
+
+/// [`filled_boundary`] with rays towards +x, over the strips of `segments`.
+fn boundary_by_rays(segments: &[(Point, Point, i64)], strips: &Strips) -> Vec<[Point; 2]> {
     let double = |p: Point| Point {
         x: 2 * p.x,
         y: 2 * p.y,
     };
-    // Horizontal strips of doubled y, each listing the segments that cross it.
-    let ys = segments.iter().flat_map(|s| [2 * s.0.y, 2 * s.1.y]);
-    let (low, high) = ys.fold((i64::MAX, i64::MIN), |(l, h), y| (l.min(y), h.max(y)));
-    let count = (segments.len() as f64).sqrt().ceil().min(1024.0) as i64;
-    let height = (high - low) / count + 1;
-    let strip = |y: i64| ((y - low) / height) as usize;
-    let mut strips = vec![Vec::new(); count as usize + 1];
+    let mut buckets = vec![Vec::new(); strips.count];
     for (i, &(a, b, _)) in segments.iter().enumerate() {
         if a.y != b.y {
             let (from, to) = (2 * a.y.min(b.y), 2 * a.y.max(b.y));
-            for bucket in &mut strips[strip(from)..=strip(to)] {
+            for bucket in &mut buckets[strips.of(from)..=strips.of(to)] {
                 bucket.push(i);
             }
         }
@@ -339,7 +402,7 @@ fn filled_boundary(segments: &[(Point, Point, i64)]) -> Vec<[Point; 2]> {
             y: a.y + b.y,
         };
         let mut winding = 0;
-        for &other in &strips[strip(mid.y)] {
+        for &other in &buckets[strips.of(mid.y)] {
             let (c, d, w) = segments[other];
             if other == i {
                 continue;
@@ -547,6 +610,39 @@ mod tests {
         ];
         let outline = outline(&[square]).expect("outline");
         assert_eq!(outline.loops[0].len(), 4);
+    }
+
+    #[test]
+    fn tall_bars_keep_their_holes() {
+        // Far fewer edges are beside each other along x than along y here.
+        let mut polylines = Vec::new();
+        for i in 0..20 {
+            let x = f64::from(i) * 3.0;
+            polylines.push(vec![[x, 0.0], [x + 1.0, 0.0], [x + 1.0, 300.0], [x, 300.0]]);
+            polylines.push(vec![
+                [x + 0.25, 10.0],
+                [x + 0.25, 290.0],
+                [x + 0.75, 290.0],
+                [x + 0.75, 10.0],
+            ]);
+        }
+        let mut expected = vec![-140.0; 20];
+        expected.extend([300.0; 20]);
+        assert_areas(&polylines, &expected);
+    }
+
+    #[test]
+    fn winding_tests_are_limited() {
+        // Long segments along x and along y: rays along either axis meet thousands of them.
+        let segments: Vec<(Point, Point, i64)> = (0..9000)
+            .flat_map(|i| {
+                [
+                    (Point { x: 0, y: i }, Point { x: 100_000, y: i }, 1),
+                    (Point { x: i, y: 0 }, Point { x: i, y: 100_000 }, 1),
+                ]
+            })
+            .collect();
+        assert!(filled_boundary(&segments).is_none());
     }
 
     #[test]

@@ -5,6 +5,12 @@ use std::collections::{HashMap, HashSet};
 
 /// Faces meeting at a larger angle than this keep a hard edge.
 pub(crate) const CREASE_ANGLE_DEG: f32 = 40.0;
+/// A vertex shared by more faces than this smooths them in groups of similar direction.
+const MAX_SEPARATE_FACES: usize = 64;
+/// Steps per unit of the face normals that form one such group, about a degree apart.
+const GROUP_STEPS: f32 = 64.0;
+/// Steps per unit of the smoothed normals that share a vertex.
+const VERTEX_STEPS: f32 = 1024.0;
 
 /// A triangulated mesh ready for drawing.
 #[derive(Debug, Clone, Default)]
@@ -25,7 +31,6 @@ pub(crate) struct TriMesh {
 /// edge, and faces with a zero-length side or no area are dropped.
 pub(crate) fn build(mesh: &Mesh3D) -> TriMesh {
     let mut out = TriMesh::default();
-    let finite = |v: &Vec3| v.x.is_finite() && v.y.is_finite() && v.z.is_finite();
     let (mut min, mut max) = (
         Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY),
         Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY),
@@ -77,16 +82,25 @@ pub(crate) fn build(mesh: &Mesh3D) -> TriMesh {
         faces.push((cycle, scale(normal, 1.0 / length)));
     }
 
-    // Faces around each welded vertex, with the corner angle as their weight.
-    let mut around: HashMap<u32, Vec<(usize, f32)>> = HashMap::new();
-    for (f, (cycle, _)) in faces.iter().enumerate() {
+    // Per welded vertex, the normal of each face around it, and that normal weighted by the
+    // face's corner angle.
+    let mut around: HashMap<u32, Vec<(Vec3, Vec3)>> = HashMap::new();
+    for (cycle, face_normal) in &faces {
         let n = cycle.len();
         for k in 0..n {
             let here = unit[cycle[k].1];
             let prev = sub(unit[cycle[(k + n - 1) % n].1], here).normalize();
             let next = sub(unit[cycle[(k + 1) % n].1], here).normalize();
             let angle = prev.dot(next).clamp(-1.0, 1.0).acos();
-            around.entry(cycle[k].0).or_default().push((f, angle));
+            let entry = (*face_normal, scale(*face_normal, angle));
+            around.entry(cycle[k].0).or_default().push(entry);
+        }
+    }
+    // Smoothing a vertex takes time quadratic in the number of faces around it. Where there
+    // are very many, as at the centre of a cap, those with nearly the same normal are summed.
+    for entries in around.values_mut() {
+        if entries.len() > MAX_SEPARATE_FACES {
+            *entries = merge_by_direction(entries);
         }
     }
 
@@ -98,9 +112,9 @@ pub(crate) fn build(mesh: &Mesh3D) -> TriMesh {
         corners.clear();
         for &(id, source) in cycle {
             let mut normal = Vec3::default();
-            for &(g, angle) in &around[&id] {
-                if face_normal.dot(faces[g].1) >= crease {
-                    normal = add(normal, scale(faces[g].1, angle));
+            for &(direction, sum) in &around[&id] {
+                if face_normal.dot(direction) >= crease {
+                    normal = add(normal, sum);
                 }
             }
             let normal = if normal.length() > 1.0e-6 {
@@ -108,7 +122,7 @@ pub(crate) fn build(mesh: &Mesh3D) -> TriMesh {
             } else {
                 *face_normal
             };
-            let key = (id, quantize(normal));
+            let key = (id, quantize(normal, VERTEX_STEPS));
             let index = *vertex_of.entry(key).or_insert_with(|| {
                 out.positions.push(mesh.vertices[source]);
                 out.normals.push(normal);
@@ -133,6 +147,23 @@ pub(crate) fn build(mesh: &Mesh3D) -> TriMesh {
     out
 }
 
+/// Adds up the weighted normals whose face normals fall into the same step, each group
+/// standing for the direction of its first face.
+fn merge_by_direction(entries: &[(Vec3, Vec3)]) -> Vec<(Vec3, Vec3)> {
+    let mut groups: Vec<(Vec3, Vec3)> = Vec::new();
+    let mut group_of = HashMap::new();
+    for &(direction, sum) in entries {
+        let group = *group_of
+            .entry(quantize(direction, GROUP_STEPS))
+            .or_insert_with(|| {
+                groups.push((direction, Vec3::default()));
+                groups.len() - 1
+            });
+        groups[group].1 = add(groups[group].1, sum);
+    }
+    groups
+}
+
 /// The first vertex id within `tolerance` of each vertex.
 fn weld(mesh: &Mesh3D, tolerance: f32) -> Vec<u32> {
     let cell = f64::from(tolerance) * 4.0;
@@ -140,6 +171,11 @@ fn weld(mesh: &Mesh3D, tolerance: f32) -> Vec<u32> {
     let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
     let mut ids = Vec::with_capacity(mesh.vertices.len());
     for (i, &v) in mesh.vertices.iter().enumerate() {
+        // Such a vertex matches nothing, and every one of them would land in the same cell.
+        if !finite(&v) {
+            ids.push(i as u32);
+            continue;
+        }
         let home = key(v);
         let mut found = None;
         'search: for dx in -1..=1 {
@@ -186,8 +222,12 @@ fn newell_normal(vertices: &[Vec3], cycle: &[(u32, usize)]) -> Vec3 {
     sum
 }
 
-fn quantize(n: Vec3) -> [i32; 3] {
-    [n.x, n.y, n.z].map(|c| (c * 1024.0).round() as i32)
+fn finite(v: &Vec3) -> bool {
+    v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
+}
+
+fn quantize(n: Vec3, steps: f32) -> [i32; 3] {
+    [n.x, n.y, n.z].map(|c| (c * steps).round() as i32)
 }
 
 fn add(a: Vec3, b: Vec3) -> Vec3 {
@@ -234,5 +274,44 @@ mod tests {
         for (p, n) in mesh.positions.iter().zip(&mesh.normals) {
             assert!(p.normalize().dot(*n) > 0.99, "{p:?} {n:?}");
         }
+    }
+
+    #[test]
+    fn a_fan_of_many_faces_is_built_quickly() {
+        // Smoothing the centre used to take time quadratic in the number of faces around it.
+        const SIDES: usize = 100_000;
+        let mut mesh = Mesh3D {
+            vertices: vec![Vec3::new(0.0, 0.0, 0.0)],
+            faces: (0..SIDES)
+                .map(|i| vec![0, 1 + i, 1 + (i + 1) % SIDES])
+                .collect(),
+        };
+        mesh.vertices.extend((0..SIDES).map(|i| {
+            let angle = std::f32::consts::TAU * i as f32 / SIDES as f32;
+            Vec3::new(angle.cos(), angle.sin(), 0.0)
+        }));
+        let built = build(&mesh);
+        assert_eq!(built.positions.len(), SIDES + 1);
+        assert_eq!(built.indices.len(), 3 * SIDES);
+        for n in &built.normals {
+            assert!((n.z - 1.0).abs() < 1.0e-6, "{n:?}");
+        }
+    }
+
+    #[test]
+    fn vertices_that_are_not_finite_do_not_slow_welding() {
+        // They match nothing, and used to pile up in one cell of the welding grid.
+        const STRAYS: usize = 200_000;
+        let mut vertices = vec![Vec3::new(f32::NAN, 0.0, 0.0); STRAYS];
+        vertices.extend([
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ]);
+        let built = build(&Mesh3D {
+            vertices,
+            faces: vec![vec![STRAYS, STRAYS + 1, STRAYS + 2]],
+        });
+        assert_eq!(built.indices, [0, 1, 2]);
     }
 }
