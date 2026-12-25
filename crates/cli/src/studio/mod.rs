@@ -1,14 +1,18 @@
 //! `rust-motion studio` — live project editing backend API, WebSocket preview
 //! protocol (latest-wins `tiny-skia` rendering), and lightweight embedded UI.
+//! `rust-motion mcp` runs the same server next to an MCP server on the same session.
 //!
 //! The protocol is described in `docs/user-guide/cli.md`.
 
 mod guard;
+mod mcp;
 mod preview;
 pub mod session;
 mod socket;
 #[cfg(test)]
 mod tests;
+
+pub use mcp::run_mcp;
 
 use axum::{
     body::Bytes,
@@ -26,6 +30,7 @@ use serde_json::{json, Value};
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{Arc, Mutex, MutexGuard},
 };
 use tokio::sync::{broadcast, Semaphore};
@@ -271,13 +276,20 @@ fn parse_ops(ops: Vec<Value>) -> Result<Vec<EditOp>, SessionError> {
 
 pub fn open_browser(url: &str) {
     #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(url).spawn();
+    let _ = detached(Command::new("open").arg(url)).spawn();
     #[cfg(target_os = "windows")]
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", "start", url])
-        .spawn();
+    let _ = detached(Command::new("cmd").args(["/C", "start", url])).spawn();
     #[cfg(target_os = "linux")]
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    let _ = detached(Command::new("xdg-open").arg(url)).spawn();
+}
+
+/// Gives a program none of our stdio: `rust-motion mcp` speaks its protocol there, and what a
+/// started browser inherits it can write into, read from or hold open.
+fn detached(command: &mut Command) -> &mut Command {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
 }
 
 /// Build the Axum router for `rust-motion studio` (reused by integration tests).

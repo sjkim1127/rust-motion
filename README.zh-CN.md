@@ -44,7 +44,7 @@ Rust Motion 把"帧号的函数"变成视频。它不驱动 Web 浏览器:每一
 - **并行。** 帧在多个线程上并发光栅化,并按顺序编码。另有可选的 `wgpu` GPU 后端和硬件编码器(VideoToolbox、NVENC)。
 - **多种前端,同一个引擎。** Rust、Rhai 脚本、Python 以及 WebAssembly,都产生同一份 `Scene` IR。现有 Remotion 项目使用可选委托桥。
 - **功能齐全。** 动画(插值、弹簧、缓动)、转场、噪声、形状与 SVG 路径、文本适配与布局、字幕(SRT/VTT/Whisper/ASS)、音频 DSP、图表以及色彩工具,都是本工作区中独立的 crate。
-- **对智能体友好的 CLI。** 提供 JSON 输出模式、稳定的退出码、用于媒体资源的沙箱,以及 `validate` / `inspect` / `doctor` 命令。参见 [CLI & Agent Reference](docs/user-guide/cli.md)。 运行 `rust-motion skill install` 可让编程智能体学会使用它。
+- **对智能体友好的 CLI。** 提供 JSON 输出模式、稳定的退出码、用于媒体资源的沙箱,以及 `validate` / `inspect` / `doctor` 命令。参见 [CLI & Agent Reference](docs/user-guide/cli.md)。 运行 `rust-motion skill install` 可让编程智能体学会使用它。 使用 [`rust-motion mcp`](docs/user-guide/cli.md#313-mcp),智能体通过 MCP 编辑项目时,你可以在浏览器中观看。
 
 ### 与 Remotion 的比较
 
