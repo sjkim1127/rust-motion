@@ -15,7 +15,7 @@ use crate::render_ir::photo_ops::{
     crystallize_values, extrude_values, relight_values, SEPARABLE_BLUR_KIND, VARIABLE_BLUR_LEVELS,
 };
 
-const COLOR_WGSL: &str = r#"
+pub(super) const COLOR_WGSL: &str = r#"
 struct Size {
     width: u32,
     height: u32,

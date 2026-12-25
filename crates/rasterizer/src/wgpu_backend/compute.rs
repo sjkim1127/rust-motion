@@ -9,7 +9,7 @@ use wgpu::util::DeviceExt;
 /// `BLUR_SEGMENT` in the WGSL below.
 const BLUR_SEGMENT: u32 = 64;
 
-const COMPUTE_WGSL: &str = r#"
+pub(super) const COMPUTE_WGSL: &str = r#"
 struct BlurParams {
     width: u32,
     height: u32,
@@ -117,7 +117,7 @@ fn cs_color_matrix(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
-const LUT3D_WGSL: &str = r#"
+pub(super) const LUT3D_WGSL: &str = r#"
 struct Lut3dParams {
     width: u32,
     height: u32,
@@ -205,7 +205,7 @@ fn cs_lut_3d(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
-const RESAMPLE_WGSL: &str = r#"
+pub(super) const RESAMPLE_WGSL: &str = r#"
 struct ResampleParams {
     src_width: u32,
     src_height: u32,
@@ -313,7 +313,7 @@ struct Lut3dUniforms {
     _pad2: f32,
 }
 
-const APPLY_MASK_WGSL: &str = r#"
+pub(super) const APPLY_MASK_WGSL: &str = r#"
 struct ApplyMaskParams {
     width: u32,
     height: u32,
@@ -362,7 +362,7 @@ fn cs_apply_mask(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
-const EXTRA_FX_WGSL: &str = r#"
+pub(super) const EXTRA_FX_WGSL: &str = r#"
 struct ShadowTintParams {
     width: u32,
     height: u32,
@@ -467,7 +467,7 @@ pub(crate) struct ExtraFxPipelines {
     pub(crate) chromatic_aberration_pipeline: wgpu::ComputePipeline,
 }
 
-const PHOTO_FX_WGSL: &str = r#"
+pub(super) const PHOTO_FX_WGSL: &str = r#"
 struct DistortParams {
     width: u32,
     height: u32,

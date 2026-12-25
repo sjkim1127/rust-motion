@@ -5,7 +5,7 @@
 use super::*;
 use wgpu::util::DeviceExt;
 
-const VFX_BASIC_WGSL: &str = r#"
+pub(super) const VFX_BASIC_WGSL: &str = r#"
 struct RadialBlurParams {
     width: u32,
     height: u32,
@@ -410,7 +410,7 @@ fn cs_halation_blur(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
-const VFX_DUAL_WGSL: &str = r#"
+pub(super) const VFX_DUAL_WGSL: &str = r#"
 struct GlowAccParams {
     width: u32,
     height: u32,
@@ -515,7 +515,7 @@ fn cs_halation_blend(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
-const DISPLACEMENT_WGSL: &str = r#"
+pub(super) const DISPLACEMENT_WGSL: &str = r#"
 struct DisplacementParams {
     width: u32,
     height: u32,

@@ -27,6 +27,8 @@ mod error_tests;
 #[cfg(test)]
 mod sandbox_tests;
 #[cfg(test)]
+mod shader_portability_tests;
+#[cfg(test)]
 mod tests;
 
 pub use crate::render_ir::cache::{

@@ -42,6 +42,14 @@ fn clamped(p: vec2<i32>) -> vec4<f32> {
     return texel(clamp(p, vec2<i32>(0), canvas() - 1));
 }
 
+// `p` modulo a positive `n`, in `0..n` like Rust's `rem_euclid`. WGSL's `%`
+// becomes `OpSRem`, which Vulkan leaves undefined if an operand is negative, so
+// the remainder is taken from the quotient.
+fn floor_mod(p: vec2<i32>, n: vec2<i32>) -> vec2<i32> {
+    let r = p - p / n * n;
+    return select(r, r + n, r < vec2<i32>(0));
+}
+
 fn edged(p: vec2<i32>, edge: u32) -> vec4<f32> {
     let limit = canvas();
     if all(p >= vec2<i32>(0)) && all(p < limit) {
@@ -51,7 +59,7 @@ fn edged(p: vec2<i32>, edge: u32) -> vec4<f32> {
         return clamped(p);
     }
     if edge == EDGE_WRAP {
-        return texel(((p % limit) + limit) % limit);
+        return texel(floor_mod(p, limit));
     }
     return vec4<f32>(0.0);
 }
@@ -273,7 +281,7 @@ fn unpremultiplied(c: vec4<f32>) -> vec4<f32> {
 fn deinterlace(p: vec2<i32>) -> vec4<f32> {
     let eliminate_even = values[1] > 0.5;
     // Line numbers count from one, so the first row is odd.
-    if (p.y % 2 == 0) == eliminate_even {
+    if ((p.y & 1) == 0) == eliminate_even {
         return texel(p);
     }
     let has_above = p.y > 0;
@@ -563,9 +571,11 @@ fn add_noise(p: vec2<i32>) -> vec4<f32> {
     return vec4<f32>(pixel.rgb + noise, pixel.a);
 }
 
+// `a / b` rounded down, for a positive `b`; see `floor_mod` for why this does
+// not use `%`.
 fn floor_div(a: i32, b: i32) -> i32 {
     let q = a / b;
-    if a % b < 0 {
+    if a - q * b < 0 {
         return q - 1;
     }
     return q;
@@ -1012,7 +1022,7 @@ fn displace(p: vec2<i32>) -> vec4<f32> {
     if values[3] > 0.5 {
         uv = at / vec2<f32>(canvas()) * vec2<f32>(extent);
     } else {
-        uv = vec2<f32>(p % extent) + vec2<f32>(0.5);
+        uv = vec2<f32>(floor_mod(p, extent)) + vec2<f32>(0.5);
     }
     let shift = (displacement(uv, extent) - vec2<f32>(0.5)) * 2.0
         * vec2<f32>(values[1], values[2]);
