@@ -7,6 +7,7 @@ use crate::mesh3d::{Mat4, Mesh3D, Quat, SkinnedVertex, Vec3};
 use crate::scene::Color;
 use base64::Engine;
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// Result of loading a glTF model.
@@ -200,28 +201,34 @@ pub fn parse_gltf(json_str: &str, bin_buffer: Option<&[u8]>) -> Result<GltfModel
         serde_json::from_str(json_str).map_err(|e| format!("glTF JSON parse error: {e}"))?;
 
     // Resolve buffers
-    let mut resolved_buffers: Vec<Vec<u8>> = Vec::new();
+    let mut resolved_buffers: Vec<Cow<'_, [u8]>> = Vec::new();
     for (i, buf) in root.buffers.iter().enumerate() {
         if let Some(ref uri) = buf.uri {
             if let Some(base64_data) = uri.strip_prefix("data:application/octet-stream;base64,") {
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(base64_data)
                     .map_err(|e| format!("Base64 decode error in buffer {i}: {e}"))?;
-                resolved_buffers.push(bytes);
+                resolved_buffers.push(Cow::Owned(bytes));
             } else if let Some(base64_data) =
                 uri.strip_prefix("data:application/gltf-buffer;base64,")
             {
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(base64_data)
                     .map_err(|e| format!("Base64 decode error in buffer {i}: {e}"))?;
-                resolved_buffers.push(bytes);
+                resolved_buffers.push(Cow::Owned(bytes));
             } else {
                 return Err(format!(
                     "External file URIs not supported in sandboxed glTF parser: {uri}"
                 ));
             }
+        } else if i > 0 {
+            // As GLB requires. A copy of the chunk for every such buffer would let a small file
+            // take memory without bound.
+            return Err(format!(
+                "Buffer {i} has no URI; only the first buffer may use the binary chunk of a GLB"
+            ));
         } else if let Some(bin) = bin_buffer {
-            resolved_buffers.push(bin.to_vec());
+            resolved_buffers.push(Cow::Borrowed(bin));
         } else {
             return Err(format!(
                 "Buffer {i} has no URI and no binary chunk was provided"
@@ -687,7 +694,7 @@ fn accessor_start(
 
 fn read_vec3_accessor(
     root: &GltfRoot,
-    buffers: &[Vec<u8>],
+    buffers: &[Cow<'_, [u8]>],
     accessor_idx: usize,
 ) -> Result<Vec<Vec3>, String> {
     let accessor = root
@@ -728,7 +735,7 @@ fn read_vec3_accessor(
 
 fn read_mat4_accessor(
     root: &GltfRoot,
-    buffers: &[Vec<u8>],
+    buffers: &[Cow<'_, [u8]>],
     accessor_idx: usize,
 ) -> Result<Vec<Mat4>, String> {
     let accessor = root
@@ -767,7 +774,7 @@ fn read_mat4_accessor(
 
 fn read_vec4_u16_accessor(
     root: &GltfRoot,
-    buffers: &[Vec<u8>],
+    buffers: &[Cow<'_, [u8]>],
     accessor_idx: usize,
 ) -> Result<Vec<[u16; 4]>, String> {
     let accessor = root
@@ -824,7 +831,7 @@ fn read_vec4_u16_accessor(
 
 fn read_vec4_f32_accessor(
     root: &GltfRoot,
-    buffers: &[Vec<u8>],
+    buffers: &[Cow<'_, [u8]>],
     accessor_idx: usize,
 ) -> Result<Vec<[f32; 4]>, String> {
     let accessor = root
@@ -881,7 +888,7 @@ fn read_vec4_f32_accessor(
 
 fn read_f32_accessor(
     root: &GltfRoot,
-    buffers: &[Vec<u8>],
+    buffers: &[Cow<'_, [u8]>],
     accessor_idx: usize,
 ) -> Result<Vec<f32>, String> {
     let accessor = root
@@ -915,7 +922,7 @@ fn read_f32_accessor(
 
 fn read_anim_values_accessor(
     root: &GltfRoot,
-    buffers: &[Vec<u8>],
+    buffers: &[Cow<'_, [u8]>],
     accessor_idx: usize,
     property: AnimationProperty,
 ) -> Result<Vec<[f32; 4]>, String> {
@@ -972,7 +979,7 @@ fn read_anim_values_accessor(
 
 fn read_indices_accessor(
     root: &GltfRoot,
-    buffers: &[Vec<u8>],
+    buffers: &[Cow<'_, [u8]>],
     accessor_idx: usize,
 ) -> Result<Vec<Vec<usize>>, String> {
     let accessor = root
@@ -1159,6 +1166,67 @@ mod tests {
         let error = parse_gltf(&json, None).unwrap_err();
 
         assert!(error.contains("overrun"), "{error}");
+    }
+
+    /// A GLB with one JSON chunk and one binary chunk.
+    fn glb(json: &serde_json::Value, bin: &[u8]) -> Vec<u8> {
+        let mut json = json.to_string().into_bytes();
+        json.resize(json.len().next_multiple_of(4), b' ');
+        let mut bin = bin.to_vec();
+        bin.resize(bin.len().next_multiple_of(4), 0);
+        let length = |length: usize| u32::try_from(length).expect("small").to_le_bytes();
+
+        let mut file = b"glTF".to_vec();
+        file.extend_from_slice(&2u32.to_le_bytes());
+        file.extend_from_slice(&length(12 + 8 + json.len() + 8 + bin.len()));
+        file.extend_from_slice(&length(json.len()));
+        file.extend_from_slice(b"JSON");
+        file.extend_from_slice(&json);
+        file.extend_from_slice(&length(bin.len()));
+        file.extend_from_slice(b"BIN\0");
+        file.extend_from_slice(&bin);
+        file
+    }
+
+    fn floats(values: &[f32]) -> Vec<u8> {
+        values
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect()
+    }
+
+    const TRIANGLE: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+
+    /// The JSON of a triangle whose positions are the first 36 bytes of the binary chunk.
+    fn triangle_json() -> serde_json::Value {
+        serde_json::json!({
+            "asset": { "version": "2.0" },
+            "buffers": [{}],
+            "bufferViews": [{ "buffer": 0, "byteLength": 36 }],
+            "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
+            "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+        })
+    }
+
+    /// The error of a model that must not load. A model that does load is not printed: it can be
+    /// very large.
+    fn refusal(file: &[u8]) -> String {
+        match parse_glb(file) {
+            Ok(_) => panic!("the model was accepted"),
+            Err(error) => error,
+        }
+    }
+
+    #[test]
+    fn only_the_first_buffer_may_use_the_binary_chunk() {
+        let mut json = triangle_json();
+        assert!(parse_glb(&glb(&json, &floats(&TRIANGLE))).is_ok());
+
+        // Every such buffer would be another copy of the chunk.
+        json["buffers"] = serde_json::json!([{}, {}]);
+        let error = refusal(&glb(&json, &floats(&TRIANGLE)));
+
+        assert!(error.contains("Buffer 1"), "{error}");
     }
 
     #[test]
