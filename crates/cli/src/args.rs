@@ -574,7 +574,8 @@ pub enum Commands {
         #[arg(long, default_value_t = true)]
         open: bool,
 
-        /// Path to an optional project file or script to load on start.
+        /// Project file (.rust_motion.json) to edit. It must exist; without it the studio
+        /// starts with a default project that cannot be saved.
         #[arg(long, short)]
         project: Option<PathBuf>,
     },

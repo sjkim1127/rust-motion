@@ -7,6 +7,7 @@
 - **Animated GIF output** (`--codec gif`, `VideoCodec::Gif`), encoded by the new `rust-motion-gif` crate: a palette for each image (exact up to 255 colours, median cut with ordered dithering beyond), only the changed rectangle stored, looping forever. A pixel that moves by one level or less is not stored again. The animation is opaque, holds at most 50 frames per second (a faster render leaves frames out and keeps its duration), and has no sound: a composition's audio is left out with a warning, and `--audio` is an error.
 - **Orca workspace environments** for contributors: `orca.yaml` fetches crates in new worktrees and offers disposable environments on local Docker, Azure, Google Cloud or Vultr, with the pinned toolchain and verification tools installed. See [scripts/orca-vm/README.md](scripts/orca-vm/README.md). Optional; nothing else depends on it.
 - **Gallery in the README**: `examples/luna-moth-collage.rhai` draws a collage with one script and WGSL shaders, without image files; it needs `--backend gpu`. Six experimental 3D target images are shown with the standalone prototype renderers that draw them, in `examples/3d-art/`. The prototypes are outside the workspace and are not part of the engine.
+- **Live project editing API for `rust-motion studio`**: the read-only preview is now an editing server. A REST and a `/ws` WebSocket protocol apply atomic edit operations to the `--project` file, with undo and redo, optional `expected_revision` checks, `tiny-skia` previews and a save that will not overwrite a file changed on disk. Unknown fields are errors. The server answers only loopback `Host` names and its own `Origin`, has no authentication, and bounds project size, request size and history. See [the CLI guide](docs/user-guide/cli.md#312-studio). For library users, `rust_motion_cli::studio` exposes `EditSession`, `EditOp` and `studio_router`.
 
 ### Changed
 
@@ -22,6 +23,7 @@
   - Updated CI (`ci.yml`), `xtask`, and `.cargo/config.toml` to remove the dead `support_tests::` step (moved to `wgpu_backend::tests` in `5839d069`, already run by the `gpu` job), skip the duplicate Linux `cargo check --all-features` step, replace the `gpu` job's `rust-motion-cli doctor` build with reading adapter info from `conformance/gpu-bench.json`, link Linux CI builds with `lld`, and run `rust-motion-affinity/synth` micro-benchmark smoke separately so feature unification no longer rebuilds `rasterizer` and its dependents.
 - **`render-project` is sandboxed**: media is read only from the project directory and the asset cache directory, no longer from anywhere. `--sandbox-root` (alias `--media-root`) replaces the project directory, as it does for `render`, and the asset cache is always allowed. `--permissive` restores unrestricted access.
 - **`studio` listens on `127.0.0.1` only**, like `serve`, so other machines can no longer reach it.
+- **`studio --project` loads the file** and does not start if it is missing, is not a project (a `.rhai` script was accepted and ignored before) or is over the studio's size limits.
 
 ### Fixed
 
