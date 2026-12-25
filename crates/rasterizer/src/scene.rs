@@ -30,6 +30,10 @@ impl Color {
     /// Parse a CSS hex color: `"#rrggbb"` or `"#rrggbbaa"`.
     pub fn from_hex(hex: &str) -> Option<Self> {
         let s = hex.trim_start_matches('#');
+        // The pairs below are cut by byte offset, which only ASCII allows.
+        if !s.is_ascii() {
+            return None;
+        }
         match s.len() {
             6 => {
                 let r = u8::from_str_radix(&s[0..2], 16).ok()?;
@@ -1329,6 +1333,13 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_colour_in_non_ascii_text_is_rejected_without_a_panic() {
+        // Six and eight bytes, the lengths of rrggbb and rrggbbaa.
+        assert!(Color::from_hex("빨강").is_none());
+        assert!(Color::from_css("a红b中").is_none());
+    }
 
     #[test]
     fn test_color_from_hex() {
