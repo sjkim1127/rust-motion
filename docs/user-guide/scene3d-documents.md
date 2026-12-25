@@ -169,13 +169,17 @@ In Rust, `render_png(&resolved, None)` returns the PNG. `ResolvedScene::scene` i
 rust-motion studio --project scene.json
 ```
 
-The studio reads a `--project` file whose name ends in `.json` as a scene document. It opens
-`http://localhost:1420`, and the picture changes when you save the file. When the file cannot be
-drawn, the page keeps the last good picture and shows the error over it. A model file that appears or
-changes is drawn too. The picture is at most 1920 pixels on its longer side.
+The studio takes a `--project` file for a scene document by what it holds, not by its name: it has at
+least one of the top-level keys `viewport`, `background`, `camera`, `lights` and `nodes`, and none of
+a project's, such as `composition` or `settings`. It does not start on a file that is missing or is
+not a JSON object. It opens `http://localhost:1420`, and the picture changes when you save the file.
+When the file cannot be drawn, even because it stopped being JSON, the page keeps the last good
+picture and shows the error over it. A model file that appears or changes is drawn too. The picture is
+at most 1920 pixels on its longer side.
 
-The studio listens on `127.0.0.1` and answers only requests that name it `localhost` or `127.0.0.1`,
-so other web pages cannot read your scene. A program can read the same state:
+The studio listens on `127.0.0.1` and refuses what a web page from elsewhere could send (see
+[the trust model](cli.md#trust-model)), so other web pages cannot read your scene. A program can read
+the same state, and [the CLI guide](cli.md#scene-mode) describes the WebSocket:
 
 | Request | Answer |
 |---|---|

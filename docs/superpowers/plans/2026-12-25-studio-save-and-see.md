@@ -22,7 +22,7 @@
 
 **Calls made in this plan**
 
-- `studio --project <file>.json` means a 3D scene document. Other files behave as before.
+- `studio --project <file>.json` means a 3D scene document. Other files behave as before. Replaced when this stage met the live project editing of #347: what the file holds decides, not its name (see [the CLI guide](../../user-guide/cli.md#312-studio)).
 - The MCP server ships as a `rust-motion-mcp` binary in the `mcp` crate. The spec says `rust-motion mcp`, but `rust-motion-mcp` is `publish = false`, so the published `rust-motion-cli` cannot depend on it. Publishing the crate is the maintainer's decision.
 - MCP gets a `scene3d_render` tool that returns the picture, so an agent can look using tools alone.
 - Stage 1.0 (the frame-rate spike) is not in this plan. Its gate needs an idle machine.

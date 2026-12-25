@@ -571,7 +571,7 @@ pub enum Commands {
     /// Verify the local environment, optional Node.js runtime, and hardware encoding capabilities.
     Doctor,
 
-    /// Launch the lightweight web studio in your default browser.
+    /// Launch the web studio: edit a project live, or preview a 3D scene document.
     Studio {
         /// TCP port to bind on.
         #[arg(long, default_value_t = 1420)]
@@ -581,8 +581,9 @@ pub enum Commands {
         #[arg(long, default_value_t = true)]
         open: bool,
 
-        /// Path to an optional project file or script to load on start. A file ending in `.json`
-        /// is shown as a 3D scene document and redrawn on every save.
+        /// Project file (.rust_motion.json) to edit, or 3D scene document (JSON) to preview,
+        /// told apart by what the file holds. It must exist; without it the studio starts with a
+        /// default project that cannot be saved.
         #[arg(long, short)]
         project: Option<PathBuf>,
     },

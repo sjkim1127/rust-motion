@@ -23,6 +23,8 @@ mod rhai_render_integration;
 mod rhai_sandbox_integration;
 mod scene3d_command_tests;
 mod serve_integration;
+mod studio_live_edit_tests;
+mod studio_mode_tests;
 mod studio_scene_tests;
 mod tier1_feature_coverage;
 mod tier2_boundary_cases;

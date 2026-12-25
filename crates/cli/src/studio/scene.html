@@ -56,7 +56,15 @@
 
     function connect() {
       const socket = new WebSocket("ws://" + location.host + "/ws");
-      socket.onmessage = (event) => show(JSON.parse(event.data));
+      socket.onmessage = (event) => {
+        const message = JSON.parse(event.data);
+        // Anything else means the studio was restarted on a project.
+        if (message.type !== "scene") {
+          location.reload();
+          return;
+        }
+        show(message);
+      };
       socket.onclose = () => {
         status.textContent = "studio not reachable, retrying";
         setTimeout(connect, 1000);

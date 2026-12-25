@@ -1,12 +1,13 @@
-//! The studio's view of a 3D scene file: read it again and again, draw what changed, and tell the
+//! The studio's scene mode: read a 3D scene file again and again, draw what changed, and tell the
 //! open pages.
 
+use super::MAX_REQUEST_BYTES;
 use crate::scene3d::{draw_scene, model_file, scene_folder};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::http::{header, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{any, get};
 use axum::{Json, Router};
 use rust_motion_rasterizer::scene3d::document::{Picture, Scene3DDocument, ShapeSpec};
 use serde_json::{json, Value};
@@ -22,12 +23,6 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 /// The longest side of the picture the studio shows.
 pub const PREVIEW_MAX_SIDE: u32 = 1920;
-
-/// Whether the studio treats `path` as a 3D scene document.
-pub fn is_scene_file(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
-}
 
 /// What the studio shows: the last picture that could be drawn, and what is wrong with the file
 /// now, if anything is.
@@ -161,14 +156,45 @@ fn watch_scene(path: &Path) -> watch::Receiver<SceneView> {
     receiver
 }
 
-/// The routes of a studio that shows the scene file `path`. Must be called inside a runtime.
-pub(crate) fn routes(path: &Path) -> Router {
-    Router::new()
+/// What the routes of a scene studio share.
+#[derive(Clone)]
+struct SceneState {
+    port: u16,
+    path: Arc<Path>,
+    view: watch::Receiver<SceneView>,
+}
+
+/// The routes that only a project has. A scene studio writes nothing, and says so here.
+const PROJECT_ROUTES: [&str; 7] = [
+    "/api/compositions",
+    "/api/frame",
+    "/api/project",
+    "/api/project/ops",
+    "/api/project/undo",
+    "/api/project/redo",
+    "/api/project/save",
+];
+
+const NOT_A_PROJECT: &str = "the studio is showing a 3D scene document; start it with --project \
+                             <PROJECT FILE> to edit a project";
+
+/// The routes of a studio on `port` that shows the scene file `path`, still to be guarded. Must
+/// be called inside a runtime.
+pub(super) fn routes(path: &Path, port: u16) -> Router {
+    let mut router = Router::new()
         .route("/", get(page))
         .route("/ws", get(socket))
+        .route("/api/status", get(status))
         .route("/api/scene", get(state))
-        .route("/api/scene/frame.png", get(frame))
-        .with_state(watch_scene(path))
+        .route("/api/scene/frame.png", get(frame));
+    for route in PROJECT_ROUTES {
+        router = router.route(route, any(no_project));
+    }
+    router.with_state(SceneState {
+        port,
+        path: path.into(),
+        view: watch_scene(path),
+    })
 }
 
 /// What the page and the API are told about a view.
@@ -183,15 +209,32 @@ fn describe(view: &SceneView) -> Value {
 }
 
 async fn page() -> Html<&'static str> {
-    Html(include_str!("studio_scene.html"))
+    Html(include_str!("scene.html"))
 }
 
-async fn state(State(scene): State<watch::Receiver<SceneView>>) -> Json<Value> {
-    Json(describe(&scene.borrow()))
+async fn status(State(scene): State<SceneState>) -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "engine": "rust-motion",
+        "version": env!("CARGO_PKG_VERSION"),
+        "mode": "scene",
+        "port": scene.port,
+        "preview_backend": "cpu",
+        "project": scene.path.display().to_string(),
+        "revision": scene.view.borrow().revision,
+    }))
 }
 
-async fn frame(State(scene): State<watch::Receiver<SceneView>>) -> Response {
-    let picture = scene.borrow().picture.clone();
+async fn no_project() -> Response {
+    super::error_response(StatusCode::NOT_FOUND, "scene_mode", NOT_A_PROJECT)
+}
+
+async fn state(State(scene): State<SceneState>) -> Json<Value> {
+    Json(describe(&scene.view.borrow()))
+}
+
+async fn frame(State(scene): State<SceneState>) -> Response {
+    let picture = scene.view.borrow().picture.clone();
     let Some(picture) = picture else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -202,18 +245,31 @@ async fn frame(State(scene): State<watch::Receiver<SceneView>>) -> Response {
     (headers, picture.png.clone()).into_response()
 }
 
-async fn socket(
-    upgrade: WebSocketUpgrade,
-    State(scene): State<watch::Receiver<SceneView>>,
-) -> Response {
-    upgrade.on_upgrade(move |socket| announce(socket, scene))
+async fn socket(upgrade: WebSocketUpgrade, State(scene): State<SceneState>) -> Response {
+    upgrade
+        .max_message_size(MAX_REQUEST_BYTES)
+        .max_frame_size(MAX_REQUEST_BYTES)
+        .on_upgrade(move |socket| announce(socket, scene.view))
+}
+
+/// The answer to any message: a scene studio takes none. It returns the `request_id`, so that a
+/// client editing a project does not wait for an `ack`.
+fn refusal(message: &str) -> Value {
+    let mut reply = json!({ "type": "error", "code": "scene_mode", "message": NOT_A_PROJECT });
+    let request_id = serde_json::from_str::<Value>(message)
+        .ok()
+        .and_then(|mut message| message.as_object_mut()?.remove("request_id"));
+    if let Some(id) = request_id {
+        reply["request_id"] = id;
+    }
+    reply
 }
 
 /// Tell one page the current view, and then every change.
 async fn announce(mut socket: WebSocket, mut scene: watch::Receiver<SceneView>) {
     scene.mark_changed();
     loop {
-        tokio::select! {
+        let message = tokio::select! {
             changed = scene.changed() => {
                 if changed.is_err() {
                     break;
@@ -224,21 +280,27 @@ async fn announce(mut socket: WebSocket, mut scene: watch::Receiver<SceneView>) 
                 }
                 let mut message = describe(&view);
                 message["type"] = "scene".into();
-                if socket.send(Message::Text(message.to_string().into())).await.is_err() {
-                    break;
-                }
+                message
             }
             incoming = socket.recv() => match incoming {
                 None | Some(Err(_) | Ok(Message::Close(_))) => break,
-                Some(Ok(_)) => {}
+                Some(Ok(Message::Text(text))) => refusal(&text),
+                Some(Ok(_)) => continue,
             },
+        };
+        if socket
+            .send(Message::Text(message.to_string().into()))
+            .await
+            .is_err()
+        {
+            break;
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{is_scene_file, SceneView, SceneWatcher};
+    use super::{SceneView, SceneWatcher};
     use serde_json::json;
     use std::path::{Path, PathBuf};
 
@@ -265,14 +327,6 @@ mod tests {
 
     fn png(view: &SceneView) -> Vec<u8> {
         view.picture.as_ref().expect("a picture").png.clone()
-    }
-
-    #[test]
-    fn scene_files_are_json_files() {
-        assert!(is_scene_file(Path::new("shots/scene.json")));
-        assert!(is_scene_file(Path::new("SCENE.JSON")));
-        assert!(!is_scene_file(Path::new("main.rhai")));
-        assert!(!is_scene_file(Path::new("json")));
     }
 
     #[test]
