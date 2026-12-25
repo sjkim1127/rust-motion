@@ -47,6 +47,9 @@ const POOLED_PRIVATE_SIZES: usize = 2;
 /// triangles still drew memoryless and 98 million failed; the margin is for smaller GPUs.
 const MAX_MEMORYLESS_TRIANGLES: u64 = 2_000_000;
 
+/// The largest texture side of Mac and recent Apple GPUs.
+const MAX_DIMENSION: u32 = 16_384;
+
 /// Metal state of the Scene3D pass, owned by the executor.
 #[derive(Default)]
 pub(super) struct MetalScene3d {
@@ -76,6 +79,12 @@ impl MetalScene3d {
         frame: &Scene3DFrame,
     ) -> Result<(), String> {
         let size = [frame.width, frame.height];
+        if size.iter().any(|&side| side > MAX_DIMENSION) {
+            return Err(format!(
+                "3D viewport of {}x{} pixels exceeds the Metal texture limit of {MAX_DIMENSION}",
+                frame.width, frame.height
+            ));
+        }
         if size.contains(&0)
             || [target.width(), target.height()] != size.map(u64::from)
             || target.pixel_format() != COLOR_FORMAT

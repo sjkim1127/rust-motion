@@ -8440,3 +8440,41 @@ fn nested_groups_place_a_3d_viewport_the_same_on_gpu_and_cpu() {
     assert_eq!(drawn.len(), 60 * 45);
     assert_scene3d_close("nested groups", image.as_raw(), &scene, &cfg);
 }
+
+#[test]
+fn a_viewport_larger_than_the_device_limit_is_an_error() {
+    use crate::scene3d::{frame::Viewport3D, prepare::prepare, Scene3D};
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping Scene3D limit test");
+        return;
+    };
+    let max = gpu.ctx.device.limits().max_texture_dimension_2d;
+    // The limit is checked first, so this target is never drawn into.
+    let target = gpu
+        .ctx
+        .device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: super::types::RENDER_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default());
+    for (width, height) in [(max + 1, 1), (1, max + 1)] {
+        let frame = prepare(&Scene3D::new(), &Viewport3D::full(width, height));
+        let error = gpu
+            .scene3d
+            .draw(&gpu.ctx, &frame, &target)
+            .expect_err("oversized viewport")
+            .to_string();
+        assert!(error.contains("limit"), "{width}x{height}: {error}");
+    }
+}

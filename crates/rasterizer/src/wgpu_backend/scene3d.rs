@@ -212,8 +212,16 @@ fn draw_batch(pass: &mut wgpu::RenderPass<'_>, batch: &Batch3D) {
     );
 }
 
-/// Frame data larger than the device can bind is an error rather than a device panic.
+/// A viewport or frame data larger than the device supports is an error rather than a device
+/// panic.
 fn check_limits(limits: &wgpu::Limits, frame: &Scene3DFrame) -> Result<(), RasterError> {
+    let side = limits.max_texture_dimension_2d;
+    if frame.width > side || frame.height > side {
+        return Err(RasterError::Scene(format!(
+            "3D viewport of {}x{} pixels exceeds the GPU texture limit of {side}",
+            frame.width, frame.height
+        )));
+    }
     let buffer = limits.max_buffer_size;
     let storage = buffer.min(u64::from(limits.max_storage_buffer_binding_size));
     for (what, bytes, max) in [

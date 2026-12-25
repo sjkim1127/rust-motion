@@ -934,3 +934,21 @@ fn frames_with_viewports_match_the_cpu_renderer() {
         1,
     );
 }
+
+#[test]
+fn a_viewport_larger_than_the_device_limit_is_an_error() {
+    let Some(executor) = executor() else {
+        return;
+    };
+    // The limit is checked first, so this target is never drawn into.
+    let target = executor.new_shared_texture(1, 1, COLOR_FORMAT);
+    let cmd = executor.queue.new_command_buffer();
+    for (width, height) in [(MAX_DIMENSION + 1, 1), (1, MAX_DIMENSION + 1)] {
+        let frame = prepare(&Scene3D::new(), &Viewport3D::full(width, height));
+        let error = executor
+            .scene3d
+            .encode_frame(&executor.device, cmd, &target, &frame)
+            .expect_err("oversized viewport");
+        assert!(error.contains("limit"), "{width}x{height}: {error}");
+    }
+}
