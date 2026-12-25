@@ -28,8 +28,11 @@ fn main() {
     )
     .expect("load");
     if std::env::var("NOOP").is_ok() {
-        let noop = wat::parse_str(NOOP).unwrap();
-        let p = Plugin::load(&noop, Limits::default()).unwrap();
+        let p = Plugin::load(
+            include_bytes!("../tests/fixtures/abi/noop.wasm"),
+            Limits::default(),
+        )
+        .unwrap();
         let t = Instant::now();
         p.apply(&s, Rect::new(0, 0, w, h), None, &serde_json::json!({}))
             .unwrap();
@@ -49,11 +52,3 @@ fn main() {
         assert!((out.pixel(1, 1)[0] - (1.0 - 1.0 / 255.0)).abs() < 1e-6);
     }
 }
-
-const NOOP: &str = r#"(module (memory (export "memory") 1) (data (i32.const 16) "{\"id\":\"n\",\"name\":\"n\",\"kind\":\"filter\"}")
-  (func (export "pc_abi_version") (result i32) (i32.const 1))
-  (func (export "pc_manifest") (result i64) (i64.const 0x0000002500000010))
-  (func (export "pc_alloc") (param $n i32) (result i32) (local $old i32)
-    (local.set $old (memory.grow (i32.shr_u (i32.add (local.get $n) (i32.const 65535)) (i32.const 16))))
-    (if (result i32) (i32.eq (local.get $old) (i32.const -1)) (then (i32.const 0)) (else (i32.mul (local.get $old) (i32.const 65536)))))
-  (func (export "pc_filter") (param i32 i32 i32 i32 i32 i32 i32 i32) (result i32) (i32.const 0)))"#;

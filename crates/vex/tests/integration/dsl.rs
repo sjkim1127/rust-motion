@@ -1,7 +1,7 @@
 use rust_motion_vex::error::ErrorCode;
 use rust_motion_vex::{dsl, Easing, KeyframeValue};
 
-const FIXTURE: &str = include_str!("fixtures/logo.vext");
+const FIXTURE: &str = include_str!("../fixtures/logo.vext");
 
 #[test]
 fn fixture_parses_and_canonical_format_is_stable() {

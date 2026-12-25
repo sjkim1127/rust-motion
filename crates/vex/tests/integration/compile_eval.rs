@@ -7,7 +7,7 @@ use rust_motion_vex::{
     compile_scene, dsl, evaluate_frame, Affine2D, Color, Command, Fill, FillRule,
 };
 
-const FIXTURE: &str = include_str!("fixtures/logo.vext");
+const FIXTURE: &str = include_str!("../fixtures/logo.vext");
 
 fn approx(actual: f32, expected: f64) {
     assert!(

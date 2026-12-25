@@ -6,7 +6,7 @@ use rust_motion_vex::error::ErrorCode;
 use rust_motion_vex::{compile_scene, dsl};
 use sha2::{Digest, Sha256};
 
-const FIXTURE: &str = include_str!("fixtures/logo.vext");
+const FIXTURE: &str = include_str!("../fixtures/logo.vext");
 
 fn fixture_lir() -> rust_motion_vex::Lir {
     let scene = dsl::parse(FIXTURE).expect("fixture parses");

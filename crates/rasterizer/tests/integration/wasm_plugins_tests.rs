@@ -3,7 +3,7 @@ use rust_motion_rasterizer::scene::{BlendMode, Color, Scene, SceneFilter, SceneN
 use rust_motion_rasterizer::tiny_skia_backend::TinySkiaBackend;
 use serde_json::json;
 
-const INVERT_WASM: &[u8] = include_bytes!("../../plugins/tests/fixtures/invert.wasm");
+const INVERT_WASM: &[u8] = include_bytes!("../../../plugins/tests/fixtures/invert.wasm");
 
 #[test]
 fn test_wasm_plugin_serde_roundtrip() {
