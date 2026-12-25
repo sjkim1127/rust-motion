@@ -274,12 +274,7 @@ fn render_preview_frame(composition_id: &str, frame: u32) -> anyhow::Result<Vec<
     let frame_cfg = FrameConfig::new(width, height, frame, fps);
     let rgba = backend.render_frame(&scene, &frame_cfg)?;
 
-    let mut png_bytes = Vec::new();
-    image::DynamicImage::ImageRgba8(rgba).write_to(
-        &mut std::io::Cursor::new(&mut png_bytes),
-        image::ImageFormat::Png,
-    )?;
-    Ok(png_bytes)
+    crate::serve::preview_png(rgba)
 }
 
 async fn embedded_studio_html(State(state): State<StudioState>) -> Html<String> {

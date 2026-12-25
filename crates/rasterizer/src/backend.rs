@@ -162,7 +162,24 @@ where
 /// Trait implemented by every rasterizer backend.
 pub trait RasterizerBackend: Send + Sync {
     /// Render a single `Scene` into an `RgbaImage`.
+    ///
+    /// The frame holds premultiplied RGBA8. Use [`crate::demultiply_alpha`] before writing it
+    /// somewhere that takes straight alpha, such as a PNG file or an `ImageData`.
     fn render_frame(&self, scene: &Scene, config: &FrameConfig) -> Result<RgbaImage, RasterError>;
+
+    /// Takes the warnings raised since the last call: things to tell the user about the frames,
+    /// such as a node this backend could only draw a placeholder for.
+    ///
+    /// A warning is held once however many frames raise it. The render functions start a render
+    /// by taking and dropping what is left, and pass the warnings of the render to
+    /// [`crate::RenderControl::with_warnings`] when a callback is set.
+    ///
+    /// Warnings belong to the backend, not to one render. Renders that run at the same time on
+    /// one backend share them, so one can report a warning of another, or lose its own. Where
+    /// that matters, give each concurrent render its own backend.
+    fn take_warnings(&self) -> Vec<String> {
+        Vec::new()
+    }
 
     /// Describe the execution environment used by this backend.
     fn capabilities(&self) -> BackendCapabilities {
@@ -177,6 +194,15 @@ pub trait RasterizerBackend: Send + Sync {
     /// Return cumulative backend counters for engine-level diagnostics.
     fn render_stats(&self) -> BackendRenderStats {
         BackendRenderStats::default()
+    }
+
+    /// Why the latest frame counted in [`BackendRenderStats::cpu_fallback_frames`] was drawn on
+    /// the CPU, for backends that know it.
+    ///
+    /// The render functions put it in [`crate::RenderDiagnostics::fallback_reason`] when the
+    /// render had such a frame.
+    fn last_cpu_fallback_reason(&self) -> Option<String> {
+        None
     }
 
     /// Whether this backend provides an internal pipelined streaming implementation

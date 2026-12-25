@@ -9,14 +9,16 @@ impl Project {
         &self,
         base_dir: impl AsRef<std::path::Path>,
     ) -> Result<(), ProjectError> {
-        let base_dir =
-            base_dir
-                .as_ref()
-                .canonicalize()
-                .map_err(|error| ProjectError::AssetRead {
-                    asset: "<project>".into(),
-                    reason: error.to_string(),
-                })?;
+        // `Path::parent` of a bare file name is empty and stands for the current directory,
+        // which `canonicalize` does not accept.
+        let base_dir = Some(base_dir.as_ref())
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .canonicalize()
+            .map_err(|error| ProjectError::AssetRead {
+                asset: "<project>".into(),
+                reason: error.to_string(),
+            })?;
         for asset in &self.assets {
             if asset.path.contains("://") || asset.path.starts_with("data:") {
                 continue;

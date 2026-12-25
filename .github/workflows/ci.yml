@@ -189,8 +189,9 @@ jobs:
         run: 'cargo test --locked -p rust-motion-rasterizer --features gpu --lib -- wgpu_backend::error_tests ${{ runner.os == ''Windows'' && ''--test-threads=1'' || '''' }}'
 
       # On macOS the matrix features include `metal`, which adds the Metal comparison.
+      # shader_contract checks that the CPU's WGSL validator accepts what the GPU pipeline does.
       - name: CPU/GPU parity and differential tests
-        run: cargo test --locked -p rust-motion-rasterizer --features ${{ matrix.features }} --test gpu_cpu_parity --test differential_backends -- --nocapture
+        run: cargo test --locked -p rust-motion-rasterizer --features ${{ matrix.features }} --test gpu_cpu_parity --test differential_backends --test shader_contract -- --nocapture
 
       - name: Work the GPU cannot take
         run: cargo test --locked -p rust-motion-rasterizer --features ${{ matrix.features }} --test gpu_errors

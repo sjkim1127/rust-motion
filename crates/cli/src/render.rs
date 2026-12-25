@@ -30,6 +30,48 @@ pub(crate) fn native_image_cache_bytes() -> Option<usize> {
         .filter(|value| *value > 0)
 }
 
+/// The props a render passes to its composition: the `--props` file, or an empty object.
+pub(crate) fn load_props(path: Option<&std::path::Path>) -> anyhow::Result<serde_json::Value> {
+    let Some(path) = path else {
+        return Ok(serde_json::Value::Object(Default::default()));
+    };
+    let json = fs::read_to_string(path)
+        .map_err(|error| anyhow::anyhow!("Failed to read props file: {error}"))?;
+    serde_json::from_str(&json)
+        .map_err(|error| anyhow::anyhow!("Invalid props JSON in {}: {error}", path.display()))
+}
+
+/// The `--script` composition of a request, sandboxed as a render of it is.
+#[cfg(feature = "rhai")]
+pub(crate) fn load_script_composition(
+    request: &RenderRequest,
+) -> Result<Option<RhaiComposition>, crate::composition::CompositionError> {
+    let composition = request
+        .script
+        .as_deref()
+        .map(RhaiComposition::from_file)
+        .transpose()?;
+    Ok(composition
+        .map(|composition| composition.with_security_policy(request.effective_security_policy())))
+}
+
+/// The registry that renders the clips of a project's timeline.
+pub(crate) fn project_timeline_registry(
+    project: &Project,
+) -> Result<CompositionRegistry, crate::composition::CompositionRegistryError> {
+    let mut registry = CompositionRegistry::new();
+    registry.register(ProjectTimelineComposition {
+        id: project.composition.clone(),
+        clips: project
+            .tracks
+            .iter()
+            .flat_map(|track| track.clips.iter().cloned())
+            .collect(),
+        registry: built_in_registry(),
+    })?;
+    Ok(registry)
+}
+
 /// Execute a render using the compositions shipped with the standalone CLI.
 pub async fn execute_render_command(request: &RenderRequest) -> anyhow::Result<()> {
     let registry = built_in_registry();
@@ -73,16 +115,7 @@ pub async fn execute_project_render_command_with_control(
         )
         .await;
     }
-    let mut registry = CompositionRegistry::new();
-    registry.register(ProjectTimelineComposition {
-        id: project.composition.clone(),
-        clips: project
-            .tracks
-            .iter()
-            .flat_map(|track| track.clips.iter().cloned())
-            .collect(),
-        registry: built_in_registry(),
-    })?;
+    let registry = project_timeline_registry(project)?;
     execute_render_command_with_registry_and_time_events_and_control(
         request,
         &registry,
@@ -148,28 +181,8 @@ fn prefer_gpu(
 }
 
 #[cfg(feature = "gpu")]
-fn report_gpu_fallback_diagnostics(
-    rasterizer: &rust_motion_rasterizer::WgpuBackend,
-    control: &rust_motion_rasterizer::RenderControl,
-) {
+fn warn_about_gpu_fallback(rasterizer: &rust_motion_rasterizer::WgpuBackend) {
     let stats = rasterizer.render_stats();
-    control.report_diagnostics(rust_motion_rasterizer::RenderDiagnostics {
-        backend: "gpu",
-        gpu_frames: stats.gpu_frames,
-        cpu_fallback_frames: stats.cpu_fallback_frames,
-        fallback_reason: rasterizer.last_cpu_fallback_reason(),
-        elapsed_ms: 0.0,
-        encoded_frames: 0,
-        output_width: 0,
-        output_height: 0,
-        fps: 0.0,
-        texture_cache_hits: stats.texture_cache_hits,
-        texture_cache_misses: stats.texture_cache_misses,
-        video_decode_ms: 0.0,
-        texture_upload_ms: 0.0,
-        gpu_submit_readback_ms: 0.0,
-        browser_frame_ms: 0.0,
-    });
     if stats.cpu_fallback_frames > 0 {
         tracing::warn!(
             gpu_frames = stats.gpu_frames,
@@ -248,6 +261,16 @@ async fn render_request(
     gpu_failure: Option<String>,
 ) -> anyhow::Result<()> {
     let render_started = std::time::Instant::now();
+    let warnings = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let control = {
+        let warnings = std::sync::Arc::clone(&warnings);
+        control.with_warnings(move |warning| {
+            warnings
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(warning.to_string());
+        })
+    };
     validate_composition_source(request.composition.as_deref(), request.script.as_ref())?;
     validate_render_params_for_codec(
         request.composition.as_deref().unwrap_or("RhaiScript"),
@@ -271,15 +294,7 @@ async fn render_request(
         }
     }
 
-    let props = match &request.props {
-        Some(path) => {
-            let json = fs::read_to_string(path)?;
-            serde_json::from_str(&json).map_err(|error| {
-                anyhow::anyhow!("Invalid props JSON in {}: {error}", path.display())
-            })?
-        }
-        None => serde_json::Value::Object(Default::default()),
-    };
+    let props = load_props(request.props.as_deref())?;
     let context = NativeCompositionContext {
         width: request.width,
         height: request.height,
@@ -289,12 +304,7 @@ async fn render_request(
 
     let security_policy = request.effective_security_policy();
     #[cfg(feature = "rhai")]
-    let script_composition = request
-        .script
-        .as_deref()
-        .map(RhaiComposition::from_file)
-        .transpose()?
-        .map(|composition| composition.with_security_policy(security_policy.clone()));
+    let script_composition = load_script_composition(request)?;
 
     let effective_backend = resolve_hybrid_backend(
         request.backend,
@@ -755,7 +765,7 @@ async fn render_request(
                                 prepared.render(frame)
                             },
                         )?;
-                        report_gpu_fallback_diagnostics(&rasterizer, &control);
+                        warn_about_gpu_fallback(&rasterizer);
                     } else {
                         let first_scene = std::sync::Arc::clone(&first_scene_cache);
                         let pipe_config = PipeConfig::new(
@@ -936,6 +946,7 @@ async fn render_request(
             "effective_backend": format!("{effective_backend:?}").to_ascii_lowercase(),
             "backend_fallback_reason": backend_fallback_reason,
             "strict_gpu": control.strict_gpu(),
+            "warnings": *warnings.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
         });
         #[cfg(feature = "gpu")]
         if let (Some(gpu), Some(map)) = (gpu_report, json_obj.as_object_mut()) {

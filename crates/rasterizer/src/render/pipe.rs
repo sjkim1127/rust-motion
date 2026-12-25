@@ -41,6 +41,8 @@ where
     F: Fn(u32) -> Result<Scene, E> + Send + Sync,
     E: std::fmt::Display + Send,
 {
+    let started = Instant::now();
+    let backend_stats_before = backend.render_stats();
     let parent = config
         .output
         .parent()
@@ -65,7 +67,7 @@ where
     let mut temporary_config = config.clone();
     temporary_config.output = temporary_output.path().to_path_buf();
 
-    render_pipe_to_path(backend, &temporary_config, scene_fn)?;
+    let output_size = render_pipe_to_path(backend, &temporary_config, started, scene_fn)?;
 
     if let Ok(metadata) = std::fs::metadata(&config.output) {
         temporary_output
@@ -87,24 +89,35 @@ where
             config.output.display()
         ))
     })?;
+    // Only now is there an output to report.
+    config.control.report_completion(
+        backend,
+        backend_stats_before,
+        started,
+        config.duration_in_frames,
+        output_size,
+        // Every sink plays the frames it gets at this rate.
+        config.fps / f64::from(config.frame_step.max(1)),
+    );
+    config.control.report_warnings(backend);
     Ok(())
 }
 
+/// Renders the video to `config.output` and returns its width and height.
 fn render_pipe_to_path<F, B, E>(
     backend: &B,
     config: &PipeConfig,
+    started: Instant,
     scene_fn: F,
-) -> Result<(), RasterError>
+) -> Result<(u32, u32), RasterError>
 where
     B: RasterizerBackend + Send + Sync,
     F: Fn(u32) -> Result<Scene, E> + Send + Sync,
     E: std::fmt::Display + Send,
 {
     let (output_width, output_height) = config.output_dimensions()?;
-    let fps = config.fps;
-    let total = config.duration_in_frames;
-    let started = Instant::now();
-    let backend_stats_before = backend.render_stats();
+    // Warnings of earlier renders, so that this one raises its own.
+    backend.take_warnings();
 
     validate_pipe_config(config)?;
     config.control.check(started)?;
@@ -169,33 +182,7 @@ where
         }
     }
 
-    let capabilities = backend.capabilities();
-    let backend_stats = backend.render_stats().delta_since(backend_stats_before);
-    config.control.report_diagnostics(RenderDiagnostics {
-        backend: if capabilities.browser_runtime {
-            "browser"
-        } else if capabilities.gpu_accelerated {
-            "gpu"
-        } else {
-            "native"
-        },
-        gpu_frames: backend_stats.gpu_frames,
-        cpu_fallback_frames: backend_stats.cpu_fallback_frames,
-        fallback_reason: None,
-        elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
-        encoded_frames: total,
-        output_width,
-        output_height,
-        fps,
-        texture_cache_hits: backend_stats.texture_cache_hits,
-        texture_cache_misses: backend_stats.texture_cache_misses,
-        video_decode_ms: backend_stats.video_decode_ns as f64 / 1_000_000.0,
-        texture_upload_ms: backend_stats.texture_upload_ns as f64 / 1_000_000.0,
-        gpu_submit_readback_ms: backend_stats.gpu_submit_readback_ns as f64 / 1_000_000.0,
-        browser_frame_ms: backend_stats.browser_frame_ns as f64 / 1_000_000.0,
-    });
-
-    Ok(())
+    Ok((output_width, output_height))
 }
 
 pub(super) fn render_frames_into_sink<F, B, E, S>(

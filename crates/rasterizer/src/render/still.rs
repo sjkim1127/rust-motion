@@ -70,13 +70,16 @@ where
 {
     let started = Instant::now();
     control.check(started)?;
+    let stats_before = backend.render_stats();
+    // Warnings of earlier renders, so that this one raises its own.
+    backend.take_warnings();
     let scene = scene_fn(frame).map_err(|error| RasterError::Frame {
         frame,
         reason: error.to_string(),
     })?;
     let image = backend.render_frame(&scene, &FrameConfig::new(width, height, frame, fps))?;
     let (output_width, output_height) = scaled_dimensions(width, height, scale)?;
-    let image = if (output_width, output_height) == (width, height) {
+    let mut image = if (output_width, output_height) == (width, height) {
         image
     } else {
         image::imageops::resize(
@@ -87,6 +90,11 @@ where
         )
     };
     control.check(started)?;
+    // PNG and WebP store straight alpha. JPEG has none: the premultiplied colour channels are
+    // the frame over black.
+    if format != StillImageFormat::Jpeg {
+        crate::demultiply_alpha(&mut image);
+    }
     match format {
         StillImageFormat::Png => image
             .save_with_format(output, image::ImageFormat::Png)
@@ -106,5 +114,14 @@ where
             frame,
         });
     }
+    control.report_completion(
+        backend,
+        stats_before,
+        started,
+        1,
+        (output_width, output_height),
+        fps,
+    );
+    control.report_warnings(backend);
     Ok(())
 }

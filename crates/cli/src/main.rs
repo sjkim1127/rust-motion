@@ -1,8 +1,9 @@
-use clap::Parser;
+use clap::{Args as _, CommandFactory as _, FromArgMatches as _};
 use rust_motion_cli::{
     default_render_control, execute_render_command_with_control, run_doctor, run_inspect_backends,
-    run_inspect_codecs, run_inspect_compositions, run_validate, serve::ServeConfig, Cli, Commands,
-    RenderRequest, EXIT_MISSING_DEPENDENCY, EXIT_TIMEOUT_OR_CANCELLED, EXIT_VALIDATION_ERROR,
+    run_inspect_codecs, run_inspect_compositions, run_validate_with_options, serve::ServeConfig,
+    Cli, Commands, RenderRequest, ValidateOptions, EXIT_MISSING_DEPENDENCY,
+    EXIT_TIMEOUT_OR_CANCELLED, EXIT_VALIDATION_ERROR,
 };
 use std::time::Instant;
 
@@ -20,6 +21,60 @@ fn project_codec(output: &std::path::Path) -> anyhow::Result<rust_motion_cli::Re
     }
 }
 
+// The inputs `validate` evaluates a script or composition with (size, frame rate, length and
+// sandbox), taken and defaulted as `render` takes them.
+#[derive(Debug, clap::Args)]
+struct ValidateArgs {
+    /// Render width.
+    #[arg(long, default_value_t = ValidateOptions::default().width, conflicts_with = "project")]
+    width: u32,
+
+    /// Render height.
+    #[arg(long, default_value_t = ValidateOptions::default().height, conflicts_with = "project")]
+    height: u32,
+
+    /// Frames per second.
+    #[arg(long, default_value_t = ValidateOptions::default().fps, conflicts_with = "project")]
+    fps: f64,
+
+    /// Duration in frames.
+    #[arg(long, default_value_t = ValidateOptions::default().duration, conflicts_with = "project")]
+    duration: u32,
+
+    /// Allowed root directory for media assets. May be repeated (alias: --media-root).
+    #[arg(
+        long = "sandbox-root",
+        alias = "media-root",
+        value_name = "DIR",
+        conflicts_with = "project"
+    )]
+    sandbox_roots: Vec<std::path::PathBuf>,
+
+    /// Run in permissive mode without sandbox jail (unrestricted filesystem access).
+    #[arg(long, default_value_t = false, conflicts_with = "project")]
+    permissive: bool,
+}
+
+/// Parses the command line. The options of `validate` are added here because
+/// `Commands::Validate` cannot gain fields without breaking the callers that build it.
+fn parse_cli() -> (Cli, ValidateOptions) {
+    let matches = Cli::command()
+        .mut_subcommand("validate", ValidateArgs::augment_args)
+        .get_matches();
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    let mut options = ValidateOptions::default();
+    if let Some(matches) = matches.subcommand_matches("validate") {
+        let args = ValidateArgs::from_arg_matches(matches).unwrap_or_else(|error| error.exit());
+        options.width = args.width;
+        options.height = args.height;
+        options.fps = args.fps;
+        options.duration = args.duration;
+        options.sandbox_roots = args.sandbox_roots;
+        options.permissive = args.permissive;
+    }
+    (cli, options)
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -27,7 +82,7 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter("info,rust_motion_renderer=debug,rust_motion_rasterizer=debug")
         .init();
 
-    let mut cli = Cli::parse();
+    let (mut cli, validate_options) = parse_cli();
     if std::env::var("RUST_MOTION_JSON")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false)
@@ -622,11 +677,12 @@ async fn main() -> anyhow::Result<()> {
             script,
             props,
         } => {
-            let report = run_validate(
+            let report = run_validate_with_options(
                 project.as_deref(),
                 composition.as_deref(),
                 script.as_deref(),
                 props.as_deref(),
+                &validate_options,
             );
             if cli.json || std::env::var_os("RUST_MOTION_JSON").is_some() {
                 println!("{}", serde_json::to_string_pretty(&report)?);
