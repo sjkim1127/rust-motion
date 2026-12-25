@@ -4,7 +4,7 @@
 
 ### Breaking changes
 
-- **3D viewports use physically based shading**: `Scene3D` content looks different. The CPU reference renderer resolves visibility with a depth buffer and 4× MSAA instead of drawing whole faces from back to front, shades every pixel with a GGX metallic/roughness model plus emissive light instead of one flat colour per face, clips faces at the near plane instead of dropping them, and draws shadows for lights with `casts_shadows`. Unlit materials cast no shadows, `MatCap` materials draw as a matte tint, wireframes are unlit, and a viewport no longer draws outside its rectangle. Planes, spheres, cylinders and tori have at most 1,024 segments in each direction. See [3D scene rendering](docs/user-guide/scene3d-rendering.md) and [ADR 0010](docs/adr/0010-scene3d-reference-rasterizer.md).
+- **3D viewports use physically based shading**: `Scene3D` content looks different. The CPU reference renderer resolves visibility with a depth buffer and 4× MSAA instead of drawing whole faces from back to front, shades every pixel with a GGX metallic/roughness model plus emissive light instead of one flat colour per face, clips faces at the near plane instead of dropping them, and draws shadows for lights with `casts_shadows`. Unlit materials cast no shadows, `MatCap` materials draw as a matte tint, wireframes are unlit, and a viewport no longer draws outside its rectangle. Planes, spheres, cylinders and tori have at most 1,024 segments in each direction. See [3D scene rendering](docs/user-guide/scene3d-rendering.md) and [ADR 0012](docs/adr/0012-scene3d-reference-rasterizer.md).
 
 ### Added
 
