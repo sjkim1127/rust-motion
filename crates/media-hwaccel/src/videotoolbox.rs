@@ -170,6 +170,9 @@ extern "C" {
     static kCVImageBufferColorPrimaries_ITU_R_2020: CFStringRef;
     static kCVImageBufferColorPrimaries_SMPTE_C: CFStringRef;
     static kCVImageBufferTransferFunction_ITU_R_709_2: CFStringRef;
+    static kCVImageBufferTransferFunction_sRGB: CFStringRef;
+    static kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ: CFStringRef;
+    static kCVImageBufferTransferFunction_ITU_R_2100_HLG: CFStringRef;
     static kCVImageBufferYCbCrMatrix_ITU_R_709_2: CFStringRef;
     static kCVImageBufferYCbCrMatrix_ITU_R_601_4: CFStringRef;
     static kCVImageBufferYCbCrMatrix_ITU_R_2020: CFStringRef;
@@ -762,12 +765,7 @@ impl VtEncoder {
                 MatrixCoefficients::Bt601 => kCVImageBufferYCbCrMatrix_ITU_R_601_4,
                 _ => kCVImageBufferYCbCrMatrix_ITU_R_709_2,
             };
-            let transfer = match config.color.transfer {
-                TransferCharacteristics::Bt709 | TransferCharacteristics::Srgb => {
-                    kCVImageBufferTransferFunction_ITU_R_709_2
-                }
-                _ => kCVImageBufferTransferFunction_ITU_R_709_2,
-            };
+            let transfer = transfer_function_key(config.color.transfer);
             let _ =
                 VTSessionSetProperty(session, kVTCompressionPropertyKey_ColorPrimaries, primaries);
             let _ = VTSessionSetProperty(
@@ -1055,6 +1053,41 @@ impl VtEncoder {
         let w = self.width as usize;
         let h = self.height as usize;
 
+        // Validate caller-supplied CPU plane lengths and strides before locking the pixel buffer
+        // so malformed inputs never panic or skip CVPixelBufferUnlockBaseAddress.
+        match &frame.buffer {
+            VideoFrameBuffer::CpuRgba(rgba) => {
+                let expected = w
+                    .checked_mul(h)
+                    .and_then(|px| px.checked_mul(4))
+                    .ok_or_else(|| {
+                        MediaError::InvalidConfig("RGBA frame dimensions overflow".into())
+                    })?;
+                if rgba.len() < expected {
+                    return Err(MediaError::InvalidConfig(
+                        "RGBA frame buffer smaller than configured dimensions".into(),
+                    ));
+                }
+            }
+            VideoFrameBuffer::CpuYuv420 {
+                y: y_plane,
+                u: u_plane,
+                v: v_plane,
+                y_stride,
+                uv_stride,
+            } => {
+                validate_yuv420_planes(
+                    w,
+                    h,
+                    y_plane.len(),
+                    u_plane.len(),
+                    v_plane.len(),
+                    *y_stride,
+                    *uv_stride,
+                )?;
+            }
+        }
+
         // SAFETY: Lock pixel buffer base address exclusively for CPU write, then always unlock.
         unsafe {
             let lock_rc = CVPixelBufferLockBaseAddress(pb, 0);
@@ -1075,13 +1108,6 @@ impl VtEncoder {
 
             match &frame.buffer {
                 VideoFrameBuffer::CpuRgba(rgba) => {
-                    let expected = w * h * 4;
-                    if rgba.len() < expected {
-                        CVPixelBufferUnlockBaseAddress(pb, 0);
-                        return Err(MediaError::InvalidConfig(
-                            "RGBA frame buffer smaller than configured dimensions".into(),
-                        ));
-                    }
                     copy_rgba_to_bgra(rgba, dst, w, h, bpr);
                 }
                 VideoFrameBuffer::CpuYuv420 {
@@ -1163,6 +1189,9 @@ impl Drop for VtEncoder {
     }
 }
 
+// SAFETY: Called by VideoToolbox with the `output_callback_ref_con` passed to
+// `VTCompressionSessionCreate` (a `Box<Mutex<EncodeOutputState>>` kept alive until after
+// `VTCompressionSessionInvalidate` returns) and a valid `sample_buffer` for the callback duration.
 unsafe extern "C" fn vt_compression_output_callback(
     output_callback_ref_con: *mut c_void,
     _source_frame_refcon: *mut c_void,
@@ -1173,6 +1202,7 @@ unsafe extern "C" fn vt_compression_output_callback(
     if output_callback_ref_con.is_null() {
         return;
     }
+    // SAFETY: Non-null refcon points to the live `Mutex<EncodeOutputState>` owned by `VtEncoder`.
     let state_mutex = &*(output_callback_ref_con as *const Mutex<EncodeOutputState>);
     let Ok(mut state) = state_mutex.lock() else {
         return;
@@ -1199,9 +1229,12 @@ unsafe extern "C" fn vt_compression_output_callback(
                 if let Ok(key) = cf_string(state.atom_name) {
                     let atom_data = CFDictionaryGetValue(atoms, key.as_ptr());
                     if !atom_data.is_null() {
-                        let len = CFDataGetLength(atom_data) as usize;
+                        let raw_len = CFDataGetLength(atom_data);
                         let ptr = CFDataGetBytePtr(atom_data);
-                        if len > 0 && !ptr.is_null() {
+                        if raw_len > 0 && !ptr.is_null() {
+                            let len = raw_len as usize;
+                            // SAFETY: `raw_len > 0` checked before casting signed `CFIndex`;
+                            // `ptr` is non-null and valid for `len` bytes while `sample_buffer` lives.
                             state.codec_config = std::slice::from_raw_parts(ptr, len).to_vec();
                         }
                     }
@@ -1493,6 +1526,9 @@ impl Drop for VtDecoder {
     }
 }
 
+// SAFETY: Called by VideoToolbox with the `decompression_output_ref_con` passed to
+// `VTDecompressionSessionCreate` (a `Box<Mutex<DecodeOutputState>>` kept alive until after
+// `VTDecompressionSessionInvalidate` returns) and a valid `image_buffer` for the callback duration.
 unsafe extern "C" fn vt_decompression_output_callback(
     decompression_output_ref_con: *mut c_void,
     _source_frame_ref_con: *mut c_void,
@@ -1505,6 +1541,7 @@ unsafe extern "C" fn vt_decompression_output_callback(
     if decompression_output_ref_con.is_null() {
         return;
     }
+    // SAFETY: Non-null refcon points to the live `Mutex<DecodeOutputState>` owned by `VtDecoder`.
     let state_mutex = &*(decompression_output_ref_con as *const Mutex<DecodeOutputState>);
     let Ok(mut state) = state_mutex.lock() else {
         return;
@@ -1534,6 +1571,8 @@ unsafe extern "C" fn vt_decompression_output_callback(
     let base = CVPixelBufferGetBaseAddress(image_buffer) as *const u8;
 
     let frame_result = if !base.is_null() && w > 0 && h > 0 && bpr >= w * 4 {
+        // SAFETY: `image_buffer` is locked read-only above, `base` is non-null, and CoreVideo
+        // guarantees at least `bpr * h` readable bytes while locked.
         let src = std::slice::from_raw_parts(base, bpr * h);
         let mut rgba = vec![0u8; w * h * 4];
         for y in 0..h {
@@ -1935,9 +1974,104 @@ fn copy_rgba_to_bgra(rgba: &[u8], dst: &mut [u8], w: usize, h: usize, bpr: usize
     }
 }
 
+// SAFETY: CoreVideo framework `kCVImageBufferTransferFunction_*` symbols are valid static
+// `CFStringRef` constants for the lifetime of the process.
+unsafe fn transfer_function_key(transfer: TransferCharacteristics) -> CFStringRef {
+    match transfer {
+        TransferCharacteristics::Srgb => kCVImageBufferTransferFunction_sRGB,
+        TransferCharacteristics::Pq => kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ,
+        TransferCharacteristics::Hlg => kCVImageBufferTransferFunction_ITU_R_2100_HLG,
+        TransferCharacteristics::Bt709 | TransferCharacteristics::Unspecified => {
+            kCVImageBufferTransferFunction_ITU_R_709_2
+        }
+    }
+}
+
+fn validate_yuv420_planes(
+    w: usize,
+    h: usize,
+    y_len: usize,
+    u_len: usize,
+    v_len: usize,
+    y_stride: usize,
+    uv_stride: usize,
+) -> Result<(), MediaError> {
+    if w == 0 || h == 0 {
+        return Ok(());
+    }
+    let cw = w.div_ceil(2);
+    let ch = h.div_ceil(2);
+    if y_stride < w {
+        return Err(MediaError::InvalidConfig(format!(
+            "YUV420 y_stride ({y_stride}) smaller than width ({w})"
+        )));
+    }
+    if uv_stride < cw {
+        return Err(MediaError::InvalidConfig(format!(
+            "YUV420 uv_stride ({uv_stride}) smaller than chroma width ({cw})"
+        )));
+    }
+    let y_required = (h - 1)
+        .checked_mul(y_stride)
+        .and_then(|o| o.checked_add(w))
+        .ok_or_else(|| MediaError::InvalidConfig("YUV420 Y plane size overflow".into()))?;
+    let uv_required = (ch - 1)
+        .checked_mul(uv_stride)
+        .and_then(|o| o.checked_add(cw))
+        .ok_or_else(|| MediaError::InvalidConfig("YUV420 UV plane size overflow".into()))?;
+    if y_len < y_required {
+        return Err(MediaError::InvalidConfig(format!(
+            "YUV420 Y plane too small: got {y_len}, need at least {y_required}"
+        )));
+    }
+    if u_len < uv_required || v_len < uv_required {
+        return Err(MediaError::InvalidConfig(format!(
+            "YUV420 chroma plane too small: got (u={u_len}, v={v_len}), need at least {uv_required}"
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod swizzle_tests {
     use super::*;
+
+    #[test]
+    fn validate_yuv420_planes_accepts_exact_and_rejects_undersized_or_bad_strides() {
+        // Exact 5x3 frame: chroma is 3x2.
+        assert!(validate_yuv420_planes(5, 3, 2 * 5 + 5, 3 + 3, 3 + 3, 5, 3).is_ok());
+        // Zero dimensions require no bytes.
+        assert!(validate_yuv420_planes(0, 0, 0, 0, 0, 0, 0).is_ok());
+        // Stride too narrow.
+        assert!(validate_yuv420_planes(5, 3, 100, 100, 100, 4, 3).is_err());
+        assert!(validate_yuv420_planes(5, 3, 100, 100, 100, 5, 2).is_err());
+        // Plane buffers too short.
+        assert!(validate_yuv420_planes(5, 3, 14, 6, 6, 5, 3).is_err());
+        assert!(validate_yuv420_planes(5, 3, 15, 5, 6, 5, 3).is_err());
+        assert!(validate_yuv420_planes(5, 3, 15, 6, 5, 5, 3).is_err());
+        // Overflow in stride * height.
+        assert!(validate_yuv420_planes(4, 4, 100, 100, 100, usize::MAX, 2).is_err());
+    }
+
+    #[test]
+    fn transfer_function_key_distinguishes_srgb_pq_hlg_and_bt709() {
+        // SAFETY: Reads CoreVideo static CFStringRef symbols for pointer identity comparison.
+        unsafe {
+            let bt709 = transfer_function_key(TransferCharacteristics::Bt709);
+            let unspec = transfer_function_key(TransferCharacteristics::Unspecified);
+            let srgb = transfer_function_key(TransferCharacteristics::Srgb);
+            let pq = transfer_function_key(TransferCharacteristics::Pq);
+            let hlg = transfer_function_key(TransferCharacteristics::Hlg);
+
+            assert_eq!(bt709, unspec);
+            assert_eq!(srgb, kCVImageBufferTransferFunction_sRGB);
+            assert_eq!(pq, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ);
+            assert_eq!(hlg, kCVImageBufferTransferFunction_ITU_R_2100_HLG);
+            assert_ne!(pq, bt709);
+            assert_ne!(hlg, bt709);
+            assert_ne!(pq, hlg);
+        }
+    }
 
     #[test]
     fn copy_rgba_to_bgra_matches_scalar_for_opaque_translucent_and_odd_widths() {
