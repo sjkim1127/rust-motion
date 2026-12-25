@@ -432,14 +432,8 @@ fn parse(json_str: &str, bin_buffer: Option<&[u8]>, parts: Parts) -> Result<Gltf
         let mut max_time = 0.0f32;
 
         for ch in &anim_def.channels {
-            let Some(target_node) = ch.target.node else {
+            let Some((target_node, property)) = animated(ch) else {
                 continue;
-            };
-            let property = match ch.target.path.as_str() {
-                "translation" => AnimationProperty::Translation,
-                "rotation" => AnimationProperty::Rotation,
-                "scale" => AnimationProperty::Scale,
-                _ => continue,
             };
 
             let Some(sampler) = anim_def.samplers.get(ch.sampler) else {
@@ -673,6 +667,18 @@ impl GltfModel {
     }
 }
 
+/// The node and the property that a channel animates; `None` for a channel that is not decoded,
+/// such as one of morph target weights.
+fn animated(channel: &GltfAnimChannelDef) -> Option<(usize, AnimationProperty)> {
+    let property = match channel.target.path.as_str() {
+        "translation" => AnimationProperty::Translation,
+        "rotation" => AnimationProperty::Rotation,
+        "scale" => AnimationProperty::Scale,
+        _ => return None,
+    };
+    Some((channel.target.node?, property))
+}
+
 /// The bytes that the channels of all the animations would decode to. It is worked out from the
 /// accessor counts before any channel is read, so that neither the memory nor the time it takes to
 /// refuse a model grows with them, and a channel that turns out to be broken costs like any other.
@@ -701,6 +707,7 @@ fn keyframe_bytes(root: &GltfRoot, buffers: &[Cow<'_, [u8]>]) -> usize {
             animation
                 .channels
                 .iter()
+                .filter(|channel| animated(channel).is_some())
                 .map(move |channel| channel_bytes(animation, channel))
         })
         .fold(0, usize::saturating_add)
@@ -1364,7 +1371,7 @@ mod tests {
 
     /// A 2 MB model whose `channels` read the same 100,000 keys, from the values of the accessor
     /// `output`: accessor 2 holds them all, accessor 3 claims twice as many as there are.
-    fn channels_of_the_same_keys(channels: usize, output: usize) -> Vec<u8> {
+    fn channels_of_the_same_keys(channels: usize, output: usize, path: &str) -> Vec<u8> {
         const KEYS: usize = 100_000;
         let mut bin = floats(&TRIANGLE);
         bin.resize(36 + KEYS * 16, 0);
@@ -1380,8 +1387,7 @@ mod tests {
             { "bufferView": 1, "componentType": 5126, "count": KEYS * 2, "type": "VEC4" }
         ]);
         json["nodes"] = serde_json::json!([{}]);
-        let channel =
-            serde_json::json!({ "sampler": 0, "target": { "node": 0, "path": "rotation" } });
+        let channel = serde_json::json!({ "sampler": 0, "target": { "node": 0, "path": path } });
         json["animations"] = serde_json::json!([{
             "samplers": [{ "input": 1, "output": output }],
             "channels": vec![channel; channels]
@@ -1392,7 +1398,7 @@ mod tests {
     #[test]
     fn keyframes_decoded_over_and_over_are_refused() {
         // 280 MB once decoded.
-        let error = refusal(&channels_of_the_same_keys(140, 2));
+        let error = refusal(&channels_of_the_same_keys(140, 2, "rotation"));
 
         assert!(error.contains("keyframe"), "{error}");
     }
@@ -1401,14 +1407,24 @@ mod tests {
     fn keyframes_of_a_channel_that_is_then_dropped_count_too() {
         // The values cannot be read, so the channel would be left out, but only after its key
         // times had been decoded: 280 MB of them over 700 channels.
-        let error = refusal(&channels_of_the_same_keys(700, 3));
+        let error = refusal(&channels_of_the_same_keys(700, 3, "rotation"));
 
         assert!(error.contains("keyframe"), "{error}");
     }
 
     #[test]
+    fn keyframes_of_channels_that_are_not_decoded_do_not_count() {
+        // Morph target weights are not played, however many keys they have.
+        let file = channels_of_the_same_keys(700, 2, "weights");
+
+        let model = parse_glb(&file).expect("the model");
+
+        assert!(model.animations[0].channels.is_empty());
+    }
+
+    #[test]
     fn a_still_mesh_does_not_decode_the_animations() {
-        let file = channels_of_the_same_keys(140, 2);
+        let file = channels_of_the_same_keys(140, 2, "rotation");
 
         // Decoding them would be refused, as above.
         let mesh = crate::scene3d::document::gltf_mesh_from_bytes(&file).expect("the mesh");
