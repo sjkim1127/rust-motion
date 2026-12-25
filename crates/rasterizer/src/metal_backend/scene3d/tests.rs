@@ -1079,3 +1079,24 @@ fn viewports_of_non_finite_opacity_match_the_cpu_renderer() {
         );
     }
 }
+
+#[test]
+fn a_frame_larger_than_the_device_limit_is_an_error() {
+    let Some(executor) = executor() else {
+        return;
+    };
+    let fill = || rect(0.0, 0.0, 8.0, 8.0, Color::WHITE);
+    let viewport = || viewport_node(0.0, 0.0, Scene3D::new(), 1.0);
+    for (width, height) in [(MAX_DIMENSION + 1, 8), (8, MAX_DIMENSION + 1)] {
+        for (name, node) in [("rectangle", fill()), ("viewport", viewport())] {
+            let config = FrameConfig::new(width, height, 0, 30.0);
+            let error = executor
+                .render_frame(&Scene { nodes: vec![node] }, &config)
+                .expect_err("oversized frame");
+            assert!(
+                error.to_string().contains("limit"),
+                "{name} at {width}x{height}: {error}"
+            );
+        }
+    }
+}

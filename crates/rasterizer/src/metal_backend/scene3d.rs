@@ -48,7 +48,7 @@ const POOLED_PRIVATE_SIZES: usize = 2;
 const MAX_MEMORYLESS_TRIANGLES: u64 = 2_000_000;
 
 /// The largest texture side of Mac and recent Apple GPUs.
-const MAX_DIMENSION: u32 = 16_384;
+pub(super) const MAX_DIMENSION: u32 = 16_384;
 
 /// Metal state of the Scene3D pass, owned by the executor.
 #[derive(Default)]

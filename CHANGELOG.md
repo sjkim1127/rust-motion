@@ -32,6 +32,7 @@
 ### Fixed
 
 - **GPU backends lost content under a moved null object**: inside a translucent or effect layer that is drawn on the CPU for the GPU, a `NullObject`'s transform was left out of the region to draw, so the content it moved was cut off or missing.
+- **Metal backend aborted the process** for a frame with a side over 16,384 pixels. It now returns an error.
 - **`wgpu` could draw a frame from the plan of another scene** when the two differed only in non-finite numbers (NaN or infinity).
 - **Metal backend ignored failed GPU work**: a command buffer that the GPU did not complete now fails the frame with an error instead of returning the partly drawn image.
 - **A GPU error no longer aborts the process.** An error `wgpu` reports or panics with during a render, such as running out of memory, now fails that render with `GPU error: ...`; no frame rendered after it is handed on.

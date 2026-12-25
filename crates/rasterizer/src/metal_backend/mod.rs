@@ -34,6 +34,7 @@ use crate::render_ir::{
 use crate::scene::{BlendMode, Scene, SceneNode, Transform2D};
 use crate::tiny_skia_backend::color_blend::composite_custom_psd_blend;
 use crate::tiny_skia_backend::{svgpath_to_tiny_skia, TinySkiaBackend};
+use scene3d::MAX_DIMENSION;
 use tiny_skia::{FillRule, Paint, Pixmap, Transform};
 
 /// Commit `cmd` and wait for it. The GPU can give up on a command buffer, for example when a
@@ -787,11 +788,25 @@ impl MetalComputeExecutor {
         let mut scratch_surfaces: Vec<MetalSurface> = Vec::new();
         let mut used_buffers: Vec<metal::Buffer> = Vec::new();
         for res in &plan.graph.resources {
-            if res.width == 0 || res.height == 0 {
+            // Metal aborts the process for a texture over its limit.
+            let refused = if res.width == 0 || res.height == 0 {
+                Some(format!(
+                    "invalid resource dimensions {}x{}",
+                    res.width, res.height
+                ))
+            } else if res.width.max(res.height) > MAX_DIMENSION {
+                Some(format!(
+                    "{}x{} pixels exceed the Metal texture limit of {MAX_DIMENSION}",
+                    res.width, res.height
+                ))
+            } else {
+                None
+            };
+            if let Some(reason) = refused {
                 self.release_surfaces(surfaces, scratch_surfaces);
                 return Err(ExecutionError::ResourceAllocation {
                     resource: res.id,
-                    reason: format!("invalid resource dimensions {}x{}", res.width, res.height),
+                    reason,
                 });
             }
             let fmt = if res.format.is_mask() {
@@ -1709,7 +1724,7 @@ impl RenderExecutor for MetalComputeExecutor {
                 .union(CapabilityFlags::CPU_ISLAND)
                 .union(CapabilityFlags::RASTER_EXTENDED)
                 .union(CapabilityFlags::SCENE_3D),
-            max_texture_dimension_2d: 16_384,
+            max_texture_dimension_2d: MAX_DIMENSION,
             supported_formats: vec![
                 PixelFormat::Rgba8Unorm,
                 PixelFormat::Rgba8UnormSrgb,
