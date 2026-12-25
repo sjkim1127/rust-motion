@@ -1,34 +1,52 @@
 //! `rust-motion studio` — live project editing backend API, WebSocket preview
 //! protocol (latest-wins `tiny-skia` rendering), and lightweight embedded UI.
+//!
+//! The protocol is described in `docs/user-guide/cli.md`.
 
-pub mod preview;
+mod guard;
+mod preview;
 pub mod session;
+mod socket;
+#[cfg(test)]
+mod tests;
 
 use axum::{
-    extract::{
-        ws::{Message, WebSocket, WebSocketUpgrade},
-        Query, State,
-    },
-    http::StatusCode,
-    response::{Html, IntoResponse},
+    body::Bytes,
+    extract::{rejection::QueryRejection, DefaultBodyLimit, FromRequest, Query, Request, State},
+    http::{header, HeaderMap, StatusCode},
+    middleware,
+    response::{Html, IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
-use serde::Deserialize;
+use rust_motion_project::Project;
+use serde::{de::DeserializeOwned, Deserialize};
+use serde_json::{json, Value};
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
 };
 use tokio::sync::{broadcast, Semaphore};
 use tower_http::services::ServeDir;
 use tracing::info;
 
 use self::preview::{render_project_frame, PreviewCache, PreviewCacheKey, MAX_CONCURRENT_RENDERS};
-use self::session::{EditOp, EditSession, SessionError, SessionSnapshot};
+use self::session::{EditOp, EditSession, SessionError, SessionSnapshot, MAX_PROJECT_BYTES};
 
-const BROADCAST_CAPACITY: usize = 16;
+/// Updates a slow client can fall behind before the oldest are skipped. The newest is kept.
+const BROADCAST_CAPACITY: usize = 4;
+
+/// Largest HTTP body or WebSocket message: a whole project and the operation around it.
+const MAX_REQUEST_BYTES: usize = MAX_PROJECT_BYTES + (1 << 20);
+
+/// Renders one preview frame to PNG bytes. Replaced by tests that need to control when a
+/// render finishes.
+type Renderer = Arc<dyn Fn(&Project, Option<&str>, u32) -> anyhow::Result<Vec<u8>> + Send + Sync>;
+
+/// The revision, composition and PNG of a preview frame, and whether it came from the cache.
+type RenderedFrame = (u64, String, Arc<Vec<u8>>, bool);
 
 /// Shared server state for HTTP and WebSocket handlers.
 #[derive(Clone)]
@@ -37,7 +55,11 @@ pub struct StudioState {
     session: Arc<Mutex<EditSession>>,
     frame_cache: Arc<PreviewCache>,
     render_slots: Arc<Semaphore>,
-    updates_tx: broadcast::Sender<SessionSnapshot>,
+    updates_tx: broadcast::Sender<Arc<SessionSnapshot>>,
+    renderer: Renderer,
+    /// Called for every published update.
+    #[cfg(test)]
+    publish_probe: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl StudioState {
@@ -52,31 +74,70 @@ impl StudioState {
             frame_cache: Arc::new(PreviewCache::new()),
             render_slots: Arc::new(Semaphore::new(slots)),
             updates_tx,
+            renderer: Arc::new(render_project_frame),
+            #[cfg(test)]
+            publish_probe: None,
         }
     }
 
-    fn snapshot(&self) -> SessionSnapshot {
+    fn lock(&self) -> MutexGuard<'_, EditSession> {
         self.session
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .snapshot()
     }
 
-    fn broadcast(&self, snapshot: &SessionSnapshot) {
-        let _ = self.updates_tx.send(snapshot.clone());
+    fn snapshot(&self) -> SessionSnapshot {
+        self.lock().snapshot()
+    }
+
+    /// The current state and every update published after it.
+    fn subscribe(&self) -> (SessionSnapshot, broadcast::Receiver<Arc<SessionSnapshot>>) {
+        let session = self.lock();
+        (session.snapshot(), self.updates_tx.subscribe())
+    }
+
+    /// Send an update to every socket. The caller holds the session lock, so that updates are
+    /// queued in the order of their revisions.
+    fn publish(&self, snapshot: Arc<SessionSnapshot>) {
+        #[cfg(test)]
+        if let Some(probe) = &self.publish_probe {
+            probe();
+        }
+        // Fails only when no socket is connected.
+        let _ = self.updates_tx.send(snapshot);
+    }
+
+    /// Apply a change to the session and publish the result.
+    fn edit(
+        &self,
+        change: impl FnOnce(&mut EditSession) -> Result<SessionSnapshot, SessionError>,
+    ) -> Result<Arc<SessionSnapshot>, SessionError> {
+        let mut session = self.lock();
+        let snapshot = Arc::new(change(&mut session)?);
+        self.publish(Arc::clone(&snapshot));
+        Ok(snapshot)
+    }
+
+    /// Save the project and publish that it is no longer dirty.
+    fn save(
+        &self,
+        expected_revision: Option<u64>,
+        force: bool,
+    ) -> Result<(PathBuf, u64), SessionError> {
+        let mut session = self.lock();
+        let saved = session.save(expected_revision, force)?;
+        self.publish(Arc::new(session.snapshot()));
+        Ok(saved)
     }
 
     async fn render_cached_frame(
         &self,
         frame: u32,
         composition_override: Option<String>,
-    ) -> anyhow::Result<(u64, String, Arc<Vec<u8>>, bool)> {
+    ) -> anyhow::Result<RenderedFrame> {
         let (revision, project) = {
-            let guard = self
-                .session
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            (guard.revision(), guard.project().clone())
+            let session = self.lock();
+            (session.revision(), session.project().clone())
         };
         let label = composition_override
             .clone()
@@ -92,7 +153,7 @@ impl StudioState {
             return Ok((revision, label, png, true));
         }
 
-        let _permit = self
+        let permit = self
             .render_slots
             .clone()
             .acquire_owned()
@@ -104,33 +165,108 @@ impl StudioState {
             return Ok((revision, label, png, true));
         }
 
+        let renderer = Arc::clone(&self.renderer);
+        let cache = Arc::clone(&self.frame_cache);
+        // A blocking task runs to its end even when the request that started it is dropped, so
+        // it holds the permit and fills the cache itself.
         let png = tokio::task::spawn_blocking(move || {
-            render_project_frame(&project, composition_override.as_deref(), frame)
+            let _permit = permit;
+            let png = Arc::new(renderer(&project, composition_override.as_deref(), frame)?);
+            cache.insert(key, Arc::clone(&png));
+            anyhow::Ok(png)
         })
         .await??;
-        let arc = Arc::new(png);
-        self.frame_cache.insert(key, Arc::clone(&arc));
-        Ok((revision, label, arc, false))
+        Ok((revision, label, png, false))
     }
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FrameQuery {
     frame: Option<u32>,
     composition: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ApplyOpsRequest {
-    ops: Vec<EditOp>,
+    ops: Vec<Value>,
     #[serde(default)]
     expected_revision: Option<u64>,
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RevisionRequest {
     #[serde(default)]
     expected_revision: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SaveRequest {
+    #[serde(default)]
+    expected_revision: Option<u64>,
+    #[serde(default)]
+    force: bool,
+}
+
+/// A JSON object in a request body, parsed strictly. No body means `{}`.
+struct Body<T>(T);
+
+impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for Body<T> {
+    type Rejection = Response;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Response> {
+        let json = is_json(request.headers());
+        let bytes = Bytes::from_request(request, state)
+            .await
+            .map_err(|err| error_response(err.status(), "invalid_request", &err.body_text()))?;
+        let source: &[u8] = if bytes.is_empty() {
+            b"{}"
+        } else if json {
+            &bytes
+        } else {
+            return Err(error_response(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "invalid_request",
+                "send the body as Content-Type: application/json",
+            ));
+        };
+        serde_json::from_slice(source)
+            .and_then(from_object)
+            .map(Body)
+            .map_err(|err| {
+                error_response(StatusCode::BAD_REQUEST, "invalid_request", &err.to_string())
+            })
+    }
+}
+
+/// Parse a request, message or operation, all of which are JSON objects. serde would also
+/// read a struct from an array, taking the fields in the order they are declared.
+fn from_object<T: DeserializeOwned>(value: Value) -> Result<T, serde_json::Error> {
+    if !value.is_object() {
+        return Err(serde::de::Error::custom("expected a JSON object"));
+    }
+    serde_json::from_value(value)
+}
+
+fn is_json(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
+}
+
+/// Parse the operations of a batch, naming the one that is wrong.
+fn parse_ops(ops: Vec<Value>) -> Result<Vec<EditOp>, SessionError> {
+    ops.into_iter()
+        .enumerate()
+        .map(|(index, op)| {
+            from_object(op).map_err(|err| SessionError::InvalidOp(format!("ops[{index}]: {err}")))
+        })
+        .collect()
 }
 
 pub fn open_browser(url: &str) {
@@ -145,9 +281,12 @@ pub fn open_browser(url: &str) {
 }
 
 /// Build the Axum router for `rust-motion studio` (reused by integration tests).
+///
+/// Every route, including static files, refuses requests that a web page from elsewhere could
+/// have made: see [the trust model](https://github.com/rust-motion/rust-motion/blob/main/docs/user-guide/cli.md#trust-model).
 pub fn studio_router(state: StudioState, dist_dir: Option<&Path>) -> Router {
     let mut router = Router::new()
-        .route("/ws", get(ws_handler))
+        .route("/ws", get(socket::ws_handler))
         .route("/api/status", get(api_status_handler))
         .route("/api/compositions", get(api_compositions_handler))
         .route("/api/frame", get(api_frame_handler))
@@ -164,7 +303,10 @@ pub fn studio_router(state: StudioState, dist_dir: Option<&Path>) -> Router {
         router = router.route("/", get(embedded_studio_html));
     }
 
-    router.with_state(state)
+    router
+        .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
+        .layer(middleware::from_fn(guard::require_local_caller))
+        .with_state(state)
 }
 
 pub async fn run_studio(port: u16, open: bool, project: Option<&Path>) -> anyhow::Result<()> {
@@ -207,30 +349,32 @@ pub async fn run_studio(port: u16, open: bool, project: Option<&Path>) -> anyhow
     Ok(())
 }
 
-fn session_error_response(err: SessionError) -> axum::response::Response {
-    let status = match &err {
-        SessionError::RevisionConflict { .. }
-        | SessionError::NothingToUndo
-        | SessionError::NothingToRedo => StatusCode::CONFLICT,
-        SessionError::SaveFailed(_) => StatusCode::INTERNAL_SERVER_ERROR,
-        SessionError::InvalidOp(_) | SessionError::Validation(_) | SessionError::NoProjectPath => {
-            StatusCode::BAD_REQUEST
-        }
-    };
+fn error_response(status: StatusCode, code: &str, message: &str) -> Response {
     (
         status,
-        Json(serde_json::json!({
-            "ok": false,
-            "code": err.code(),
-            "error": err.to_string(),
-        })),
+        Json(json!({ "ok": false, "code": code, "error": message })),
     )
         .into_response()
 }
 
-fn snapshot_json(snapshot: &SessionSnapshot) -> serde_json::Value {
-    serde_json::json!({
-        "type": "project_updated",
+fn session_error_response(err: SessionError) -> Response {
+    let status = match &err {
+        SessionError::RevisionConflict { .. }
+        | SessionError::NothingToUndo
+        | SessionError::NothingToRedo
+        | SessionError::FileChanged(_) => StatusCode::CONFLICT,
+        SessionError::SaveFailed(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        SessionError::InvalidOp(_)
+        | SessionError::Validation(_)
+        | SessionError::LimitExceeded(_)
+        | SessionError::NoProjectPath => StatusCode::BAD_REQUEST,
+    };
+    error_response(status, err.code(), &err.to_string())
+}
+
+/// The fields of a snapshot, shared by REST responses and `project_updated` messages.
+fn project_json(snapshot: &SessionSnapshot) -> Value {
+    json!({
         "revision": snapshot.revision,
         "dirty": snapshot.dirty,
         "can_undo": snapshot.can_undo,
@@ -242,9 +386,28 @@ fn snapshot_json(snapshot: &SessionSnapshot) -> serde_json::Value {
     })
 }
 
+fn snapshot_json(snapshot: &SessionSnapshot) -> Value {
+    let mut message = project_json(snapshot);
+    message["type"] = "project_updated".into();
+    message
+}
+
+fn project_response(snapshot: &SessionSnapshot) -> Response {
+    let mut body = project_json(snapshot);
+    body["ok"] = true.into();
+    Json(body).into_response()
+}
+
+fn edit_response(result: Result<Arc<SessionSnapshot>, SessionError>) -> Response {
+    match result {
+        Ok(snapshot) => project_response(&snapshot),
+        Err(err) => session_error_response(err),
+    }
+}
+
 async fn api_status_handler(State(state): State<StudioState>) -> impl IntoResponse {
     let snap = state.snapshot();
-    Json(serde_json::json!({
+    Json(json!({
         "ok": true,
         "engine": "rust-motion",
         "version": env!("CARGO_PKG_VERSION"),
@@ -266,7 +429,7 @@ async fn api_status_handler(State(state): State<StudioState>) -> impl IntoRespon
 async fn api_compositions_handler() -> impl IntoResponse {
     let registry = crate::built_in_registry();
     let native_compositions: Vec<String> = registry.ids().into_iter().map(str::to_string).collect();
-    Json(serde_json::json!({
+    Json(json!({
         "ok": true,
         "native": native_compositions,
         "edit_ops": [
@@ -287,139 +450,63 @@ async fn api_compositions_handler() -> impl IntoResponse {
     }))
 }
 
-async fn api_get_project_handler(State(state): State<StudioState>) -> impl IntoResponse {
-    let snap = state.snapshot();
-    Json(serde_json::json!({
-        "ok": true,
-        "revision": snap.revision,
-        "dirty": snap.dirty,
-        "can_undo": snap.can_undo,
-        "can_redo": snap.can_redo,
-        "undo_depth": snap.undo_depth,
-        "redo_depth": snap.redo_depth,
-        "project_path": snap.project_path,
-        "project": snap.project,
-    }))
+async fn api_get_project_handler(State(state): State<StudioState>) -> Response {
+    project_response(&state.snapshot())
 }
 
 async fn api_apply_ops_handler(
     State(state): State<StudioState>,
-    Json(req): Json<ApplyOpsRequest>,
-) -> impl IntoResponse {
-    let result = state
-        .session
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .apply_batch(req.ops, req.expected_revision);
-    match result {
-        Ok(snap) => {
-            state.broadcast(&snap);
-            Json(serde_json::json!({
-                "ok": true,
-                "revision": snap.revision,
-                "dirty": snap.dirty,
-                "can_undo": snap.can_undo,
-                "can_redo": snap.can_redo,
-                "undo_depth": snap.undo_depth,
-                "redo_depth": snap.redo_depth,
-                "project_path": snap.project_path,
-                "project": snap.project,
-            }))
-            .into_response()
-        }
-        Err(err) => session_error_response(err),
-    }
+    Body(req): Body<ApplyOpsRequest>,
+) -> Response {
+    edit_response(
+        parse_ops(req.ops)
+            .and_then(|ops| state.edit(|session| session.apply_batch(ops, req.expected_revision))),
+    )
 }
 
 async fn api_undo_handler(
     State(state): State<StudioState>,
-    body: Option<Json<RevisionRequest>>,
-) -> impl IntoResponse {
-    let expected = body.and_then(|Json(req)| req.expected_revision);
-    let result = state
-        .session
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .undo(expected);
-    match result {
-        Ok(snap) => {
-            state.broadcast(&snap);
-            Json(serde_json::json!({
-                "ok": true,
-                "revision": snap.revision,
-                "dirty": snap.dirty,
-                "can_undo": snap.can_undo,
-                "can_redo": snap.can_redo,
-                "undo_depth": snap.undo_depth,
-                "redo_depth": snap.redo_depth,
-                "project_path": snap.project_path,
-                "project": snap.project,
-            }))
-            .into_response()
-        }
-        Err(err) => session_error_response(err),
-    }
+    Body(req): Body<RevisionRequest>,
+) -> Response {
+    edit_response(state.edit(|session| session.undo(req.expected_revision)))
 }
 
 async fn api_redo_handler(
     State(state): State<StudioState>,
-    body: Option<Json<RevisionRequest>>,
-) -> impl IntoResponse {
-    let expected = body.and_then(|Json(req)| req.expected_revision);
-    let result = state
-        .session
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .redo(expected);
-    match result {
-        Ok(snap) => {
-            state.broadcast(&snap);
-            Json(serde_json::json!({
-                "ok": true,
-                "revision": snap.revision,
-                "dirty": snap.dirty,
-                "can_undo": snap.can_undo,
-                "can_redo": snap.can_redo,
-                "undo_depth": snap.undo_depth,
-                "redo_depth": snap.redo_depth,
-                "project_path": snap.project_path,
-                "project": snap.project,
-            }))
-            .into_response()
-        }
-        Err(err) => session_error_response(err),
-    }
+    Body(req): Body<RevisionRequest>,
+) -> Response {
+    edit_response(state.edit(|session| session.redo(req.expected_revision)))
 }
 
-async fn api_save_handler(State(state): State<StudioState>) -> impl IntoResponse {
-    let result = state
-        .session
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .save();
-    match result {
-        Ok((path, revision)) => {
-            let snap = state.snapshot();
-            state.broadcast(&snap);
-            Json(serde_json::json!({
-                "ok": true,
-                "path": path.display().to_string(),
-                "revision": revision,
-                "dirty": snap.dirty,
-            }))
-            .into_response()
-        }
+async fn api_save_handler(
+    State(state): State<StudioState>,
+    Body(req): Body<SaveRequest>,
+) -> Response {
+    match state.save(req.expected_revision, req.force) {
+        Ok((path, revision)) => Json(json!({
+            "ok": true,
+            "path": path.display().to_string(),
+            "revision": revision,
+            "dirty": false,
+        }))
+        .into_response(),
         Err(err) => session_error_response(err),
     }
 }
 
 async fn api_frame_handler(
     State(state): State<StudioState>,
-    Query(query): Query<FrameQuery>,
-) -> impl IntoResponse {
+    query: Result<Query<FrameQuery>, QueryRejection>,
+) -> Response {
+    let Query(query) = match query {
+        Ok(query) => query,
+        Err(err) => {
+            return error_response(err.status(), "invalid_request", &err.body_text());
+        }
+    };
     let frame = query.frame.unwrap_or(0);
     match state.render_cached_frame(frame, query.composition).await {
-        Ok((revision, composition, png, cached)) => Json(serde_json::json!({
+        Ok((revision, composition, png, cached)) => Json(json!({
             "ok": true,
             "frame": frame,
             "revision": revision,
@@ -428,387 +515,12 @@ async fn api_frame_handler(
             "png_base64": BASE64.encode(png.as_ref()),
         }))
         .into_response(),
-        Err(err) => (
+        Err(err) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "ok": false, "error": err.to_string() })),
-        )
-            .into_response(),
+            "render_failed",
+            &err.to_string(),
+        ),
     }
-}
-
-async fn ws_handler(ws: WebSocketUpgrade, State(state): State<StudioState>) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_studio_socket(socket, state))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RenderTarget {
-    frame: u32,
-    composition_override: Option<String>,
-}
-
-async fn send_json(socket: &mut WebSocket, value: serde_json::Value) -> bool {
-    socket
-        .send(Message::Text(value.to_string().into()))
-        .await
-        .is_ok()
-}
-
-async fn handle_studio_socket(mut socket: WebSocket, state: StudioState) {
-    let mut updates_rx = state.updates_tx.subscribe();
-    let mut current_frame: u32 = 0;
-    let mut composition_override: Option<String> = None;
-
-    // Push the initial project snapshot and frame 0 preview.
-    let initial = state.snapshot();
-    if !send_json(&mut socket, snapshot_json(&initial)).await {
-        return;
-    }
-
-    let mut pending_render: Option<RenderTarget> = Some(RenderTarget {
-        frame: current_frame,
-        composition_override: composition_override.clone(),
-    });
-
-    loop {
-        if let Some(target) = pending_render.take() {
-            // Kick off render while draining any newer seek/edit messages so
-            // rapid scrubbing always coalesces to the latest requested frame.
-            let state_clone = state.clone();
-            let render_fut = tokio::spawn(async move {
-                state_clone
-                    .render_cached_frame(target.frame, target.composition_override)
-                    .await
-            });
-            tokio::pin!(render_fut);
-
-            let mut render_done = false;
-            while !render_done {
-                tokio::select! {
-                    res = &mut render_fut => {
-                        render_done = true;
-                        match res {
-                            Ok(Ok((revision, comp, png, cached))) => {
-                                // Only emit if no newer edit/seek superseded this render.
-                                if pending_render.is_none()
-                                    && !send_json(
-                                        &mut socket,
-                                        serde_json::json!({
-                                            "type": "frame",
-                                            "frame": target.frame,
-                                            "revision": revision,
-                                            "composition": comp,
-                                            "cached": cached,
-                                            "data": BASE64.encode(png.as_ref()),
-                                        }),
-                                    )
-                                    .await
-                                {
-                                    return;
-                                }
-                            }
-                            Ok(Err(err)) => {
-                                if !send_json(&mut socket, serde_json::json!({
-                                    "type": "error",
-                                    "code": "render_failed",
-                                    "frame": target.frame,
-                                    "message": err.to_string(),
-                                })).await {
-                                    return;
-                                }
-                            }
-                            Err(err) => {
-                                if !send_json(&mut socket, serde_json::json!({
-                                    "type": "error",
-                                    "code": "render_failed",
-                                    "frame": target.frame,
-                                    "message": err.to_string(),
-                                })).await {
-                                    return;
-                                }
-                            }
-                        }
-                    }
-                    update = updates_rx.recv() => {
-                        if let Ok(snap) = update {
-                            if !send_json(&mut socket, snapshot_json(&snap)).await {
-                                return;
-                            }
-                            pending_render = Some(RenderTarget {
-                                frame: current_frame,
-                                composition_override: composition_override.clone(),
-                            });
-                        }
-                    }
-                    msg = socket.recv() => {
-                        let Some(Ok(msg)) = msg else { return; };
-                        if !handle_ws_message(
-                            msg,
-                            &state,
-                            &mut socket,
-                            &mut current_frame,
-                            &mut composition_override,
-                            &mut pending_render,
-                        ).await {
-                            return;
-                        }
-                    }
-                }
-            }
-            continue;
-        }
-
-        tokio::select! {
-            update = updates_rx.recv() => {
-                match update {
-                    Ok(snap) => {
-                        if !send_json(&mut socket, snapshot_json(&snap)).await {
-                            return;
-                        }
-                        pending_render = Some(RenderTarget {
-                            frame: current_frame,
-                            composition_override: composition_override.clone(),
-                        });
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        let snap = state.snapshot();
-                        if !send_json(&mut socket, snapshot_json(&snap)).await {
-                            return;
-                        }
-                        pending_render = Some(RenderTarget {
-                            frame: current_frame,
-                            composition_override: composition_override.clone(),
-                        });
-                    }
-                    Err(broadcast::error::RecvError::Closed) => return,
-                }
-            }
-            msg = socket.recv() => {
-                let Some(Ok(msg)) = msg else { return; };
-                if !handle_ws_message(
-                    msg,
-                    &state,
-                    &mut socket,
-                    &mut current_frame,
-                    &mut composition_override,
-                    &mut pending_render,
-                ).await {
-                    return;
-                }
-            }
-        }
-    }
-}
-
-async fn handle_ws_message(
-    msg: Message,
-    state: &StudioState,
-    socket: &mut WebSocket,
-    current_frame: &mut u32,
-    composition_override: &mut Option<String>,
-    pending_render: &mut Option<RenderTarget>,
-) -> bool {
-    let text = match msg {
-        Message::Close(_) => return false,
-        Message::Text(t) => t,
-        _ => return true,
-    };
-
-    let json: serde_json::Value = match serde_json::from_str(&text) {
-        Ok(value) => value,
-        Err(err) => {
-            return send_json(
-                socket,
-                serde_json::json!({
-                    "type": "error",
-                    "code": "invalid_json",
-                    "message": err.to_string(),
-                }),
-            )
-            .await;
-        }
-    };
-
-    let request_id = json.get("request_id").cloned();
-    let msg_type = json.get("type").and_then(|v| v.as_str());
-
-    match msg_type {
-        Some("get_project") => {
-            let mut payload = snapshot_json(&state.snapshot());
-            if let (Some(obj), Some(id)) = (payload.as_object_mut(), request_id) {
-                obj.insert("request_id".into(), id);
-            }
-            send_json(socket, payload).await
-        }
-        Some("apply_ops") => {
-            let expected = json.get("expected_revision").and_then(|v| v.as_u64());
-            let ops_val = json.get("ops").cloned().unwrap_or(serde_json::json!([]));
-            let ops: Vec<EditOp> = match serde_json::from_value(ops_val) {
-                Ok(ops) => ops,
-                Err(err) => {
-                    return send_ws_error(socket, "invalid_op", &err.to_string(), request_id).await;
-                }
-            };
-            let result = state
-                .session
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .apply_batch(ops, expected);
-            match result {
-                Ok(snap) => {
-                    state.broadcast(&snap);
-                    *pending_render = Some(RenderTarget {
-                        frame: *current_frame,
-                        composition_override: composition_override.clone(),
-                    });
-                    send_ws_ack(socket, snap.revision, request_id).await
-                }
-                Err(err) => send_ws_error(socket, err.code(), &err.to_string(), request_id).await,
-            }
-        }
-        Some("undo") => {
-            let expected = json.get("expected_revision").and_then(|v| v.as_u64());
-            let result = state
-                .session
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .undo(expected);
-            match result {
-                Ok(snap) => {
-                    state.broadcast(&snap);
-                    *pending_render = Some(RenderTarget {
-                        frame: *current_frame,
-                        composition_override: composition_override.clone(),
-                    });
-                    send_ws_ack(socket, snap.revision, request_id).await
-                }
-                Err(err) => send_ws_error(socket, err.code(), &err.to_string(), request_id).await,
-            }
-        }
-        Some("redo") => {
-            let expected = json.get("expected_revision").and_then(|v| v.as_u64());
-            let result = state
-                .session
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .redo(expected);
-            match result {
-                Ok(snap) => {
-                    state.broadcast(&snap);
-                    *pending_render = Some(RenderTarget {
-                        frame: *current_frame,
-                        composition_override: composition_override.clone(),
-                    });
-                    send_ws_ack(socket, snap.revision, request_id).await
-                }
-                Err(err) => send_ws_error(socket, err.code(), &err.to_string(), request_id).await,
-            }
-        }
-        Some("save") => {
-            let result = state
-                .session
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .save();
-            match result {
-                Ok((path, revision)) => {
-                    state.broadcast(&state.snapshot());
-                    let mut payload = serde_json::json!({
-                        "type": "saved",
-                        "path": path.display().to_string(),
-                        "revision": revision,
-                    });
-                    if let (Some(obj), Some(id)) = (payload.as_object_mut(), request_id) {
-                        obj.insert("request_id".into(), id);
-                    }
-                    send_json(socket, payload).await
-                }
-                Err(err) => send_ws_error(socket, err.code(), &err.to_string(), request_id).await,
-            }
-        }
-        Some("seek") => {
-            let Some(frame) = json
-                .get("frame")
-                .or_else(|| json.get("seek"))
-                .and_then(|v| v.as_u64())
-                .and_then(|v| u32::try_from(v).ok())
-            else {
-                return send_ws_error(
-                    socket,
-                    "invalid_op",
-                    "seek requires a non-negative u32 'frame'",
-                    request_id,
-                )
-                .await;
-            };
-            *current_frame = frame;
-            *pending_render = Some(RenderTarget {
-                frame: *current_frame,
-                composition_override: composition_override.clone(),
-            });
-            true
-        }
-        _ => {
-            // Backward-compatible legacy seek / composition override payload:
-            // `{ "seek": 42, "composition": "HelloWorld" }`
-            let mut changed = false;
-            if let Some(seek) = json
-                .get("seek")
-                .and_then(|v| v.as_u64())
-                .and_then(|v| u32::try_from(v).ok())
-            {
-                *current_frame = seek;
-                changed = true;
-            }
-            if let Some(comp_val) = json.get("composition") {
-                if comp_val.is_null() {
-                    *composition_override = None;
-                    changed = true;
-                } else if let Some(comp) = comp_val.as_str() {
-                    *composition_override = Some(comp.to_string());
-                    changed = true;
-                }
-            }
-            if changed {
-                *pending_render = Some(RenderTarget {
-                    frame: *current_frame,
-                    composition_override: composition_override.clone(),
-                });
-            }
-            true
-        }
-    }
-}
-
-async fn send_ws_ack(
-    socket: &mut WebSocket,
-    revision: u64,
-    request_id: Option<serde_json::Value>,
-) -> bool {
-    let mut payload = serde_json::json!({
-        "type": "ack",
-        "revision": revision,
-    });
-    if let (Some(obj), Some(id)) = (payload.as_object_mut(), request_id) {
-        obj.insert("request_id".into(), id);
-    }
-    send_json(socket, payload).await
-}
-
-async fn send_ws_error(
-    socket: &mut WebSocket,
-    code: &str,
-    message: &str,
-    request_id: Option<serde_json::Value>,
-) -> bool {
-    let mut payload = serde_json::json!({
-        "type": "error",
-        "code": code,
-        "message": message,
-    });
-    if let (Some(obj), Some(id)) = (payload.as_object_mut(), request_id) {
-        obj.insert("request_id".into(), id);
-    }
-    send_json(socket, payload).await
 }
 
 async fn embedded_studio_html(State(state): State<StudioState>) -> Html<String> {

@@ -10,39 +10,39 @@ use rust_motion_rasterizer::{FrameConfig, RasterizerBackend, TinySkiaBackend};
 use crate::composition_shim::ProjectTimelineComposition;
 
 /// Maximum preview frames cached in memory for scrubbing.
-pub const PREVIEW_CACHE_CAPACITY: usize = 32;
+pub(super) const PREVIEW_CACHE_CAPACITY: usize = 32;
 
 /// Upper bound on concurrent preview renders across all HTTP/WS clients.
-pub const MAX_CONCURRENT_RENDERS: usize = 4;
+pub(super) const MAX_CONCURRENT_RENDERS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PreviewCacheKey {
-    pub revision: u64,
-    pub composition_override: Option<String>,
-    pub frame: u32,
-    pub width: u32,
-    pub height: u32,
+pub(super) struct PreviewCacheKey {
+    pub(super) revision: u64,
+    pub(super) composition_override: Option<String>,
+    pub(super) frame: u32,
+    pub(super) width: u32,
+    pub(super) height: u32,
 }
 
 #[derive(Clone)]
-pub struct StudioCachedFrame {
-    pub key: PreviewCacheKey,
-    pub png: Arc<Vec<u8>>,
+struct StudioCachedFrame {
+    key: PreviewCacheKey,
+    png: Arc<Vec<u8>>,
 }
 
 #[derive(Default)]
-pub struct PreviewCache {
+pub(super) struct PreviewCache {
     entries: Mutex<VecDeque<StudioCachedFrame>>,
 }
 
 impl PreviewCache {
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             entries: Mutex::new(VecDeque::with_capacity(PREVIEW_CACHE_CAPACITY)),
         }
     }
 
-    pub fn get(&self, key: &PreviewCacheKey) -> Option<Arc<Vec<u8>>> {
+    pub(super) fn get(&self, key: &PreviewCacheKey) -> Option<Arc<Vec<u8>>> {
         let entries = self
             .entries
             .lock()
@@ -53,7 +53,7 @@ impl PreviewCache {
             .map(|entry| Arc::clone(&entry.png))
     }
 
-    pub fn insert(&self, key: PreviewCacheKey, png: Arc<Vec<u8>>) {
+    pub(super) fn insert(&self, key: PreviewCacheKey, png: Arc<Vec<u8>>) {
         let mut entries = self
             .entries
             .lock()
@@ -73,7 +73,7 @@ impl PreviewCache {
 /// When `composition_override` is `None` and the project defines tracks, clips are
 /// evaluated through [`ProjectTimelineComposition`] so live preview matches
 /// `rust-motion render-project`.
-pub fn render_project_frame(
+pub(super) fn render_project_frame(
     project: &Project,
     composition_override: Option<&str>,
     frame: u32,
