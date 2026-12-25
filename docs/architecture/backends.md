@@ -77,6 +77,7 @@ Rust Motion provides a multi-backend rendering architecture designed around dete
 - **Conformance suite**: `tests/conformance` renders fixtures for geometry, text, transforms, clipping, masks, alpha, blend modes, color filters, images, video and mixed fallback scenes on each backend, compares them with the CPU reference using per-operation tolerances, and checks hand-computed pixels, frame-order independence, cancellation and unsupported sizes. Set `RUST_MOTION_CONFORMANCE_DIR` to collect a JSON report per backend and diff images; CI uploads them as `conformance-*` artifacts.
 - **Known differences**: none recorded. A bug the suite finds is listed in `tests/conformance/known.rs` until it is fixed.
   - The GPU scales images and video frames bilinearly, while the CPU resamples images with Lanczos3 and video with a triangle filter. Hard edges in a scaled image can differ by a few levels; the conformance tolerances allow for it.
+  - Glyph and shape edges are not placed identically: they can sit about a pixel apart, so single pixels along an edge can differ strongly while filled areas agree.
   - `Darken` and `Lighten` read the destination, so each run of such draws ends the render pass and copies the frame once. Frames without them are unaffected.
 - **Measuring**: the `gpu_profile` example; see [Benchmarks](../performance/benchmarks.md#gpu-benchmark).
 
