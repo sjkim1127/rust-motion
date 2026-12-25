@@ -259,8 +259,15 @@ mod tests {
         })
         .join();
         assert!(cache.inner.is_poisoned());
+        // A real file, so that loading gets as far as the lock.
+        let path =
+            std::env::temp_dir().join(format!("rust-motion-poisoned-{}.gif", std::process::id()));
+        image::codecs::gif::GifEncoder::new(std::fs::File::create(&path).unwrap())
+            .encode_frame(image::Frame::new(image::RgbaImage::new(2, 2)))
+            .unwrap();
         let policy = crate::security::MediaSecurityPolicy::Permissive;
-        let err = cache.load_frames_with_policy("/nonexistent/path.gif", &policy);
-        assert!(err.is_err());
+        let frames = cache.load_frames_with_policy(path.to_str().unwrap(), &policy);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(frames.expect("frames").len(), 1);
     }
 }

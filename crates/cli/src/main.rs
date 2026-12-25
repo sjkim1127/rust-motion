@@ -433,23 +433,12 @@ async fn main() -> anyhow::Result<()> {
                     *max_total_asset_bytes,
                 )?;
             }
-            let effective_sandbox_roots = if *permissive {
-                Vec::new()
-            } else if !sandbox_roots.is_empty() {
-                sandbox_roots.clone()
-            } else {
-                let mut roots = vec![project_dir
-                    .canonicalize()
-                    .unwrap_or_else(|_| project_dir.clone())];
-                if let Some(cache_dir) = asset_cache_dir {
-                    roots.push(
-                        cache_dir
-                            .canonicalize()
-                            .unwrap_or_else(|_| cache_dir.clone()),
-                    );
-                }
-                roots
-            };
+            let effective_sandbox_roots = rust_motion_cli::args::project_sandbox_roots(
+                &project_dir,
+                asset_cache_dir.as_deref(),
+                sandbox_roots,
+                *permissive,
+            );
             let props_path = unique_temp_props_path();
             std::fs::write(&props_path, serde_json::to_vec(&project.props)?)?;
             let _props_guard = TempFileGuard(props_path.clone());

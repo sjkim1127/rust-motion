@@ -273,6 +273,9 @@ jobs:
         env:
           RUST_MOTION_TEST_OUTPUT_DIR: ${{ runner.temp }}/rust-motion-python-ci
         run: |
+          # maturin develop installs into a virtualenv and refuses to run without one.
+          python3 -m venv "$RUNNER_TEMP/venv"
+          source "$RUNNER_TEMP/venv/bin/activate"
           python3 -m pip install --upgrade pip "maturin>=1.5,<2.0"
           maturin develop --manifest-path crates/python/Cargo.toml
           python3 crates/python/tests/test_binding.py

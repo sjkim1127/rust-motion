@@ -72,20 +72,23 @@ impl TimeRemapCurve {
         Self { points: Vec::new() }
     }
 
-    /// Adds a keyframe point to the time remapping curve.
+    /// Adds a keyframe point to the time remapping curve. A point whose output time is not
+    /// finite has no place on the timeline and is ignored.
     pub fn add_point(&mut self, time_out: f64, time_src: f64) -> &mut Self {
-        self.points.push(TimeRemapPoint::new(time_out, time_src));
-        self.points
-            .sort_by(|a, b| a.time_out.total_cmp(&b.time_out));
-        self
+        self.insert(TimeRemapPoint::new(time_out, time_src))
     }
 
     /// Adds a keyframe point with explicit playback speed tangent $(1.0 = 100\%)$.
     pub fn add_point_with_speed(&mut self, time_out: f64, time_src: f64, speed: f64) -> &mut Self {
-        self.points
-            .push(TimeRemapPoint::with_speed(time_out, time_src, speed));
-        self.points
-            .sort_by(|a, b| a.time_out.total_cmp(&b.time_out));
+        self.insert(TimeRemapPoint::with_speed(time_out, time_src, speed))
+    }
+
+    fn insert(&mut self, point: TimeRemapPoint) -> &mut Self {
+        if point.time_out.is_finite() {
+            self.points.push(point);
+            self.points
+                .sort_by(|a, b| a.time_out.total_cmp(&b.time_out));
+        }
         self
     }
 
@@ -117,7 +120,10 @@ impl TimeRemapCurve {
         };
 
         let p0 = &self.points[idx];
-        let p1 = &self.points[idx + 1];
+        // `points` is public, so it may hold times that are not numbers.
+        let Some(p1) = self.points.get(idx + 1) else {
+            return p0.time_src;
+        };
         let dt = p1.time_out - p0.time_out;
         if dt.abs() < 1e-9 {
             return p0.time_src;
@@ -444,6 +450,30 @@ impl OpticalFlowEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn points_without_a_finite_output_time_are_ignored() {
+        let mut curve = TimeRemapCurve::new();
+        curve
+            .add_point(f64::NAN, 9.0)
+            .add_point(0.0, 0.0)
+            .add_point(1.0, 2.0)
+            .add_point_with_speed(f64::INFINITY, 9.0, 1.0);
+        // Past the last point the curve continues at speed 1.
+        assert_eq!(curve.eval(2.0), 3.0);
+
+        let mut only_nan = TimeRemapCurve::new();
+        only_nan.add_point(-f64::NAN, 1.0).add_point(-f64::NAN, 2.0);
+        assert_eq!(only_nan.eval(0.5), 0.5);
+    }
+
+    #[test]
+    fn non_finite_points_set_directly_do_not_panic() {
+        let curve = TimeRemapCurve {
+            points: vec![TimeRemapPoint::new(-f64::NAN, 1.0); 2],
+        };
+        let _ = curve.eval(0.5);
+    }
 
     #[test]
     fn test_time_remap_curve_linear_and_freeze() {

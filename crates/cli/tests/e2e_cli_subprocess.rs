@@ -533,3 +533,68 @@ fn e2e_doctor_and_mp4_render_need_no_external_program() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A project with one second of silence as its audio asset, and nothing else to load.
+fn project_with_audio(dir: &std::path::Path) -> PathBuf {
+    let samples = 8_000u32;
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + samples * 2).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    // PCM, one channel, 8 kHz, 16 bit.
+    wav.extend_from_slice(&[1, 0, 1, 0]);
+    wav.extend_from_slice(&8_000u32.to_le_bytes());
+    wav.extend_from_slice(&16_000u32.to_le_bytes());
+    wav.extend_from_slice(&[2, 0, 16, 0]);
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(samples * 2).to_le_bytes());
+    wav.resize(wav.len() + samples as usize * 2, 0);
+    fs::write(dir.join("silence.wav"), wav).unwrap();
+    let project = dir.join("project.json");
+    fs::write(
+        &project,
+        r#"{
+            "version": 1,
+            "composition": "HelloWorld",
+            "settings": { "width": 64, "height": 64, "fps": 10, "duration": 5 },
+            "assets": [{ "id": "music", "kind": "audio", "path": "silence.wav" }]
+        }"#,
+    )
+    .unwrap();
+    project
+}
+
+#[test]
+fn e2e_render_project_reads_media_only_inside_its_sandbox() {
+    let dir = tmp_dir("project_sandbox");
+    let elsewhere = tmp_dir("project_sandbox_elsewhere");
+    let project = project_with_audio(&dir);
+    let output = dir.join("out.mp4");
+    let render = |extra: &[&str]| {
+        Command::new(cli_bin())
+            .arg("render-project")
+            .arg(&project)
+            .arg("--output")
+            .arg(&output)
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+
+    let confined = render(&["--sandbox-root", elsewhere.to_str().unwrap()]);
+    let stderr = String::from_utf8_lossy(&confined.stderr);
+    assert!(!confined.status.success(), "{stderr}");
+    assert!(stderr.contains("sandbox"), "{stderr}");
+
+    for extra in [&[][..], &["--permissive"][..]] {
+        let result = render(extra);
+        assert!(
+            result.status.success(),
+            "{extra:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let _ = fs::remove_dir_all(dir);
+    let _ = fs::remove_dir_all(elsewhere);
+}

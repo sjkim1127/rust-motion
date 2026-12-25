@@ -3,7 +3,8 @@
 use tiny_skia::{Path, PathBuilder, Rect};
 
 pub(crate) fn build_circle(cx: f32, cy: f32, r: f32) -> Option<Path> {
-    if !cx.is_finite() || !cy.is_finite() || !r.is_finite() || r <= 0.0 {
+    // A negative radius traces the same circle the other way round.
+    if !cx.is_finite() || !cy.is_finite() || !r.is_finite() {
         return None;
     }
     let mut pb = PathBuilder::new();
@@ -20,7 +21,8 @@ pub(crate) fn build_circle(cx: f32, cy: f32, r: f32) -> Option<Path> {
 
 pub(crate) fn build_rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
     let rect = Rect::from_xywh(x, y, w, h)?;
-    if !r.is_finite() || r <= 0.0 {
+    // An infinite radius is clamped below, like any radius that is too large.
+    if r.is_nan() || r <= 0.0 {
         return Some(PathBuilder::from_rect(rect));
     }
     let r = r.min(w / 2.0).min(h / 2.0);
@@ -597,8 +599,6 @@ mod tests {
 
     #[test]
     fn degenerate_circle_and_rounded_rect_return_none_instead_of_panicking() {
-        assert!(build_circle(10.0, 10.0, 0.0).is_none());
-        assert!(build_circle(10.0, 10.0, -5.0).is_none());
         assert!(build_circle(f32::NAN, 10.0, 5.0).is_none());
         // tiny-skia's `Rect::from_xywh` accepts zero-width/height rects (for stroked lines)
         // and rejects negative or non-finite bounds.
@@ -607,5 +607,20 @@ mod tests {
         assert!(build_rounded_rect(0.0, 0.0, f32::NAN, 10.0, 4.0).is_none());
         assert!(build_rounded_rect(0.0, 0.0, 10.0, 10.0, f32::NAN).is_some());
         assert!(build_circle(10.0, 10.0, 5.0).is_some());
+    }
+
+    /// The GPU backends draw `|r|`, and this renderer is their reference.
+    #[test]
+    fn a_negative_radius_is_the_same_circle() {
+        let bounds = |r| build_circle(10.0, 10.0, r).expect("path").bounds();
+        assert_eq!(bounds(-5.0), bounds(5.0));
+    }
+
+    #[test]
+    fn an_infinite_corner_radius_rounds_as_far_as_the_rect_allows() {
+        assert_eq!(
+            build_rounded_rect(0.0, 0.0, 20.0, 10.0, f32::INFINITY),
+            build_rounded_rect(0.0, 0.0, 20.0, 10.0, 5.0)
+        );
     }
 }
