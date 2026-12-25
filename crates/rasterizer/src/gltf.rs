@@ -735,6 +735,9 @@ fn read_vec3_accessor(
         let x = f32::from_le_bytes(buf[o..o + 4].try_into().unwrap());
         let y = f32::from_le_bytes(buf[o + 4..o + 8].try_into().unwrap());
         let z = f32::from_le_bytes(buf[o + 8..o + 12].try_into().unwrap());
+        if !(x.is_finite() && y.is_finite() && z.is_finite()) {
+            return Err(format!("POSITION of vertex {i} is not a finite number"));
+        }
         vertices.push(Vec3::new(x, y, z));
     }
 
@@ -1249,6 +1252,18 @@ mod tests {
 
         for error in [too_long("count", 6), too_long("byteOffset", 12)] {
             assert!(error.contains("bufferView"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_position_that_is_not_a_finite_number_is_an_error() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut positions = TRIANGLE;
+            positions[3] = bad;
+
+            let error = refusal(&glb(&triangle_json(), &floats(&positions)));
+
+            assert!(error.contains("finite"), "{bad}: {error}");
         }
     }
 

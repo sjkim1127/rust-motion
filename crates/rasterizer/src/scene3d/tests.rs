@@ -224,3 +224,41 @@ fn primitive_faces_point_outward() {
         }
     }
 }
+
+#[test]
+fn a_face_with_a_vertex_that_has_no_place_is_left_out() {
+    let camera =
+        Scene3DCamera::perspective(Vec3::new(0.0, 0.0, 3.0), Vec3::new(0.0, 0.0, 0.0), 45.0);
+    for bad in [f32::NAN, f32::INFINITY] {
+        let vertices = vec![
+            Vec3::new(bad, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ];
+        let mesh = crate::mesh3d::Mesh3D::new(vertices, vec![vec![0, 1, 2]]);
+        let mut scene = Scene3D::new().with_camera(camera);
+        scene.add_node(Node3D::new(
+            Geometry3D::Mesh(std::sync::Arc::new(mesh)),
+            Material3D::pbr(Color::WHITE, 0.0, 0.5),
+        ));
+        let mut pixmap = Pixmap::new(320, 240).expect("pixmap");
+
+        render_scene3d_software(
+            &scene,
+            0.0,
+            0.0,
+            320.0,
+            240.0,
+            1.0,
+            &mut pixmap,
+            Transform::identity(),
+        );
+
+        assert!(pixmap.data().iter().all(|&byte| byte == 0), "{bad}");
+        assert_eq!(
+            camera.project_point(Vec3::new(bad, 0.0, 0.0), 320.0, 240.0),
+            None,
+            "{bad}"
+        );
+    }
+}
