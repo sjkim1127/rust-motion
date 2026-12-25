@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Orca workspace environments** for contributors: `orca.yaml` fetches crates in new worktrees and offers disposable environments on local Docker, Azure, Google Cloud or Vultr, with the pinned toolchain and verification tools installed. See [scripts/orca-vm/README.md](scripts/orca-vm/README.md). Optional; nothing else depends on it.
+
 ## 2.0.0 - 2026-12-25
 
 ### Breaking changes
