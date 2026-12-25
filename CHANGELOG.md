@@ -28,6 +28,7 @@
   - A face that reaches far outside the picture is cut to a band around it before the CPU renderer draws it. Large but finite coordinates panicked the renderer, and in a release build ended the process.
   - A `set` patch whose path has more than 8 segments is refused; a path of some thousands overflowed the stack and ended the MCP server.
   - `inspect` lists the first 1000 interpenetrating pairs, and its `notes` give the total. Listing them all could take gigabytes.
+  - A node `id` is at most 256 bytes; longer ones are refused with `invalid_id`. Every listed pair repeats two ids, so long ids took gigabytes even with the list cut.
   - A model that is not a regular file is refused, and the studio reads only a regular scene file, because reading a FIFO need never end.
   - A model path is judged by its text before anything is looked up, and `..` is worked out from the text. The CLI, the studio and the MCP server share the rule: a path relative to the folder, or an absolute one inside it, that no symlink leads out. In the MCP server, neither `asset_import` nor a model path tells any more whether a file outside the media root exists or where a symlink leads. New in the library: `security::MediaRoot`, `scene3d::document::read_gltf_mesh` and `scene3d::document::MAX_ASSET_BYTES`.
 - **glTF models** (`parse_gltf`, `parse_glb`, scene documents and the Rhai `gltf()`):

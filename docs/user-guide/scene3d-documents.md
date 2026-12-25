@@ -12,7 +12,7 @@ is `rust_motion_rasterizer::scene3d::document`, and the MCP server exposes it as
 
 - World units are meters. +Y is up, and the scene is right-handed.
 - The `front` view looks from +Z toward -Z. Primitives are centered on their own origin.
-- Nodes form a flat list, and every node has a unique `id`.
+- Nodes form a flat list, and every node has a unique `id` of at most 256 bytes.
 - Relations and camera targets refer to nodes by `id`.
 - Unknown fields are rejected, so a typo is an error, not a silently ignored field.
 
@@ -86,7 +86,7 @@ Requests that cannot be resolved fail with a typed error and never fall back to 
 | `empty_bounds` | A relation or framing target has no geometry. |
 | `conflicting_placement` | A node sets both `position` and `place`. |
 | `invalid_value` | A value is out of range, a color cannot be parsed, or the camera is set both ways. |
-| `invalid_id` | An id is empty or duplicated. |
+| `invalid_id` | An id is empty, duplicated or longer than 256 bytes. |
 | `asset` | A glTF file cannot be read, lies outside the scene's folder or the media root, is not a regular file, or does not decode. |
 | `parse` | The JSON does not match the schema. |
 | `unsupported_version` | The document's `version` is not `1`. |

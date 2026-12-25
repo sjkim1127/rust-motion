@@ -18,6 +18,10 @@ use std::sync::Arc;
 /// Largest glTF file a scene may reference.
 pub const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
 
+/// Longest accepted node id, in bytes. Reports repeat ids (each interpenetrating pair names two),
+/// so one long id would be copied many times over.
+const MAX_ID_BYTES: usize = 256;
+
 /// Largest accepted viewport side, in pixels.
 const MAX_VIEWPORT_SIDE: u32 = 16_384;
 
@@ -660,6 +664,17 @@ fn validate(document: &Scene3DDocument) -> Result<(), DocumentError> {
 
     let mut ids = HashSet::new();
     for node in &document.nodes {
+        if node.id.len() > MAX_ID_BYTES {
+            // Only its start is said back: it may be huge.
+            let start: String = node.id.chars().take(16).collect();
+            return Err(DocumentError::InvalidId {
+                id: format!("{start}..."),
+                reason: format!(
+                    "ids are at most {MAX_ID_BYTES} bytes; this one has {}",
+                    node.id.len()
+                ),
+            });
+        }
         if node.id.trim().is_empty() {
             return Err(DocumentError::InvalidId {
                 id: node.id.clone(),

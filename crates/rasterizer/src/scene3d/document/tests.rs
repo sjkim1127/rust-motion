@@ -644,3 +644,21 @@ fn a_long_list_of_interpenetrations_is_cut_and_counted() {
         cut.notes
     );
 }
+
+#[test]
+fn a_long_node_id_is_refused_without_being_repeated() {
+    let scene = |id: &str| json!({ "nodes": [{ "id": id, "shape": { "type": "box", "size": [1.0, 1.0, 1.0] } }] });
+    // The limit counts bytes.
+    for id in ["x".repeat(256), "\u{e9}".repeat(128)] {
+        resolved(&doc(scene(&id)));
+    }
+
+    for id in ["x".repeat(257), "\u{e9}".repeat(129), " ".repeat(100_000)] {
+        let error = error_of(scene(&id));
+
+        assert_eq!(error.code(), "invalid_id");
+        let message = error.to_string();
+        assert!(message.contains("256"), "{message}");
+        assert!(message.len() < 200, "the id is repeated whole");
+    }
+}
