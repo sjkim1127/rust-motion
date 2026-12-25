@@ -6,8 +6,8 @@ use rust_motion_vex::hir::{
 };
 use rust_motion_vex::{json, validate_scene, Color};
 
-const DSL_FIXTURE: &str = include_str!("fixtures/logo.vext");
-const JSON_FIXTURE: &str = include_str!("fixtures/logo.vex.json");
+const DSL_FIXTURE: &str = include_str!("../fixtures/logo.vext");
+const JSON_FIXTURE: &str = include_str!("../fixtures/logo.vex.json");
 
 #[test]
 fn json_and_dsl_front_ends_produce_the_same_hir() {

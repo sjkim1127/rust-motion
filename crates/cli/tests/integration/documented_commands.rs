@@ -1,9 +1,7 @@
 //! Runs the first-run commands and Rhai scripts from the documentation in an empty directory, the
 //! way a user with only the installed binary would.
 
-#![cfg(feature = "rhai")]
-
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};

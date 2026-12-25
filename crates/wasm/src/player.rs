@@ -1,15 +1,19 @@
 //! WebAssembly real-time browser timeline player and canvas renderer.
 
+#[cfg(target_arch = "wasm32")]
 use rust_motion_composition::{
-    built_in_registry, format_timecode_frames, CompositionRegistry, FrameRate, NativeComposition,
-    NativeCompositionContext,
+    built_in_registry, format_timecode_frames, CompositionRegistry, FrameRate,
 };
+use rust_motion_composition::{NativeComposition, NativeCompositionContext};
 use rust_motion_noise::{fbm_2d, FbmOptions};
-use rust_motion_rasterizer::{
-    backend::FrameConfig, backend::RasterizerBackend, Color, Scene, SceneNode, TinySkiaBackend,
-};
+#[cfg(target_arch = "wasm32")]
+use rust_motion_rasterizer::{backend::FrameConfig, backend::RasterizerBackend, TinySkiaBackend};
+use rust_motion_rasterizer::{Color, Scene, SceneNode};
+#[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
+#[cfg(target_arch = "wasm32")]
 use wasm_bindgen::JsCast;
+#[cfg(target_arch = "wasm32")]
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
 
 /// Procedural TouchDesigner-style generative composition for real-time visual synthesis.
@@ -126,6 +130,7 @@ impl NativeComposition for TouchDesignerGenerativeComposition {
 ///
 /// Provides sub-16ms synchronous frame rendering, instant timeline scrubbing,
 /// play/pause/loop controls, composition switching, and dynamic JSON props.
+#[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub struct WasmPlayer {
     canvas: HtmlCanvasElement,
@@ -147,6 +152,7 @@ pub struct WasmPlayer {
     accumulated_ms: f64,
 }
 
+#[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 impl WasmPlayer {
     /// Initialize a new WASM player attached to the specified HTML canvas ID.

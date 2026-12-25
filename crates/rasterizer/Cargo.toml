@@ -70,7 +70,7 @@ gpu = ["wgpu", "pollster", "lyon_tessellation", "dep:bytemuck"]
 metal = ["dep:metal", "dep:bytemuck"]
 
 [dev-dependencies]
-criterion = { workspace = true, features = ["html_reports"] }
+criterion = { workspace = true }
 rust-motion-lensdb = { workspace = true }
 rust-motion-cms = { workspace = true }
 

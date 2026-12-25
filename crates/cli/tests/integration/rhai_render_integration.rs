@@ -1,5 +1,3 @@
-#![cfg(feature = "rhai")]
-
 use rust_motion_cli::{execute_render_command, RenderBackend, RenderRequest};
 use std::fs;
 use std::path::PathBuf;

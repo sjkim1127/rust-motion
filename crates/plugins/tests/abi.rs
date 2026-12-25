@@ -11,35 +11,33 @@ use serde_json::json;
 
 const INVERT: &[u8] = include_bytes!("fixtures/invert.wasm");
 
-/// A module implementing the ABI whose pieces can be swapped: `manifest` JSON, `version`,
-/// `filter` body (params `$buf $len $w $h $ch $fmt $pp $pl`, result i32) and extra items.
-fn module(manifest: &str, version: i32, filter: &str, extra: &str) -> Vec<u8> {
-    let escaped = manifest.replace('\\', "\\\\").replace('"', "\\\"");
-    let src = format!(
-        r#"(module
-  {extra}
-  (memory (export "memory") 1)
-  (data (i32.const 16) "{escaped}")
-  (func (export "pc_abi_version") (result i32) (i32.const {version}))
-  (func (export "pc_manifest") (result i64)
-    (i64.or (i64.shl (i64.const {len}) (i64.const 32)) (i64.const 16)))
-  (func (export "pc_alloc") (param $n i32) (result i32) (local $old i32)
-    (local.set $old (memory.grow (i32.shr_u (i32.add (local.get $n) (i32.const 65535)) (i32.const 16))))
-    (if (result i32) (i32.eq (local.get $old) (i32.const -1))
-      (then (i32.const 0)) (else (i32.mul (local.get $old) (i32.const 65536)))))
-  (func (export "pc_filter") (param $buf i32) (param $len i32) (param $w i32) (param $h i32)
-    (param $ch i32) (param $fmt i32) (param $pp i32) (param $pl i32) (result i32)
-    {filter})
-)"#,
-        len = manifest.len()
-    );
-    wat::parse_str(&src).unwrap_or_else(|e| panic!("bad test WAT: {e}\n{src}"))
-}
-
-const MANIFEST: &str = r#"{"id":"test.plugin","name":"Test","version":"1","kind":"filter"}"#;
-
-fn ok_module(filter: &str) -> Vec<u8> {
-    module(MANIFEST, 1, filter, "")
+fn fixture(name: &str) -> &'static [u8] {
+    match name {
+        "params_fill" => include_bytes!("fixtures/abi/params_fill.wasm"),
+        "nan_fill" => include_bytes!("fixtures/abi/nan_fill.wasm"),
+        "infinite_loop" => include_bytes!("fixtures/abi/infinite_loop.wasm"),
+        "memory_grow_trap" => include_bytes!("fixtures/abi/memory_grow_trap.wasm"),
+        "memory_grow_forever" => include_bytes!("fixtures/abi/memory_grow_forever.wasm"),
+        "oob_write" => include_bytes!("fixtures/abi/oob_write.wasm"),
+        "trap" => include_bytes!("fixtures/abi/trap.wasm"),
+        "div_by_zero" => include_bytes!("fixtures/abi/div_by_zero.wasm"),
+        "deep_recursion" => include_bytes!("fixtures/abi/deep_recursion.wasm"),
+        "error_code" => include_bytes!("fixtures/abi/error_code.wasm"),
+        "wrong_abi_version" => include_bytes!("fixtures/abi/wrong_abi_version.wasm"),
+        "bad_manifest" => include_bytes!("fixtures/abi/bad_manifest.wasm"),
+        "bad_manifest_id" => include_bytes!("fixtures/abi/bad_manifest_id.wasm"),
+        "bad_manifest_kind" => include_bytes!("fixtures/abi/bad_manifest_kind.wasm"),
+        "start_loops" => include_bytes!("fixtures/abi/start_loops.wasm"),
+        "wasi_import" => include_bytes!("fixtures/abi/wasi_import.wasm"),
+        "huge_memory" => include_bytes!("fixtures/abi/huge_memory.wasm"),
+        "no_filter" => include_bytes!("fixtures/abi/no_filter.wasm"),
+        "bad_manifest_ptr" => include_bytes!("fixtures/abi/bad_manifest_ptr.wasm"),
+        "bogus_alloc" => include_bytes!("fixtures/abi/bogus_alloc.wasm"),
+        "band_error_code_7" => include_bytes!("fixtures/abi/band_error_code_7.wasm"),
+        "band_trap" => include_bytes!("fixtures/abi/band_trap.wasm"),
+        "registry_ok" => include_bytes!("fixtures/abi/registry_ok.wasm"),
+        other => panic!("unknown fixture: {other}"),
+    }
 }
 
 fn surface(fmt: PixelFormat, w: i32, h: i32) -> Surface {
@@ -147,17 +145,7 @@ fn bands_are_seamless_and_selection_blends() {
 
 #[test]
 fn params_and_image_context_reach_the_plugin() {
-    // Writes params_len / 1000 into every sample, so the host must pass the JSON through.
-    let fill = r#"(local $i i32)
-      (block $done (loop $l
-        (br_if $done (i32.ge_u (local.get $i) (local.get $len)))
-        (f32.store (i32.add (local.get $buf) (local.get $i))
-          (f32.div (f32.convert_i32_u (local.get $pl)) (f32.const 1000)))
-        (local.set $i (i32.add (local.get $i) (i32.const 4)))
-        (br $l)))
-      (i32.const 0)"#;
-    let man = r#"{"id":"test.params","name":"P","kind":"filter","params":{"amount":{"type":"number","min":0,"max":10,"default":5}}}"#;
-    let p = Plugin::load(&module(man, 1, fill, ""), Limits::default()).unwrap();
+    let p = Plugin::load(fixture("params_fill"), Limits::default()).unwrap();
     assert_eq!(p.manifest().params_notation(), r#"{"amount":0..10=5}"#);
     let s = surface(PixelFormat::RGBA32F, 8, 8);
     let out = p
@@ -174,15 +162,7 @@ fn params_and_image_context_reach_the_plugin() {
 
 #[test]
 fn nan_and_out_of_range_output_is_sanitised() {
-    // Fills the buffer with NaN: every pixel keeps its value.
-    let nan = r#"(local $i i32)
-      (block $done (loop $l
-        (br_if $done (i32.ge_u (local.get $i) (local.get $len)))
-        (f32.store (i32.add (local.get $buf) (local.get $i)) (f32.const nan))
-        (local.set $i (i32.add (local.get $i) (i32.const 4)))
-        (br $l)))
-      (i32.const 0)"#;
-    let p = Plugin::load(&ok_module(nan), Limits::default()).unwrap();
+    let p = Plugin::load(fixture("nan_fill"), Limits::default()).unwrap();
     let s = surface(PixelFormat::RGBA32F, 8, 8);
     assert_eq!(
         p.apply(&s, Rect::new(0, 0, 8, 8), None, &json!({}))
@@ -200,24 +180,24 @@ fn hostile_modules_fail_quickly() {
     } else {
         Duration::from_secs(5)
     };
-    let cases: Vec<(&str, Vec<u8>)> = vec![
-        ("infinite loop", ok_module("(loop $l (br $l)) (i32.const 0)")),
-        ("memory.grow bomb, then trap", ok_module("(loop $l (br_if $l (i32.ne (memory.grow (i32.const 512)) (i32.const -1)))) unreachable")),
-        ("memory.grow forever", ok_module("(loop $l (drop (memory.grow (i32.const 1))) (br $l)) (i32.const 0)")),
-        ("out-of-bounds write", ok_module("(i32.store (i32.const -4) (i32.const 0)) (i32.const 0)")),
-        ("trap", ok_module("unreachable")),
-        ("division by zero", ok_module("(i32.div_u (i32.const 1) (local.get $ch))  (drop) (i32.div_u (i32.const 1) (i32.const 0))")),
-        ("deep recursion", module(MANIFEST, 1, "(call $r) (i32.const 0)", "(func $r (call $r))")),
-        ("error code", ok_module("(i32.const 7)")),
-        ("wrong ABI version", module(MANIFEST, 2, "(i32.const 0)", "")),
-        ("bad manifest", module("not json", 1, "(i32.const 0)", "")),
-        ("manifest with a bad id", module(r#"{"id":"a b","name":"x","kind":"filter"}"#, 1, "(i32.const 0)", "")),
-        ("manifest of the wrong kind", module(r#"{"id":"a","name":"x","kind":"panel"}"#, 1, "(i32.const 0)", "")),
-        ("start function loops", module(MANIFEST, 1, "(i32.const 0)", "(func $spin (loop $l (br $l))) (start $spin)")),
-        ("WASI import", module(MANIFEST, 1, "(i32.const 0)", r#"(import "wasi_snapshot_preview1" "fd_write" (func (param i32 i32 i32 i32) (result i32)))"#)),
+    let cases: [(&str, &[u8]); 14] = [
+        ("infinite loop", fixture("infinite_loop")),
+        ("memory.grow bomb, then trap", fixture("memory_grow_trap")),
+        ("memory.grow forever", fixture("memory_grow_forever")),
+        ("out-of-bounds write", fixture("oob_write")),
+        ("trap", fixture("trap")),
+        ("division by zero", fixture("div_by_zero")),
+        ("deep recursion", fixture("deep_recursion")),
+        ("error code", fixture("error_code")),
+        ("wrong ABI version", fixture("wrong_abi_version")),
+        ("bad manifest", fixture("bad_manifest")),
+        ("manifest with a bad id", fixture("bad_manifest_id")),
+        ("manifest of the wrong kind", fixture("bad_manifest_kind")),
+        ("start function loops", fixture("start_loops")),
+        ("WASI import", fixture("wasi_import")),
     ];
     for (name, bytes) in cases {
-        let (e, t) = run_err(&bytes, Limits::default());
+        let (e, t) = run_err(bytes, Limits::default());
         assert!(t < quick, "{name} took {t:?}");
         eprintln!("{name}: {e} ({t:?})");
     }
@@ -246,42 +226,21 @@ fn malformed_and_oversized_modules_are_refused() {
     };
     assert!(matches!(Plugin::load(INVERT, tiny), Err(Error::Module(_))));
     // Huge initial memory, manifest outside memory, missing exports, bogus allocations.
-    let huge = wat::parse_str(r#"(module (memory (export "memory") 60000))"#).unwrap();
-    assert!(Plugin::load(&huge, Limits::default()).is_err());
-    let no_filter = wat::parse_str(
-        r#"(module (memory (export "memory") 1) (func (export "pc_abi_version") (result i32) (i32.const 1))
-           (func (export "pc_manifest") (result i64) (i64.const 0)))"#,
-    )
-    .unwrap();
-    assert!(Plugin::load(&no_filter, Limits::default()).is_err());
-    let src = r#"(module (memory (export "memory") 1) (func (export "pc_abi_version") (result i32) (i32.const 1))
-           (func (export "pc_manifest") (result i64) (i64.const 0x00000064ffffff00))
-           (func (export "pc_alloc") (param i32) (result i32) (i32.const 16))
-           (func (export "pc_filter") (param i32 i32 i32 i32 i32 i32 i32 i32) (result i32) (i32.const 0)))"#;
+    assert!(Plugin::load(fixture("huge_memory"), Limits::default()).is_err());
+    assert!(Plugin::load(fixture("no_filter"), Limits::default()).is_err());
     assert!(matches!(
-        Plugin::load(&wat::parse_str(src).unwrap(), Limits::default()),
+        Plugin::load(fixture("bad_manifest_ptr"), Limits::default()),
         Err(Error::Abi(_))
     ));
-    let bogus_alloc = wat::parse_str(format!(
-        r#"(module (memory (export "memory") 1) (data (i32.const 16) "{}")
-           (func (export "pc_abi_version") (result i32) (i32.const 1))
-           (func (export "pc_manifest") (result i64) (i64.const {}))
-           (func (export "pc_alloc") (param i32) (result i32) (i32.const -16))
-           (func (export "pc_filter") (param i32 i32 i32 i32 i32 i32 i32 i32) (result i32) (i32.const 0)))"#,
-        MANIFEST.replace('"', "\\\""),
-        ((MANIFEST.len() as i64) << 32) | 16
-    ))
-    .unwrap();
-    let (e, _) = run_err(&bogus_alloc, Limits::default());
+    let (e, _) = run_err(fixture("bogus_alloc"), Limits::default());
     assert!(matches!(e, Error::Abi(_)), "{e}");
 }
 
 #[test]
 fn budgets_stop_runaway_plugins() {
-    let spin = ok_module("(loop $l (br $l)) (i32.const 0)");
     // Instruction budget.
     let (e, _) = run_err(
-        &spin,
+        fixture("infinite_loop"),
         Limits {
             fuel_base: 1_000_000,
             fuel_per_sample: 10,
@@ -300,29 +259,25 @@ fn parallel_bands_preserve_the_originating_error() {
     let mut s = Surface::new(PixelFormat::RGBA8);
     s.fill_rect(Rect::new(0, 0, 256, 256), &[0.0, 0.0, 0.0, 1.0]);
     s.fill_rect(Rect::new(0, 256, 256, 512), &[1.0, 0.0, 0.0, 1.0]);
-    for (body, expected) in [
+    for (bytes, expected) in [
         (
-            "(i32.const 7)",
+            fixture("band_error_code_7"),
             Error::Failed("pc_filter returned error code 7".into()),
         ),
         (
-            "unreachable",
+            fixture("band_trap"),
             Error::Trap("wasm `unreachable` instruction executed".into()),
         ),
     ] {
         // The later band fails immediately while the earlier one is still running (or hasn't
         // started). Collecting in band order must not turn that failure into sibling cancellation.
-        let filter = format!(
-            "(if (result i32) (f32.gt (f32.load (local.get $buf)) (f32.const 0.5)) \
-             (then {body}) (else (loop $spin (br $spin)) (i32.const 0)))"
-        );
         let limits = Limits {
             band_bytes: 1,
             fuel_base: 100_000_000,
             fuel_per_sample: 0,
             ..Limits::default()
         };
-        let p = Plugin::load(&ok_module(&filter), limits).unwrap();
+        let p = Plugin::load(bytes, limits).unwrap();
         let before = s.clone();
         let e = pool
             .install(|| p.apply(&s, Rect::new(0, 0, 256, 512), None, &json!({})))
@@ -339,7 +294,7 @@ fn parallel_bands_preserve_instruction_budget() {
         .build()
         .unwrap();
     let p = Plugin::load(
-        &ok_module("(loop $spin (br $spin)) (i32.const 0)"),
+        fixture("infinite_loop"),
         Limits {
             band_bytes: 1,
             fuel_base: 1_000_000,
@@ -360,10 +315,9 @@ fn parallel_bands_preserve_instruction_budget() {
 
 #[test]
 fn wall_clock_budget_stops_runaway_plugins() {
-    let spin = ok_module("(loop $l (br $l)) (i32.const 0)");
     // Wall-clock budget, with an effectively unlimited instruction budget.
     let (e, t) = run_err(
-        &spin,
+        fixture("infinite_loop"),
         Limits {
             fuel_base: u64::MAX / 4,
             wall_time_ms: 300,
@@ -418,13 +372,7 @@ fn memory_cap_limits_bands() {
 fn registry_install_list_remove() {
     // Its own id: the registry is process-wide and tests run in parallel.
     let id = "test.registry";
-    let p = rust_motion_plugins::registry::install_bytes(&module(
-        r#"{"id":"test.registry","name":"R","kind":"filter"}"#,
-        1,
-        "(i32.const 0)",
-        "",
-    ))
-    .unwrap();
+    let p = rust_motion_plugins::registry::install_bytes(fixture("registry_ok")).unwrap();
     assert_eq!(p.id(), id);
     let rev = rust_motion_plugins::registry::revision();
     assert!(rust_motion_plugins::registry::list()

@@ -2,4 +2,6 @@
 # Repository automation; see `cargo xtask help`.
 xtask = "run --quiet --package xtask --"
 # Run every crate's micro-benchmarks once, as CI does (debug build, no timing).
-bench-smoke = "test --locked --workspace --exclude rust-motion-python --features rust-motion-affinity/synth --bench micro"
+# Delegated to xtask so `rust-motion-affinity/synth` runs separately and does not
+# trigger feature-unification rebuilds across rasterizer and its dependents.
+bench-smoke = "run --quiet --package xtask -- bench-smoke"

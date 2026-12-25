@@ -92,7 +92,7 @@ urlencoding       = "2.1"
 # Image / rasterizer
 gif               = "0.14"
 weezl             = "0.1"
-image             = "0.25"
+image             = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "rayon"] }
 tiny-skia         = "0.12"
 resvg             = { version = "0.51", default-features = false }
 svgtypes          = "0.16"
@@ -177,6 +177,156 @@ wasm-bindgen            = "0.2"
 js-sys                  = "0.3"
 web-sys                 = "0.3"
 console_error_panic_hook = "0.1"
+
+[profile.dev]
+# Keep file:line backtraces while cutting debuginfo size, disk I/O, and link times.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+# Omit debuginfo for external dependencies. Keep default opt-level = 0 here so proc-macros
+# (`syn`, `serde_derive`, `thiserror-impl`, etc.), build scripts (`rquickjs-sys`), and
+# non-hot crates (`tokio`, `rhai`, `wast`, `criterion`, `regex-automata`) compile quickly;
+# `package."*"` takes precedence over `build-override` in Cargo.
+debug = 0
+
+# Compute-hot external dependencies used heavily in rendering, image/audio decoding,
+# compression, and sandboxed filter tests (compiled once and cached by sccache/CI).
+[profile.dev.package.tiny-skia]
+opt-level = 2
+
+[profile.dev.package.tiny-skia-path]
+opt-level = 2
+
+[profile.dev.package.image]
+opt-level = 2
+
+[profile.dev.package.image-webp]
+opt-level = 2
+
+[profile.dev.package.zune-jpeg]
+opt-level = 2
+
+[profile.dev.package.zune-core]
+opt-level = 2
+
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.gif]
+opt-level = 2
+
+[profile.dev.package.fdeflate]
+opt-level = 2
+
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+
+[profile.dev.package.flate2]
+opt-level = 2
+
+[profile.dev.package.crc32fast]
+opt-level = 2
+
+[profile.dev.package.simd-adler32]
+opt-level = 2
+
+[profile.dev.package.adler2]
+opt-level = 2
+
+[profile.dev.package.ruzstd]
+opt-level = 2
+
+[profile.dev.package.brotli]
+opt-level = 2
+
+[profile.dev.package.rustfft]
+opt-level = 2
+
+[profile.dev.package.moxcms]
+opt-level = 2
+
+[profile.dev.package.pxfm]
+opt-level = 2
+
+[profile.dev.package.ab_glyph]
+opt-level = 2
+
+[profile.dev.package.ab_glyph_rasterizer]
+opt-level = 2
+
+[profile.dev.package.rustybuzz]
+opt-level = 2
+
+[profile.dev.package.resvg]
+opt-level = 2
+
+[profile.dev.package.usvg]
+opt-level = 2
+
+[profile.dev.package.symphonia-core]
+opt-level = 2
+
+[profile.dev.package.symphonia-codec-aac]
+opt-level = 2
+
+[profile.dev.package.symphonia-bundle-mp3]
+opt-level = 2
+
+[profile.dev.package.symphonia-codec-pcm]
+opt-level = 2
+
+[profile.dev.package.wasmi]
+opt-level = 2
+
+[profile.dev.package.wasmi_core]
+opt-level = 2
+
+[profile.dev.package.wasmi_ir]
+opt-level = 2
+
+[profile.dev.package.wasmi_collections]
+opt-level = 2
+
+# Pure-Rust DSP, image-filter, and codec crates run heavy nested pixel/sample loops in tests;
+# optimizing them cuts tens of minutes of debug test runtime down to seconds while keeping
+# `debug-assertions` and `overflow-checks` enabled. `rust-motion-algo` uses `opt-level = 1`
+# to balance compile time against test runtime; `rust-motion-psd` and `rust-motion-hevc` stay
+# at `opt-level = 0` because their tests already finish in a few seconds unoptimized.
+[profile.dev.package.rust-motion-algo]
+opt-level = 1
+
+[profile.dev.package.rust-motion-audio-dsp]
+opt-level = 2
+
+[profile.dev.package.rust-motion-aacenc]
+opt-level = 2
+
+[profile.dev.package.rust-motion-color]
+opt-level = 2
+
+[profile.dev.package.rust-motion-dng]
+opt-level = 2
+
+[profile.dev.package.rust-motion-gif]
+opt-level = 2
+
+[profile.dev.package.rust-motion-h264dec]
+opt-level = 2
+
+[profile.dev.package.rust-motion-h264enc]
+opt-level = 1
+
+[profile.dev.package.rust-motion-inpaint]
+opt-level = 2
+
+[profile.dev.package.rust-motion-noise]
+opt-level = 2
+
+[profile.dev.package.rust-motion-raster]
+opt-level = 2
+
+[profile.dev.package.rust-motion-rmlc]
+opt-level = 2
 
 [profile.release]
 opt-level  = 3
