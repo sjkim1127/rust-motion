@@ -31,6 +31,7 @@
 
 ### Fixed
 
+- **GPU backends lost content under a moved null object**: inside a translucent or effect layer that is drawn on the CPU for the GPU, a `NullObject`'s transform was left out of the region to draw, so the content it moved was cut off or missing.
 - **Metal backend ignored failed GPU work**: a command buffer that the GPU did not complete now fails the frame with an error instead of returning the partly drawn image.
 - **A GPU error no longer aborts the process.** An error `wgpu` reports or panics with during a render, such as running out of memory, now fails that render with `GPU error: ...`; no frame rendered after it is handed on.
 - **Pictures larger than a GPU texture** (an image, GIF, video or painted stroke, or a Lottie drawn that large) panicked the GPU backend. The whole frame is now rendered by the CPU fallback and counted as `texture_limit`.

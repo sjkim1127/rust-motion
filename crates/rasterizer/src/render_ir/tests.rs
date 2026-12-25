@@ -2066,3 +2066,94 @@ fn a_3d_pass_needs_a_target_of_its_crop_size() {
         Err(GraphValidationError::InvalidPassParams { .. })
     ));
 }
+
+/// The frame a plan with a CPU island gives must be the frame the CPU renderer draws.
+fn assert_island_matches_the_cpu_render(label: &str, scene: &Scene, cfg: &FrameConfig) {
+    let opts = LowerOptions {
+        max_texture_dimension_2d: 8192,
+        capabilities: CapabilityFlags::RASTER_2D_ANALYTIC
+            .union(CapabilityFlags::OFFSCREEN_COMPOSITE)
+            .union(CapabilityFlags::CPU_ISLAND),
+        msaa_samples: 1,
+    };
+    let plan = lower_scene_to_plan(scene, cfg, &opts).unwrap();
+    let backend = TinySkiaBackend::headless();
+    let (planned, report) = CpuReferenceExecutor::new(&backend)
+        .execute_plan(&plan, cfg)
+        .unwrap();
+    assert_eq!(report.cpu_island_passes, 1, "{label}");
+    assert!(
+        report.cpu_island_pixels < u64::from(cfg.width) * u64::from(cfg.height),
+        "{label}: the island covers the canvas"
+    );
+    let direct = backend.render_frame(scene, cfg).unwrap();
+    // Rounding of the island's composite is one level at most.
+    let apart = direct
+        .pixels()
+        .zip(planned.pixels())
+        .filter(|(a, b)| a.0.iter().zip(b.0).any(|(a, b)| a.abs_diff(b) > 1))
+        .count();
+    assert_eq!(apart, 0, "{label}: pixels that differ");
+}
+
+fn translucent_layer(children: Vec<SceneNode>) -> SceneNode {
+    SceneNode::Layer {
+        opacity: 0.6,
+        blend_mode: BlendMode::Normal,
+        clip: None,
+        mask: None,
+        mask_mode: MaskMode::Alpha,
+        filters: Vec::new(),
+        shadow: None,
+        children,
+    }
+}
+
+fn filled_rect(x: f32, y: f32, w: f32, h: f32, fill: Color) -> SceneNode {
+    SceneNode::Rect {
+        x,
+        y,
+        w,
+        h,
+        fill,
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 0.0,
+    }
+}
+
+fn viewport_of(w: f32, h: f32, scene: Box<crate::scene3d::Scene3D>, opacity: f32) -> SceneNode {
+    SceneNode::Scene3D {
+        x: 0.0,
+        y: 0.0,
+        w,
+        h,
+        scene,
+        opacity,
+    }
+}
+
+#[test]
+fn an_island_under_a_null_object_is_placed_as_the_cpu_draws_it() {
+    let cfg = FrameConfig::new(160, 96, 0, 30.0);
+    for (label, content) in [
+        ("viewport", viewport_of(70.0, 50.0, lit_cube(), 1.0)),
+        (
+            "rectangle",
+            filled_rect(0.0, 0.0, 70.0, 50.0, Color::rgb(220, 40, 40)),
+        ),
+    ] {
+        let scene = Scene {
+            nodes: vec![
+                filled_rect(0.0, 0.0, 160.0, 96.0, Color::rgb(20, 30, 60)),
+                translucent_layer(vec![SceneNode::NullObject {
+                    id: Some("rig".into()),
+                    transform: Transform2D::translate(80.0, 40.0),
+                    opacity: 1.0,
+                    children: vec![content, filled_rect(0.0, 0.0, 10.0, 10.0, Color::WHITE)],
+                }]),
+            ],
+        };
+        assert_island_matches_the_cpu_render(label, &scene, &cfg);
+    }
+}

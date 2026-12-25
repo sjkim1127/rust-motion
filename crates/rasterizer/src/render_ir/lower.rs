@@ -2315,7 +2315,13 @@ fn isolatable_nodes_aabb(
                     )?)
                 }
             }
+            // The CPU renderer draws a null object as a group.
             SceneNode::Group {
+                transform: group_transform,
+                children,
+                ..
+            }
+            | SceneNode::NullObject {
                 transform: group_transform,
                 children,
                 ..
@@ -2325,9 +2331,6 @@ fn isolatable_nodes_aabb(
                 canvas_w,
                 canvas_h,
             )?,
-            SceneNode::NullObject { children, .. } => {
-                isolatable_nodes_aabb(children, transform, canvas_w, canvas_h)?
-            }
             SceneNode::Layer {
                 opacity,
                 blend_mode,
@@ -4651,6 +4654,30 @@ mod transform_tests {
         assert_eq!(
             (bounds.x, bounds.y, bounds.w, bounds.h),
             (40.0, 20.0, 40.0, 40.0)
+        );
+    }
+
+    #[test]
+    fn island_bounds_apply_a_null_object_transform() {
+        let layer = SceneNode::Layer {
+            opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            clip: None,
+            mask: None,
+            mask_mode: Default::default(),
+            filters: Vec::new(),
+            shadow: None,
+            children: vec![SceneNode::NullObject {
+                id: Some("rig".into()),
+                transform: Transform2D::translate(80.0, 40.0),
+                opacity: 1.0,
+                children: vec![image(20.0, 30.0)],
+            }],
+        };
+        let bounds = isolatable_cpu_node_bounds(&layer, 128, 128).unwrap();
+        assert_eq!(
+            (bounds.x, bounds.y, bounds.w, bounds.h),
+            (80.0, 40.0, 20.0, 30.0)
         );
     }
 }

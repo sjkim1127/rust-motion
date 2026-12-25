@@ -952,3 +952,80 @@ fn a_viewport_larger_than_the_device_limit_is_an_error() {
         assert!(error.contains("limit"), "{width}x{height}: {error}");
     }
 }
+
+/// Render a scene whose viewport shares a translucent layer, so it costs a bounded CPU
+/// island, and check the Metal frame against the CPU one.
+fn assert_island_parity(executor: &MetalComputeExecutor, name: &str, children: Vec<SceneNode>) {
+    let canvas = Scene {
+        nodes: vec![
+            rect(0.0, 0.0, 256.0, 192.0, Color::rgb(40, 60, 90)),
+            SceneNode::Layer {
+                opacity: 0.6,
+                blend_mode: crate::scene::BlendMode::Normal,
+                clip: None,
+                mask: None,
+                mask_mode: Default::default(),
+                filters: Vec::new(),
+                shadow: None,
+                children,
+            },
+        ],
+    };
+    let config = FrameConfig::new(CANVAS.0, CANVAS.1, 0, 30.0);
+    let plan = lower(executor, &canvas, &config);
+    let islands = plan
+        .graph
+        .passes
+        .iter()
+        .filter(|pass| {
+            matches!(
+                pass.op,
+                PassOp::CpuIsland {
+                    bounds: Some(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(islands, 1, "{name}");
+    let (metal, _) = executor.execute_plan(&plan, &config).expect("Metal frame");
+    let cpu = TinySkiaBackend::headless()
+        .render_frame(&canvas, &config)
+        .expect("CPU frame");
+    let d = diff(cpu.as_raw(), metal.as_raw());
+    eprintln!("{name}: {d:?}");
+    assert_close(name, &d, FRAME_MEAN);
+}
+
+fn null_object(transform: Transform2D, children: Vec<SceneNode>) -> SceneNode {
+    SceneNode::NullObject {
+        id: Some("rig".into()),
+        transform,
+        opacity: 1.0,
+        children,
+    }
+}
+
+#[test]
+fn islands_under_a_null_object_match_the_cpu_renderer() {
+    let Some(executor) = executor() else {
+        return;
+    };
+    let marker = || rect(0.0, 0.0, 10.0, 10.0, Color::WHITE);
+    for (name, content) in [
+        ("viewport", viewport_node(0.0, 0.0, unlit_scene(), 1.0)),
+        (
+            "rectangle",
+            rect(0.0, 0.0, 70.0, 50.0, Color::rgb(220, 40, 40)),
+        ),
+    ] {
+        assert_island_parity(
+            &executor,
+            name,
+            vec![null_object(
+                Transform2D::translate(80.0, 40.0),
+                vec![content, marker()],
+            )],
+        );
+    }
+}

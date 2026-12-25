@@ -8393,6 +8393,60 @@ fn a_viewport_that_draws_nothing_costs_no_fallback() {
     assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
 }
 
+/// `render_frame` and `render_stream`, whose CPU islands render on a worker thread, must
+/// both give the CPU frame.
+fn assert_frame_and_stream_close(gpu: &WgpuBackend, label: &str, scene: &Scene, size: [u32; 2]) {
+    let config_for = |frame| FrameConfig::new(size[0], size[1], frame, 30.0);
+    let image = gpu.render_frame(scene, &config_for(0)).unwrap();
+    assert_scene3d_close(label, image.as_raw(), scene, &config_for(0));
+    let mut frames = 0;
+    gpu.render_stream(
+        3,
+        &|_| Ok(scene.clone()),
+        &|f| config_for(f),
+        &mut |f, rgba: &[u8]| {
+            assert_scene3d_close(&format!("{label}, frame {f}"), rgba, scene, &config_for(f));
+            frames += 1;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(frames, 3, "{label}");
+}
+
+#[test]
+fn a_null_object_in_a_translucent_layer_moves_its_island() {
+    use crate::scene::Transform2D;
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping null object island test");
+        return;
+    };
+    let mut viewport = cube_viewport([0.0, 0.0, 70.0, 50.0], &casting_lights(false), 0.5);
+    if let SceneNode::Scene3D { scene, .. } = &mut viewport {
+        scene.background = crate::scene3d::Scene3DBackground::Solid {
+            color: Color::rgb(220, 40, 40),
+        };
+    }
+    let mut rectangle = backdrop_rect(50.0);
+    if let SceneNode::Rect { fill, .. } = &mut rectangle {
+        *fill = Color::rgb(220, 40, 40);
+    }
+    for (label, content) in [("viewport", viewport), ("rectangle", rectangle)] {
+        let scene = Scene {
+            nodes: vec![
+                backdrop_rect(96.0),
+                faded_layer(vec![SceneNode::NullObject {
+                    id: Some("rig".into()),
+                    transform: Transform2D::translate(80.0, 40.0),
+                    opacity: 1.0,
+                    children: vec![content, backdrop_rect(10.0)],
+                }]),
+            ],
+        };
+        assert_frame_and_stream_close(&gpu, label, &scene, [160, 96]);
+    }
+}
+
 #[test]
 fn nested_groups_place_a_3d_viewport_the_same_on_gpu_and_cpu() {
     use crate::scene::Transform2D;
