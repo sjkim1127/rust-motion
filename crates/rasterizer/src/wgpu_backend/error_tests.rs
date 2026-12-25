@@ -121,20 +121,27 @@ fn an_error_retires_the_backend() {
     assert_eq!(image.get_pixel(16, 16).0, [240, 160, 40, 255]);
 }
 
-// `wgpu` panics on a few errors without asking its handler, a rejected submit
-// among them.
+// `wgpu` panics on a few errors without asking its handler, reading a buffer
+// that is not mapped among them. The buffer outlives the render, because `wgpu`
+// releases nothing that is dropped while unwinding, and the device would stay.
 #[test]
 fn a_panic_from_wgpu_fails_the_render() {
     let Some(gpu) = gpu_or_skip("a_panic_from_wgpu_fails_the_render") else {
         return;
     };
+    let unmapped = gpu.ctx.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("unmapped"),
+        size: 16,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
     let mut sink = |_: u32, _: &[u8]| Ok(());
 
     let error = gpu
         .render_stream(
             2,
             &|_| {
-                submit_a_destroyed_buffer(&gpu);
+                drop(unmapped.slice(..).get_mapped_range());
                 Ok(scene())
             },
             &|frame| FrameConfig { frame, ..CONFIG },
@@ -143,23 +150,32 @@ fn a_panic_from_wgpu_fails_the_render() {
         .expect_err("the stream must fail");
 
     assert!(matches!(error, RasterError::Gpu(_)), "got {error}");
-    assert!(error.to_string().contains("Queue::submit"), "got {error}");
+    assert!(
+        error.to_string().contains("Buffer::get_mapped_range"),
+        "got {error}"
+    );
 }
 
+// Caught here rather than with `should_panic`, so that the backend is dropped
+// after the unwinding, which is when `wgpu` releases its device.
 #[test]
-#[should_panic(expected = "a bug in the caller")]
 fn other_panics_are_not_taken_for_gpu_errors() {
     let Some(gpu) = gpu_or_skip("other_panics_are_not_taken_for_gpu_errors") else {
-        panic!("a bug in the caller: no adapter, nothing to test");
+        return;
     };
     let mut sink = |_: u32, _: &[u8]| Ok(());
 
-    let _ = gpu.render_stream(
-        1,
-        &|_| panic!("a bug in the caller"),
-        &|frame| FrameConfig { frame, ..CONFIG },
-        &mut sink,
-    );
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        gpu.render_stream(
+            1,
+            &|_| panic!("a bug in the caller"),
+            &|frame| FrameConfig { frame, ..CONFIG },
+            &mut sink,
+        )
+    }))
+    .expect_err("the panic must come through");
+
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"a bug in the caller"));
 }
 
 #[test]
@@ -174,26 +190,6 @@ fn a_lost_device_is_reported_as_a_gpu_error() {
         .expect_err("a render on a lost device");
 
     assert!(matches!(error, RasterError::Gpu(_)), "got {error}");
-}
-
-fn submit_a_destroyed_buffer(gpu: &WgpuBackend) {
-    let buffer = |usage| {
-        gpu.ctx.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("destroyed"),
-            size: 16,
-            usage,
-            mapped_at_creation: false,
-        })
-    };
-    let source = buffer(wgpu::BufferUsages::COPY_SRC);
-    let target = buffer(wgpu::BufferUsages::COPY_DST);
-    let mut encoder = gpu
-        .ctx
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    encoder.copy_buffer_to_buffer(&source, 0, &target, 0, 16);
-    source.destroy();
-    gpu.ctx.queue.submit(Some(encoder.finish()));
 }
 
 // The frame fits the adapter but the video drawn in it does not. A small limit
