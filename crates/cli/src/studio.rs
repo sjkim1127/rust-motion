@@ -2,6 +2,7 @@
 //! scrubbing, and hybrid native/Chromium pipeline management.
 
 use crate::studio_guard::refuse_foreign;
+use crate::studio_scene::{self, is_scene_file};
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
@@ -72,8 +73,13 @@ pub async fn run_studio(port: u16, open: bool, project: Option<&Path>) -> anyhow
     println!("  • Architecture: Hybrid Engine");
     println!("    - Native:   tiny-skia / wgpu (10x faster motion graphics)");
     println!("    - Web/3D:   Chromium worker (Three.js & Remotion parity)");
-    if let Some(p) = project {
-        println!("  • Loaded Project: {}", p.display());
+    match project {
+        Some(path) if is_scene_file(path) => println!(
+            "  • 3D scene: {} (CPU preview, redrawn on every save)",
+            path.display()
+        ),
+        Some(path) => println!("  • Loaded Project: {}", path.display()),
+        None => {}
     }
 
     println!("=======================================================\n");
@@ -102,6 +108,24 @@ pub async fn serve_studio(
         frame_cache: Arc::new(Mutex::new(VecDeque::with_capacity(PREVIEW_CACHE_CAPACITY))),
     };
 
+    let router = Router::new()
+        .route("/api/status", get(api_status_handler))
+        .route("/api/compositions", get(api_compositions_handler))
+        .route("/api/frame", get(api_frame_handler))
+        .with_state(state.clone());
+
+    let router = match project.filter(|path| is_scene_file(path)) {
+        Some(scene) => router.merge(studio_scene::routes(scene)),
+        None => router.merge(composition_routes(state)),
+    };
+    let router = router.layer(middleware::from_fn_with_state(port, refuse_foreign));
+
+    axum::serve(listener, router).await?;
+    Ok(())
+}
+
+/// The page and socket that preview the built-in compositions.
+fn composition_routes(state: StudioState) -> Router {
     let dist_candidates = [
         PathBuf::from("apps/studio/dist"),
         PathBuf::from("apps/studio-web/dist"),
@@ -112,25 +136,15 @@ pub async fn serve_studio(
         .into_iter()
         .find(|p| p.is_dir() && p.join("index.html").is_file());
 
-    let mut router = Router::new()
-        .route("/ws", get(ws_handler))
-        .route("/api/status", get(api_status_handler))
-        .route("/api/compositions", get(api_compositions_handler))
-        .route("/api/frame", get(api_frame_handler));
-
-    if let Some(ref dir) = dist_dir {
-        info!("Serving static web studio frontend from {}", dir.display());
-        router = router.fallback_service(ServeDir::new(dir));
-    } else {
-        router = router.route("/", get(embedded_studio_html));
-    }
-
-    let router = router
-        .layer(middleware::from_fn_with_state(port, refuse_foreign))
-        .with_state(state);
-
-    axum::serve(listener, router).await?;
-    Ok(())
+    let router = Router::new().route("/ws", get(ws_handler));
+    let router = match dist_dir {
+        Some(dir) => {
+            info!("Serving static web studio frontend from {}", dir.display());
+            router.fallback_service(ServeDir::new(dir))
+        }
+        None => router.route("/", get(embedded_studio_html)),
+    };
+    router.with_state(state)
 }
 
 async fn api_status_handler(State(state): State<StudioState>) -> impl IntoResponse {
