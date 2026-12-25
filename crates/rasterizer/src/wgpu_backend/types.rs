@@ -4,7 +4,13 @@ use lyon_tessellation::FillVertex;
 use std::sync::Arc;
 use tiny_skia::Transform;
 
+/// The stops one instance carries; a gradient with more is drawn as several.
 pub(crate) const MAX_GRADIENT_STOPS: usize = 16;
+/// Set in `kind_data[1]`, above the stop count, when the stops of another
+/// instance come before those of this one.
+pub(crate) const GRADIENT_CONTINUES_BEFORE: u32 = 1 << 8;
+/// The same for stops that come after.
+pub(crate) const GRADIENT_CONTINUES_AFTER: u32 = 1 << 9;
 pub(crate) const SAMPLE_COUNT: u32 = 4;
 /// Largest side the shared text atlas may grow to (an 8192² R8 atlas is
 /// 64 MiB). It starts at 2048² and grows only when one frame needs more room.
@@ -141,6 +147,8 @@ pub(crate) struct GpuInstance {
 impl GpuInstance {
     pub(crate) fn solid(color: Color, opacity: f32, transform: Transform) -> Self {
         let (transform_x, transform_y) = transform_rows(transform);
+        // The CPU reference clamps the product of the opacities where it draws.
+        let opacity = opacity.clamp(0.0, 1.0);
         Self {
             kind_data: [4, 0, 0, 0],
             bounds: [0.0; 4],
@@ -212,8 +220,10 @@ pub(crate) enum DrawCommand {
     Video {
         instance: GpuInstance,
         src: String,
+        /// Source time, after any time remap.
         time: f64,
         looped: bool,
+        interpolation: crate::time_remap::FrameInterpolationMode,
         fit: ImageFit,
     },
     Lottie {
@@ -246,6 +256,14 @@ pub(crate) enum DrawCommand {
         instance: GpuInstance,
         entry: crate::text_atlas::AtlasEntry,
     },
+    /// A fragment shader, drawn into a texture of `size` for this frame.
+    Shader {
+        instance: GpuInstance,
+        source: String,
+        time: f32,
+        params: [f32; 4],
+        size: (u32, u32),
+    },
 }
 
 pub(crate) struct GpuPathMask {
@@ -266,7 +284,8 @@ impl DrawCommand {
             | Self::Emoji { instance, .. }
             | Self::AudioVisualizer { instance, .. }
             | Self::AnimatedStroke { instance, .. }
-            | Self::Text { instance, .. } => instance,
+            | Self::Text { instance, .. }
+            | Self::Shader { instance, .. } => instance,
         }
     }
 
@@ -281,7 +300,8 @@ impl DrawCommand {
             | Self::Emoji { instance, .. }
             | Self::AudioVisualizer { instance, .. }
             | Self::AnimatedStroke { instance, .. }
-            | Self::Text { instance, .. } => instance,
+            | Self::Text { instance, .. }
+            | Self::Shader { instance, .. } => instance,
         }
     }
 }

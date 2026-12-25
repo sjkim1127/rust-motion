@@ -11,7 +11,6 @@ rules, and applies to people as well as coding agents.
 - Optional tools:
   - `cargo-nextest`, a faster test runner;
   - `cargo-deny` and `cargo-audit`, for dependency checks;
-  - FFmpeg, only for the optional `ffmpeg-cli` backend;
   - Node.js 22+, for the optional Remotion compatibility bridge tests (`crates/cli/tests/remotion_bridge.test.mjs`).
 
 ```bash

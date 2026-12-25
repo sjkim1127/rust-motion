@@ -71,7 +71,7 @@ impl From<ExecutionError> for RasterError {
         match err {
             ExecutionError::Raster(r) => r,
             ExecutionError::Cancelled => RasterError::Cancelled,
-            ExecutionError::DeviceLost(msg) => RasterError::Init(format!("GPU device lost: {msg}")),
+            ExecutionError::DeviceLost(msg) => RasterError::Gpu(format!("device lost: {msg}")),
             other => RasterError::Scene(other.to_string()),
         }
     }
@@ -118,6 +118,7 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                 .union(CapabilityFlags::PATH_MASK)
                 .union(CapabilityFlags::SHADER_PASS)
                 .union(CapabilityFlags::COMPUTE_PASS)
+                .union(CapabilityFlags::EXTENDED_KERNELS)
                 .union(CapabilityFlags::COPY_OP)
                 .union(CapabilityFlags::CPU_ISLAND)
                 .union(CapabilityFlags::RASTER_EXTENDED)
@@ -411,50 +412,11 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                     }
                 }
 
-                PassOp::Shader {
-                    x,
-                    y,
-                    w,
-                    h,
-                    source,
-                    time,
-                    params,
-                    opacity,
-                    clear,
-                } => {
-                    let dst = match surfaces.get_mut(&dst_id) {
-                        Some(CpuSurface::Color(p)) => p,
-                        _ => {
-                            return Err(ExecutionError::SubmissionFailed {
-                                pass: pid,
-                                reason: "Shader destination is not a color surface".into(),
-                            })
-                        }
-                    };
-                    if let ClearOp::Clear(c) = clear {
-                        dst.fill(c.to_tiny_skia_color());
-                    }
-                    let node = SceneNode::Shader {
-                        x: *x,
-                        y: *y,
-                        w: *w,
-                        h: *h,
-                        source: source.clone(),
-                        time: *time,
-                        params: *params,
-                        opacity: *opacity,
-                    };
-                    self.backend.render_nodes_into_pixmap(
-                        dst,
-                        std::slice::from_ref(&node),
-                        config.fps,
-                    )?;
-                }
-
                 PassOp::FractalNoise {
                     config: noise,
                     origin,
                     size,
+                    transform,
                 } => {
                     let dst = match surfaces.get_mut(&dst_id) {
                         Some(CpuSurface::Color(p)) => p,
@@ -465,14 +427,31 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                             })
                         }
                     };
-                    let dst_w = dst.width();
-                    crate::vfx::write_fractal_noise_window(
-                        dst.data_mut(),
-                        dst_w,
-                        noise,
-                        *origin,
-                        *size,
-                    );
+                    if let Some([sx, ky, kx, sy, tx, ty]) = *transform {
+                        dst.fill(tiny_skia::Color::TRANSPARENT);
+                        let noise_pm = crate::vfx::generate_fractal_noise_pixmap(
+                            size[0].max(1),
+                            size[1].max(1),
+                            noise,
+                        );
+                        dst.draw_pixmap(
+                            0,
+                            0,
+                            noise_pm.as_ref(),
+                            &PixmapPaint::default(),
+                            Transform::from_row(sx, ky, kx, sy, tx, ty),
+                            None,
+                        );
+                    } else {
+                        let dst_w = dst.width();
+                        crate::vfx::write_fractal_noise_window(
+                            dst.data_mut(),
+                            dst_w,
+                            noise,
+                            *origin,
+                            *size,
+                        );
+                    }
                 }
 
                 PassOp::Scene3D { scene, viewport } => {
@@ -538,6 +517,21 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                             | KERNEL_COLOR_MATRIX
                             | KERNEL_LUT_3D
                             | KERNEL_RESAMPLE
+                            | KERNEL_APPLY_MASK
+                            | KERNEL_SHADOW_TINT
+                            | KERNEL_CHROMATIC_ABERRATION
+                            | KERNEL_DISTORT
+                            | KERNEL_RADIAL_BLUR
+                            | KERNEL_MOTION_BLUR
+                            | KERNEL_LENS_CORRECTION
+                            | KERNEL_DISPLACEMENT_MAP
+                            | KERNEL_OPTICAL_GLOW_EXTRACT
+                            | KERNEL_OPTICAL_GLOW_ACC
+                            | KERNEL_OPTICAL_GLOW_BLEND
+                            | KERNEL_FILM_GRAIN
+                            | KERNEL_HALATION_EXTRACT
+                            | KERNEL_HALATION_BLUR
+                            | KERNEL_HALATION_BLEND
                     ) {
                         return Err(ExecutionError::UnsupportedCapability {
                             backend: caps.backend_name,
@@ -559,6 +553,35 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                                 reason: "Compute source must be a color surface".into(),
                             })
                         }
+                    };
+                    let mask_snapshot = if matches!(
+                        kernel.as_str(),
+                        KERNEL_APPLY_MASK
+                            | KERNEL_OPTICAL_GLOW_ACC
+                            | KERNEL_OPTICAL_GLOW_BLEND
+                            | KERNEL_HALATION_BLEND
+                    ) {
+                        let mask_id = pass.reads.get(1).copied().ok_or_else(|| {
+                            ExecutionError::SubmissionFailed {
+                                pass: pid,
+                                reason: format!("{kernel} requires a second read resource"),
+                            }
+                        })?;
+                        match surfaces.get(&mask_id) {
+                            Some(CpuSurface::Color(p)) => {
+                                Some((p.width(), p.height(), p.data().to_vec()))
+                            }
+                            _ => {
+                                return Err(ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: format!(
+                                        "{kernel} second input must be a color surface"
+                                    ),
+                                })
+                            }
+                        }
+                    } else {
+                        None
                     };
                     let dst = match surfaces.get_mut(&dst_id) {
                         Some(CpuSurface::Color(p)) => p,
@@ -584,11 +607,178 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                     match kernel.as_str() {
                         KERNEL_SEPARABLE_BOX_BLUR_H => {
                             let radius = params.first().copied().unwrap_or(0.0).max(0.0) as usize;
-                            separable_box_blur_h_cpu(&src_bytes, out, w, h, radius);
+                            let edge_repeat = params.get(1).copied().unwrap_or(0.0) >= 0.5;
+                            separable_box_blur_h_cpu(&src_bytes, out, w, h, radius, edge_repeat);
                         }
                         KERNEL_SEPARABLE_BOX_BLUR_V => {
                             let radius = params.first().copied().unwrap_or(0.0).max(0.0) as usize;
-                            separable_box_blur_v_cpu(&src_bytes, out, w, h, radius);
+                            let edge_repeat = params.get(1).copied().unwrap_or(0.0) >= 0.5;
+                            separable_box_blur_v_cpu(&src_bytes, out, w, h, radius, edge_repeat);
+                        }
+                        KERNEL_APPLY_MASK => {
+                            let Some((mw, mh, mask_bytes)) = mask_snapshot else {
+                                return Err(ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "apply_mask requires a mask read resource".into(),
+                                });
+                            };
+                            if mw != dw || mh != dh {
+                                return Err(ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "apply_mask mask dimensions must match destination"
+                                        .into(),
+                                });
+                            }
+                            let mode = params
+                                .first()
+                                .copied()
+                                .unwrap_or(0.0)
+                                .round()
+                                .clamp(0.0, 3.0) as u32;
+                            for ((dst_px, src_px), m_px) in out
+                                .chunks_exact_mut(4)
+                                .zip(src_bytes.chunks_exact(4))
+                                .zip(mask_bytes.chunks_exact(4))
+                            {
+                                let factor = match mode {
+                                    1 => 1.0 - f32::from(m_px[3]) / 255.0,
+                                    2 => {
+                                        (0.2126 * f32::from(m_px[0])
+                                            + 0.7152 * f32::from(m_px[1])
+                                            + 0.0722 * f32::from(m_px[2]))
+                                            / 255.0
+                                    }
+                                    3 => {
+                                        if m_px[3] == 0 {
+                                            1.0
+                                        } else {
+                                            (0.2126 * (255.0 - f32::from(m_px[0]))
+                                                + 0.7152 * (255.0 - f32::from(m_px[1]))
+                                                + 0.0722 * (255.0 - f32::from(m_px[2])))
+                                                / 255.0
+                                        }
+                                    }
+                                    _ => f32::from(m_px[3]) / 255.0,
+                                }
+                                .clamp(0.0, 1.0);
+                                for c in 0..4 {
+                                    dst_px[c] =
+                                        (f32::from(src_px[c]) * factor).round().clamp(0.0, 255.0)
+                                            as u8;
+                                }
+                            }
+                        }
+                        KERNEL_SHADOW_TINT => {
+                            let cr = params.first().copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                            let cg = params.get(1).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                            let cb = params.get(2).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                            let ca = params.get(3).copied().unwrap_or(1.0).clamp(0.0, 1.0);
+                            for (dst_px, src_px) in
+                                out.chunks_exact_mut(4).zip(src_bytes.chunks_exact(4))
+                            {
+                                let alpha = (f32::from(src_px[3]) * ca).floor().clamp(0.0, 255.0);
+                                dst_px[0] = (cr * alpha).floor().clamp(0.0, 255.0) as u8;
+                                dst_px[1] = (cg * alpha).floor().clamp(0.0, 255.0) as u8;
+                                dst_px[2] = (cb * alpha).floor().clamp(0.0, 255.0) as u8;
+                                dst_px[3] = alpha as u8;
+                            }
+                        }
+                        KERNEL_CHROMATIC_ABERRATION => {
+                            let dx = params.first().copied().unwrap_or(0.0);
+                            let dy = params.get(1).copied().unwrap_or(0.0);
+                            let wi = w as i32;
+                            let hi = h as i32;
+                            let sample_ch = |x: f32, y: f32, ch: usize| -> f32 {
+                                if x < 0.0 || x > (wi - 1) as f32 || y < 0.0 || y > (hi - 1) as f32
+                                {
+                                    return 0.0;
+                                }
+                                let x0 = x.floor() as i32;
+                                let y0 = y.floor() as i32;
+                                let x1 = (x0 + 1).min(wi - 1);
+                                let y1 = (y0 + 1).min(hi - 1);
+                                let fx = x - x.floor();
+                                let fy = y - y.floor();
+                                let p00 = f32::from(src_bytes[((y0 * wi + x0) * 4) as usize + ch]);
+                                let p10 = f32::from(src_bytes[((y0 * wi + x1) * 4) as usize + ch]);
+                                let p01 = f32::from(src_bytes[((y1 * wi + x0) * 4) as usize + ch]);
+                                let p11 = f32::from(src_bytes[((y1 * wi + x1) * 4) as usize + ch]);
+                                let top = p00 * (1.0 - fx) + p10 * fx;
+                                let bot = p01 * (1.0 - fx) + p11 * fx;
+                                top * (1.0 - fy) + bot * fy
+                            };
+                            for y in 0..h {
+                                for x in 0..w {
+                                    let idx = (y * w + x) * 4;
+                                    let fx = x as f32;
+                                    let fy = y as f32;
+                                    let a_r = sample_ch(fx - dx, fy - dy, 3);
+                                    let a_g = f32::from(src_bytes[idx + 3]);
+                                    let a_b = sample_ch(fx + dx, fy + dy, 3);
+                                    let alpha = a_r.max(a_g).max(a_b);
+                                    if alpha <= 0.0 {
+                                        out[idx..idx + 4].fill(0);
+                                        continue;
+                                    }
+                                    out[idx] =
+                                        sample_ch(fx - dx, fy - dy, 0).round().clamp(0.0, alpha)
+                                            as u8;
+                                    out[idx + 1] =
+                                        f32::from(src_bytes[idx + 1]).round().clamp(0.0, alpha)
+                                            as u8;
+                                    out[idx + 2] =
+                                        sample_ch(fx + dx, fy + dy, 2).round().clamp(0.0, alpha)
+                                            as u8;
+                                    out[idx + 3] = alpha.round().clamp(0.0, 255.0) as u8;
+                                }
+                            }
+                        }
+                        KERNEL_DISTORT => {
+                            let Some(mut tmp) = Pixmap::from_vec(
+                                src_bytes.clone(),
+                                tiny_skia::IntSize::from_wh(sw, sh).ok_or_else(|| {
+                                    ExecutionError::SubmissionFailed {
+                                        pass: pid,
+                                        reason: "invalid compute surface size".into(),
+                                    }
+                                })?,
+                            ) else {
+                                return Err(ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "failed to wrap compute surface".into(),
+                                });
+                            };
+                            let mode = params.first().copied().unwrap_or(0.0).round() as u32;
+                            let p0 = params.get(1).copied().unwrap_or(0.0);
+                            let p1 = params.get(2).copied().unwrap_or(0.0);
+                            let filter_params = match mode {
+                                1 => rust_motion_algo::FilterParams::Pinch { amount: p0 * 100.0 },
+                                2 => rust_motion_algo::FilterParams::Spherize {
+                                    amount: p0 * 100.0,
+                                    mode: rust_motion_algo::SpherizeMode::Normal,
+                                },
+                                3 => {
+                                    let size = if p1 <= 8.0 {
+                                        rust_motion_algo::RippleSize::Small
+                                    } else if p1 <= 16.0 {
+                                        rust_motion_algo::RippleSize::Medium
+                                    } else {
+                                        rust_motion_algo::RippleSize::Large
+                                    };
+                                    rust_motion_algo::FilterParams::Ripple {
+                                        amount: p0 * 800.0 / p1.max(1.0),
+                                        size,
+                                    }
+                                }
+                                _ => rust_motion_algo::FilterParams::Twirl {
+                                    angle: p0.to_degrees(),
+                                },
+                            };
+                            crate::tiny_skia_backend::filters::apply_photo_filter(
+                                &mut tmp,
+                                &filter_params,
+                            )?;
+                            out.copy_from_slice(tmp.data());
                         }
                         KERNEL_COLOR_MATRIX => {
                             if params.len() < 12 {
@@ -656,6 +846,390 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                             let mode = params.first().copied().unwrap_or(RESAMPLE_MODE_BILINEAR);
                             let bicubic = mode >= 0.5;
                             resample_rgba_cpu(&src_bytes, sw, sh, out, dw, dh, bicubic);
+                        }
+                        KERNEL_RADIAL_BLUR => {
+                            let mut tmp = Pixmap::from_vec(
+                                src_bytes.clone(),
+                                tiny_skia::IntSize::from_wh(sw, sh).ok_or_else(|| {
+                                    ExecutionError::SubmissionFailed {
+                                        pass: pid,
+                                        reason: "invalid radial_blur size".into(),
+                                    }
+                                })?,
+                            )
+                            .ok_or_else(|| {
+                                ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "failed to wrap radial_blur surface".into(),
+                                }
+                            })?;
+                            let amount = params.first().copied().unwrap_or(0.0).clamp(1.0, 100.0);
+                            let spin = params.get(1).copied().unwrap_or(0.0) >= 0.5;
+                            let center_x = params.get(2).copied().unwrap_or(0.5);
+                            let center_y = params.get(3).copied().unwrap_or(0.5);
+                            let method = if spin {
+                                rust_motion_algo::RadialMethod::Spin
+                            } else {
+                                rust_motion_algo::RadialMethod::Zoom
+                            };
+                            crate::tiny_skia_backend::filters::apply_photo_filter(
+                                &mut tmp,
+                                &rust_motion_algo::FilterParams::RadialBlur {
+                                    amount,
+                                    method,
+                                    quality: rust_motion_algo::RadialQuality::Good,
+                                    center_x,
+                                    center_y,
+                                },
+                            )?;
+                            out.copy_from_slice(tmp.data());
+                        }
+                        KERNEL_MOTION_BLUR => {
+                            let mut tmp = Pixmap::from_vec(
+                                src_bytes.clone(),
+                                tiny_skia::IntSize::from_wh(sw, sh).ok_or_else(|| {
+                                    ExecutionError::SubmissionFailed {
+                                        pass: pid,
+                                        reason: "invalid motion_blur size".into(),
+                                    }
+                                })?,
+                            )
+                            .ok_or_else(|| {
+                                ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "failed to wrap motion_blur surface".into(),
+                                }
+                            })?;
+                            let dx = params.first().copied().unwrap_or(0.0);
+                            let dy = params.get(1).copied().unwrap_or(0.0);
+                            let samples = params.get(2).copied().unwrap_or(16.0).round() as u32;
+                            let kernel_kind = params.get(3).copied().unwrap_or(0.0).round() as u32;
+                            let length = (dx * dx + dy * dy).sqrt();
+                            let angle_deg = dy.atan2(dx).to_degrees();
+                            let kernel = match kernel_kind {
+                                1 => crate::motion_blur::TemporalFilterKernel::Triangle,
+                                2 => crate::motion_blur::TemporalFilterKernel::Gaussian,
+                                _ => crate::motion_blur::TemporalFilterKernel::Box,
+                            };
+                            crate::motion_blur::apply_directional_motion_blur(
+                                &mut tmp, angle_deg, length, samples, kernel,
+                            )?;
+                            out.copy_from_slice(tmp.data());
+                        }
+                        KERNEL_LENS_CORRECTION => {
+                            let mut tmp = Pixmap::from_vec(
+                                src_bytes.clone(),
+                                tiny_skia::IntSize::from_wh(sw, sh).ok_or_else(|| {
+                                    ExecutionError::SubmissionFailed {
+                                        pass: pid,
+                                        reason: "invalid lens_correction size".into(),
+                                    }
+                                })?,
+                            )
+                            .ok_or_else(|| {
+                                ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "failed to wrap lens_correction surface".into(),
+                                }
+                            })?;
+                            let distortion = [
+                                params.first().copied().unwrap_or(0.0),
+                                params.get(1).copied().unwrap_or(0.0),
+                                params.get(2).copied().unwrap_or(0.0),
+                                params.get(3).copied().unwrap_or(0.0),
+                            ];
+                            let vignette = [
+                                params.get(4).copied().unwrap_or(0.0),
+                                params.get(5).copied().unwrap_or(0.0),
+                                params.get(6).copied().unwrap_or(0.0),
+                            ];
+                            let tca = [
+                                params.get(7).copied().unwrap_or(0.0),
+                                params.get(8).copied().unwrap_or(0.0),
+                            ];
+                            let center = [
+                                params.get(9).copied().unwrap_or(0.5),
+                                params.get(10).copied().unwrap_or(0.5),
+                            ];
+                            crate::lens_correction::apply_lens_correction(
+                                &mut tmp, distortion, vignette, tca, center,
+                            );
+                            out.copy_from_slice(tmp.data());
+                        }
+                        KERNEL_DISPLACEMENT_MAP => {
+                            let mut tmp = Pixmap::from_vec(
+                                src_bytes.clone(),
+                                tiny_skia::IntSize::from_wh(sw, sh).ok_or_else(|| {
+                                    ExecutionError::SubmissionFailed {
+                                        pass: pid,
+                                        reason: "invalid displacement_map size".into(),
+                                    }
+                                })?,
+                            )
+                            .ok_or_else(|| {
+                                ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "failed to wrap displacement_map surface".into(),
+                                }
+                            })?;
+                            let map_w = params.first().copied().unwrap_or(0.0).max(0.0) as u32;
+                            let map_h = params.get(1).copied().unwrap_or(0.0).max(0.0) as u32;
+                            let ch_of = |v: f32| match v.round() as u32 {
+                                1 => crate::vfx::DisplacementChannel::Green,
+                                2 => crate::vfx::DisplacementChannel::Blue,
+                                3 => crate::vfx::DisplacementChannel::Alpha,
+                                4 => crate::vfx::DisplacementChannel::Luminance,
+                                _ => crate::vfx::DisplacementChannel::Red,
+                            };
+                            let wrap_mode = if params.get(4).copied().unwrap_or(0.0) >= 0.5 {
+                                crate::vfx::DisplacementWrap::Wrap
+                            } else {
+                                crate::vfx::DisplacementWrap::Clamp
+                            };
+                            let has_map = params.get(7).copied().unwrap_or(0.0) >= 0.5;
+                            let map_source = (has_map && params.len() > DISPLACEMENT_HEADER_LEN)
+                                .then(|| {
+                                    params[DISPLACEMENT_HEADER_LEN..]
+                                        .iter()
+                                        .flat_map(|word| word.to_bits().to_le_bytes())
+                                        .collect()
+                                });
+                            crate::vfx::apply_displacement_map(
+                                &mut tmp,
+                                &crate::vfx::DisplacementMap {
+                                    channel_x: ch_of(params.get(2).copied().unwrap_or(0.0)),
+                                    channel_y: ch_of(params.get(3).copied().unwrap_or(0.0)),
+                                    max_horizontal: params.get(5).copied().unwrap_or(0.0),
+                                    max_vertical: params.get(6).copied().unwrap_or(0.0),
+                                    wrap_mode,
+                                    map_source,
+                                    map_width: map_w,
+                                    map_height: map_h,
+                                },
+                            )?;
+                            out.copy_from_slice(tmp.data());
+                        }
+                        KERNEL_OPTICAL_GLOW_EXTRACT => {
+                            let thresh_255 = params.first().copied().unwrap_or(0.5) * 255.0;
+                            let knee = (255.0 - thresh_255).max(1e-4);
+                            for (dst_px, src_px) in
+                                out.chunks_exact_mut(4).zip(src_bytes.chunks_exact(4))
+                            {
+                                let a = f32::from(src_px[3]);
+                                let luma = 0.2126 * f32::from(src_px[0])
+                                    + 0.7152 * f32::from(src_px[1])
+                                    + 0.0722 * f32::from(src_px[2]);
+                                if a > 1.0 && luma > thresh_255 {
+                                    let f = ((luma - thresh_255) / knee).clamp(0.0, 1.0);
+                                    for c in 0..4 {
+                                        dst_px[c] =
+                                            (f32::from(src_px[c]) * f).round().clamp(0.0, 255.0)
+                                                as u8;
+                                    }
+                                } else {
+                                    dst_px.fill(0);
+                                }
+                            }
+                        }
+                        KERNEL_OPTICAL_GLOW_ACC => {
+                            let Some((_, _, oct_bytes)) = mask_snapshot else {
+                                return Err(ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "optical_glow_acc requires an octave input".into(),
+                                });
+                            };
+                            let weight_half = params.first().copied().unwrap_or(1.0) * 0.5;
+                            let init = params.get(1).copied().unwrap_or(0.0) >= 0.5;
+                            for ((dst_px, prev_px), oct_px) in out
+                                .chunks_exact_mut(4)
+                                .zip(src_bytes.chunks_exact(4))
+                                .zip(oct_bytes.chunks_exact(4))
+                            {
+                                for c in 0..4 {
+                                    let base = if init { 0.0 } else { f32::from(prev_px[c]) };
+                                    dst_px[c] = (base + f32::from(oct_px[c]) * weight_half)
+                                        .round()
+                                        .clamp(0.0, 255.0)
+                                        as u8;
+                                }
+                            }
+                        }
+                        KERNEL_OPTICAL_GLOW_BLEND => {
+                            let Some((_, _, glow_bytes)) = mask_snapshot else {
+                                return Err(ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "optical_glow_blend requires a glow input".into(),
+                                });
+                            };
+                            let intensity = params.first().copied().unwrap_or(1.0);
+                            let screen = params.get(1).copied().unwrap_or(0.0) >= 0.5;
+                            let tr = params.get(2).copied().unwrap_or(1.0);
+                            let tg = params.get(3).copied().unwrap_or(1.0);
+                            let tb = params.get(4).copied().unwrap_or(1.0);
+                            let ta = params.get(5).copied().unwrap_or(1.0);
+                            for ((dst_px, o_px), g_px) in out
+                                .chunks_exact_mut(4)
+                                .zip(src_bytes.chunks_exact(4))
+                                .zip(glow_bytes.chunks_exact(4))
+                            {
+                                let gr = f32::from(g_px[0]) * 2.0 * tr * ta * intensity;
+                                let gg = f32::from(g_px[1]) * 2.0 * tg * ta * intensity;
+                                let gb = f32::from(g_px[2]) * 2.0 * tb * ta * intensity;
+                                let ga = f32::from(g_px[3]) * 2.0 * ta * intensity;
+                                if screen {
+                                    let gr = gr.clamp(0.0, 255.0);
+                                    let gg = gg.clamp(0.0, 255.0);
+                                    let gb = gb.clamp(0.0, 255.0);
+                                    dst_px[0] = (255.0
+                                        - (255.0 - f32::from(o_px[0])) * (255.0 - gr) / 255.0)
+                                        .round()
+                                        .clamp(0.0, 255.0)
+                                        as u8;
+                                    dst_px[1] = (255.0
+                                        - (255.0 - f32::from(o_px[1])) * (255.0 - gg) / 255.0)
+                                        .round()
+                                        .clamp(0.0, 255.0)
+                                        as u8;
+                                    dst_px[2] = (255.0
+                                        - (255.0 - f32::from(o_px[2])) * (255.0 - gb) / 255.0)
+                                        .round()
+                                        .clamp(0.0, 255.0)
+                                        as u8;
+                                    dst_px[3] =
+                                        (f32::from(o_px[3]) + ga).round().clamp(0.0, 255.0) as u8;
+                                } else {
+                                    dst_px[0] =
+                                        (f32::from(o_px[0]) + gr).round().clamp(0.0, 255.0) as u8;
+                                    dst_px[1] =
+                                        (f32::from(o_px[1]) + gg).round().clamp(0.0, 255.0) as u8;
+                                    dst_px[2] =
+                                        (f32::from(o_px[2]) + gb).round().clamp(0.0, 255.0) as u8;
+                                    dst_px[3] =
+                                        (f32::from(o_px[3]) + ga).round().clamp(0.0, 255.0) as u8;
+                                }
+                            }
+                        }
+                        KERNEL_FILM_GRAIN => {
+                            let mut tmp = Pixmap::from_vec(
+                                src_bytes.clone(),
+                                tiny_skia::IntSize::from_wh(sw, sh).ok_or_else(|| {
+                                    ExecutionError::SubmissionFailed {
+                                        pass: pid,
+                                        reason: "invalid film_grain size".into(),
+                                    }
+                                })?,
+                            )
+                            .ok_or_else(|| {
+                                ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "failed to wrap film_grain surface".into(),
+                                }
+                            })?;
+                            crate::film_emulation::apply_film_emulation(
+                                &mut tmp,
+                                params.first().copied().unwrap_or(0.0),
+                                params.get(1).copied().unwrap_or(25.0),
+                                params.get(2).copied().unwrap_or(50.0),
+                                params.get(3).copied().unwrap_or(0.0) as u32
+                                    | ((params.get(4).copied().unwrap_or(0.0) as u32) << 16),
+                                0.0,
+                                1.0,
+                                0.0,
+                                [0; 4],
+                            );
+                            out.copy_from_slice(tmp.data());
+                        }
+                        KERNEL_HALATION_EXTRACT => {
+                            let threshold = params.first().copied().unwrap_or(0.8).clamp(0.0, 1.0);
+                            let denom = (1.0 - threshold).max(1e-4);
+                            for (dst_px, src_px) in
+                                out.chunks_exact_mut(4).zip(src_bytes.chunks_exact(4))
+                            {
+                                let a = f32::from(src_px[3]) / 255.0;
+                                let mut h = 0.0;
+                                if a > 0.0 {
+                                    let r = (f32::from(src_px[0]) / 255.0) / a;
+                                    let g = (f32::from(src_px[1]) / 255.0) / a;
+                                    let b = (f32::from(src_px[2]) / 255.0) / a;
+                                    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                                    if lum > threshold {
+                                        h = ((lum - threshold) / denom * a).clamp(0.0, 1.0);
+                                    }
+                                }
+                                let b = (h * 255.0).round().clamp(0.0, 255.0) as u8;
+                                dst_px.copy_from_slice(&[b, b, b, 255]);
+                            }
+                        }
+                        KERNEL_HALATION_BLUR => {
+                            let r = params.first().copied().unwrap_or(1.0).max(1.0).round() as i32;
+                            let vertical = params.get(1).copied().unwrap_or(0.0) >= 0.5;
+                            let wi = w as i32;
+                            let hi = h as i32;
+                            for y in 0..hi {
+                                for x in 0..wi {
+                                    let mut sum = 0.0f32;
+                                    let mut count = 0u32;
+                                    if !vertical {
+                                        let x0 = (x - r).max(0);
+                                        let x1 = (x + r).min(wi - 1);
+                                        for sx in x0..=x1 {
+                                            sum +=
+                                                f32::from(src_bytes[((y * wi + sx) * 4) as usize]);
+                                            count += 1;
+                                        }
+                                    } else {
+                                        let y0 = (y - r).max(0);
+                                        let y1 = (y + r).min(hi - 1);
+                                        for sy in y0..=y1 {
+                                            sum +=
+                                                f32::from(src_bytes[((sy * wi + x) * 4) as usize]);
+                                            count += 1;
+                                        }
+                                    }
+                                    let v =
+                                        (sum / count.max(1) as f32).round().clamp(0.0, 255.0) as u8;
+                                    let di = ((y * wi + x) * 4) as usize;
+                                    out[di..di + 4].copy_from_slice(&[v, v, v, 255]);
+                                }
+                            }
+                        }
+                        KERNEL_HALATION_BLEND => {
+                            let Some((_, _, glow_bytes)) = mask_snapshot else {
+                                return Err(ExecutionError::SubmissionFailed {
+                                    pass: pid,
+                                    reason: "halation_blend requires a glow input".into(),
+                                });
+                            };
+                            let intensity = params.first().copied().unwrap_or(0.0);
+                            let tr = params.get(1).copied().unwrap_or(1.0);
+                            let tg = params.get(2).copied().unwrap_or(0.25);
+                            let tb = params.get(3).copied().unwrap_or(0.1);
+                            for ((dst_px, o_px), g_px) in out
+                                .chunks_exact_mut(4)
+                                .zip(src_bytes.chunks_exact(4))
+                                .zip(glow_bytes.chunks_exact(4))
+                            {
+                                let h = (f32::from(g_px[0]) / 255.0) * intensity;
+                                let a = o_px[3];
+                                if a == 0 || h <= 0.001 {
+                                    dst_px.copy_from_slice(o_px);
+                                    continue;
+                                }
+                                let af = f32::from(a) / 255.0;
+                                dst_px[0] = (f32::from(o_px[0]) + h * tr * 255.0 * af)
+                                    .round()
+                                    .clamp(0.0, 255.0)
+                                    as u8;
+                                dst_px[1] = (f32::from(o_px[1]) + h * tg * 255.0 * af)
+                                    .round()
+                                    .clamp(0.0, 255.0)
+                                    as u8;
+                                dst_px[2] = (f32::from(o_px[2]) + h * tb * 255.0 * af)
+                                    .round()
+                                    .clamp(0.0, 255.0)
+                                    as u8;
+                                dst_px[3] = a;
+                            }
                         }
                         _ => {
                             return Err(ExecutionError::UnsupportedCapability {
@@ -788,7 +1362,14 @@ fn box_blur_div(sum: u32, kernel: u32, recip: Option<u64>) -> u8 {
 }
 
 /// O(W*H) horizontal separable box blur matching `KERNEL_SEPARABLE_BOX_BLUR_H`.
-fn separable_box_blur_h_cpu(src: &[u8], dst: &mut [u8], w: usize, h: usize, radius: usize) {
+fn separable_box_blur_h_cpu(
+    src: &[u8],
+    dst: &mut [u8],
+    w: usize,
+    h: usize,
+    radius: usize,
+    edge_repeat: bool,
+) {
     if radius == 0 || w == 0 || h == 0 {
         dst.copy_from_slice(src);
         return;
@@ -796,16 +1377,34 @@ fn separable_box_blur_h_cpu(src: &[u8], dst: &mut [u8], w: usize, h: usize, radi
     let kernel = (radius * 2 + 1) as u32;
     let recip = (kernel <= 257).then(|| (1u64 << 32).div_ceil(u64::from(kernel)));
     let row_bytes = w * 4;
+    let r = radius as isize;
+    let wi = w as isize;
     for y in 0..h {
         let src_row = &src[y * row_bytes..(y + 1) * row_bytes];
         let dst_row = &mut dst[y * row_bytes..(y + 1) * row_bytes];
+        let tap = |x: isize| -> [u32; 4] {
+            let idx = if x < 0 || x >= wi {
+                if !edge_repeat {
+                    return [0; 4];
+                }
+                x.clamp(0, wi - 1) as usize
+            } else {
+                x as usize
+            };
+            let i = idx * 4;
+            [
+                u32::from(src_row[i]),
+                u32::from(src_row[i + 1]),
+                u32::from(src_row[i + 2]),
+                u32::from(src_row[i + 3]),
+            ]
+        };
         let mut sums = [0u32; 4];
-        for x in 0..=radius.min(w - 1) {
-            let i = x * 4;
-            sums[0] += u32::from(src_row[i]);
-            sums[1] += u32::from(src_row[i + 1]);
-            sums[2] += u32::from(src_row[i + 2]);
-            sums[3] += u32::from(src_row[i + 3]);
+        for sx in -r..=r {
+            let p = tap(sx);
+            for c in 0..4 {
+                sums[c] += p[c];
+            }
         }
         for x in 0..w {
             let o = x * 4;
@@ -813,26 +1412,25 @@ fn separable_box_blur_h_cpu(src: &[u8], dst: &mut [u8], w: usize, h: usize, radi
             dst_row[o + 1] = box_blur_div(sums[1], kernel, recip);
             dst_row[o + 2] = box_blur_div(sums[2], kernel, recip);
             dst_row[o + 3] = box_blur_div(sums[3], kernel, recip);
-            if x >= radius {
-                let r = (x - radius) * 4;
-                sums[0] -= u32::from(src_row[r]);
-                sums[1] -= u32::from(src_row[r + 1]);
-                sums[2] -= u32::from(src_row[r + 2]);
-                sums[3] -= u32::from(src_row[r + 3]);
-            }
-            if x + radius + 1 < w {
-                let a = (x + radius + 1) * 4;
-                sums[0] += u32::from(src_row[a]);
-                sums[1] += u32::from(src_row[a + 1]);
-                sums[2] += u32::from(src_row[a + 2]);
-                sums[3] += u32::from(src_row[a + 3]);
+            let xi = x as isize;
+            let add = tap(xi + r + 1);
+            let rem = tap(xi - r);
+            for c in 0..4 {
+                sums[c] = sums[c] + add[c] - rem[c];
             }
         }
     }
 }
 
 /// O(W*H) row-major vertical separable box blur matching `KERNEL_SEPARABLE_BOX_BLUR_V`.
-fn separable_box_blur_v_cpu(src: &[u8], dst: &mut [u8], w: usize, h: usize, radius: usize) {
+fn separable_box_blur_v_cpu(
+    src: &[u8],
+    dst: &mut [u8],
+    w: usize,
+    h: usize,
+    radius: usize,
+    edge_repeat: bool,
+) {
     if radius == 0 || w == 0 || h == 0 {
         dst.copy_from_slice(src);
         return;
@@ -840,16 +1438,30 @@ fn separable_box_blur_v_cpu(src: &[u8], dst: &mut [u8], w: usize, h: usize, radi
     let kernel = (radius * 2 + 1) as u32;
     let recip = (kernel <= 257).then(|| (1u64 << 32).div_ceil(u64::from(kernel)));
     let row_bytes = w * 4;
+    let r = radius as isize;
+    let hi = h as isize;
+    let row_of = |sy: isize| -> Option<&[u8]> {
+        if sy < 0 || sy >= hi {
+            if !edge_repeat {
+                return None;
+            }
+            let cy = sy.clamp(0, hi - 1) as usize;
+            Some(&src[cy * row_bytes..(cy + 1) * row_bytes])
+        } else {
+            let cy = sy as usize;
+            Some(&src[cy * row_bytes..(cy + 1) * row_bytes])
+        }
+    };
     let mut sums = vec![[0u32; 4]; w];
-    let init_end = radius.min(h - 1);
-    for sy in 0..=init_end {
-        let src_row = &src[sy * row_bytes..(sy + 1) * row_bytes];
-        for x in 0..w {
-            let o = x * 4;
-            sums[x][0] += u32::from(src_row[o]);
-            sums[x][1] += u32::from(src_row[o + 1]);
-            sums[x][2] += u32::from(src_row[o + 2]);
-            sums[x][3] += u32::from(src_row[o + 3]);
+    for sy in -r..=r {
+        if let Some(src_row) = row_of(sy) {
+            for x in 0..w {
+                let o = x * 4;
+                sums[x][0] += u32::from(src_row[o]);
+                sums[x][1] += u32::from(src_row[o + 1]);
+                sums[x][2] += u32::from(src_row[o + 2]);
+                sums[x][3] += u32::from(src_row[o + 3]);
+            }
         }
     }
     for y in 0..h {
@@ -862,9 +1474,8 @@ fn separable_box_blur_v_cpu(src: &[u8], dst: &mut [u8], w: usize, h: usize, radi
             dst_row[o + 3] = box_blur_div(sums[x][3], kernel, recip);
         }
         if y + 1 < h {
-            if y >= radius {
-                let rem_y = y - radius;
-                let rem_row = &src[rem_y * row_bytes..(rem_y + 1) * row_bytes];
+            let yi = y as isize;
+            if let Some(rem_row) = row_of(yi - r) {
                 for x in 0..w {
                     let o = x * 4;
                     sums[x][0] -= u32::from(rem_row[o]);
@@ -873,9 +1484,7 @@ fn separable_box_blur_v_cpu(src: &[u8], dst: &mut [u8], w: usize, h: usize, radi
                     sums[x][3] -= u32::from(rem_row[o + 3]);
                 }
             }
-            let add_y = y + radius + 1;
-            if add_y < h {
-                let add_row = &src[add_y * row_bytes..(add_y + 1) * row_bytes];
+            if let Some(add_row) = row_of(yi + r + 1) {
                 for x in 0..w {
                     let o = x * 4;
                     sums[x][0] += u32::from(add_row[o]);

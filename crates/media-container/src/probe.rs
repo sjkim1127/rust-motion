@@ -625,8 +625,6 @@ mod tests {
     use rust_motion_media_core::{
         AudioTrackConfig, ContainerMuxer, EncodedPacket, TrackConfig, VideoTrackConfig,
     };
-    #[cfg(feature = "ffmpeg-cli")]
-    use std::process::Command;
 
     #[test]
     fn roundtrip_mux_and_probe_video_and_audio_tracks() {
@@ -774,81 +772,5 @@ mod tests {
         let mut stts_payload = vec![0, 0, 0, 0];
         stts_payload.extend_from_slice(&u32::MAX.to_be_bytes());
         assert!(parse_stts(&stts_payload).is_err());
-    }
-
-    #[cfg(feature = "ffmpeg-cli")]
-    #[test]
-    fn differential_probe_matches_ffprobe_on_ffmpeg_mp4_with_audio() {
-        let ffprobe_ok = Command::new("ffprobe")
-            .arg("-version")
-            .output()
-            .is_ok_and(|o| o.status.success());
-        let ffmpeg_ok = Command::new("ffmpeg")
-            .arg("-version")
-            .output()
-            .is_ok_and(|o| o.status.success());
-        if !ffprobe_ok || !ffmpeg_ok {
-            return;
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        let mp4 = dir.path().join("sample_av.mp4");
-        let gen = Command::new("ffmpeg")
-            .args([
-                "-y",
-                "-loglevel",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc2=size=128x72:rate=24000/1001:duration=0.5",
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=frequency=440:sample_rate=44100:duration=0.5",
-                "-c:v",
-                "mpeg4",
-                "-c:a",
-                "aac",
-            ])
-            .arg(&mp4)
-            .status()
-            .unwrap();
-        assert!(gen.success());
-
-        let probe_json = Command::new("ffprobe")
-            .args([
-                "-v",
-                "error",
-                "-show_entries",
-                "stream=codec_type,width,height,channels,sample_rate,avg_frame_rate:format=duration",
-                "-of",
-                "json",
-            ])
-            .arg(&mp4)
-            .output()
-            .unwrap();
-        assert!(probe_json.status.success());
-        let val: serde_json::Value = serde_json::from_slice(&probe_json.stdout).unwrap();
-        let streams = val["streams"].as_array().unwrap();
-        let ff_v = streams.iter().find(|s| s["codec_type"] == "video").unwrap();
-        let ff_a = streams.iter().find(|s| s["codec_type"] == "audio").unwrap();
-
-        let native = probe_isobmff_path(&mp4).unwrap();
-        let nv = &native.video_streams[0];
-        let na = &native.audio_streams[0];
-
-        assert_eq!(nv.width as u64, ff_v["width"].as_u64().unwrap());
-        assert_eq!(nv.height as u64, ff_v["height"].as_u64().unwrap());
-        assert_eq!(nv.codec, VideoCodecId::Mpeg4);
-        assert_eq!(na.channels as u64, ff_a["channels"].as_u64().unwrap());
-        assert_eq!(
-            na.sample_rate.to_string(),
-            ff_a["sample_rate"].as_str().unwrap()
-        );
-        assert!((nv.fps.as_f64() - (24000.0 / 1001.0)).abs() < 0.05);
-
-        let ff_dur: f64 = val["format"]["duration"].as_str().unwrap().parse().unwrap();
-        assert!((native.duration_secs.unwrap() - ff_dur).abs() < 0.05);
     }
 }

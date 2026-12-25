@@ -11,7 +11,7 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use rust_motion_cms::{Builtin, ColorSpace, Intent, Profile, Transform};
+use rust_motion_cms::{Builtin, ColorSpace, Intent, Profile, Transform, TransformTables};
 
 /// A document's own CMYK profile, linked to sRGB both ways (relative colorimetric + BPC, like
 /// the built-in defaults). While a space is active on a thread ([`with_cmyk_space`]),
@@ -174,6 +174,20 @@ pub fn rgb_to_cmyk(rgb: [f32; 3]) -> [f32; 4] {
         t.eval_fast(&v, &mut o);
     }
     o
+}
+
+/// The tables of the transforms behind [`rgb_to_cmyk`] and [`cmyk_to_rgb`], in
+/// that order, for the CMYK space active on this thread. `None` if either
+/// transform has no tables.
+pub fn with_cmyk_tables<R>(
+    f: impl FnOnce(TransformTables<'_>, TransformTables<'_>) -> R,
+) -> Option<R> {
+    let active = active_cmyk_space();
+    let (from_rgb, to_rgb) = match &active {
+        Some(space) => (&space.from_srgb, &space.to_srgb),
+        None => (srgb_to_cmyk_transform()?, cmyk_to_srgb_transform()?),
+    };
+    Some(f(from_rgb.tables()?, to_rgb.tables()?))
 }
 
 /// sRGB transfer function: encoded → linear.

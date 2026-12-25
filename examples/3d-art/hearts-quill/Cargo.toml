@@ -1,0 +1,22 @@
+[package]
+name = "hearts-quill"
+version = "0.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Experimental CPU path tracer that renders two still artworks"
+publish = false
+
+[dependencies]
+libm = "=0.2.16"
+png = "=0.18.1"
+rayon = "=1.12.0"
+svgtypes = "=0.16.2"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+# Standalone on purpose: never attach to a surrounding workspace.
+[workspace]

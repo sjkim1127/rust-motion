@@ -14,10 +14,13 @@ impl WgpuBackend {
         let height = submission.height;
         let sampling_fps = submission.sampling_fps;
         let slot = submission.slot;
-        let shader_suffix = submission.shader_suffix;
         let readback = submission.readback;
         let device = &self.ctx.device;
         let queue = &self.ctx.queue;
+        let (resolve_texture, resolve_view) = submission.resolve_override.unwrap_or_else(|| {
+            let (tex, view) = slot.resolve(device);
+            (tex, view)
+        });
 
         // Globals uniform
         let globals_data: [f32; 4] = [width as f32, height as f32, 0.0, 0.0];
@@ -74,8 +77,16 @@ impl WgpuBackend {
 
         let mut all_instances: Vec<GpuInstance> = commands.iter().map(|c| *c.instance()).collect();
         let mut image_resources = Vec::with_capacity(commands.len());
-        let atlas_snapshot = self.fallback.take_text_atlas_snapshot();
-        let atlas_resource = self.gpu_text_atlas(&atlas_snapshot);
+        // Initialize and upload the 4 MiB text atlas only when a frame actually
+        // draws text; pure vector/image frames skip both CPU and GPU allocation.
+        let text_atlas = commands
+            .iter()
+            .any(|c| matches!(c, DrawCommand::Text { .. }))
+            .then(|| {
+                let snapshot = self.fallback.take_text_atlas_snapshot();
+                let resource = self.gpu_text_atlas(&snapshot);
+                (snapshot, resource)
+            });
         for (index, command) in commands.iter().enumerate() {
             let (source, fit) = match command {
                 DrawCommand::Image { src, fit, .. } => (self.gpu_image(src)?, *fit),
@@ -83,9 +94,13 @@ impl WgpuBackend {
                     src,
                     time,
                     looped,
+                    interpolation,
                     fit,
                     ..
-                } => (self.gpu_video(src, *time, sampling_fps, *looped)?, *fit),
+                } => (
+                    self.gpu_video(src, *time, *interpolation, sampling_fps, *looped)?,
+                    *fit,
+                ),
                 DrawCommand::Lottie { key, image, .. } => {
                     (self.gpu_pixels(key, image)?, ImageFit::Contain)
                 }
@@ -101,7 +116,20 @@ impl WgpuBackend {
                 DrawCommand::AnimatedStroke { key, image, .. } => {
                     (self.gpu_pixels(key, image)?, ImageFit::Fill)
                 }
+                DrawCommand::Shader {
+                    source,
+                    time,
+                    params,
+                    size,
+                    ..
+                } => (
+                    self.gpu_shader(&mut encoder, source, *time, *params, *size)?,
+                    ImageFit::Fill,
+                ),
                 DrawCommand::Text { entry, .. } => {
+                    let (atlas_snapshot, _) = text_atlas
+                        .as_ref()
+                        .expect("text atlas initialized for text draws");
                     all_instances[index].params[0] = entry.x as f32 / atlas_snapshot.width as f32;
                     all_instances[index].params[1] = entry.y as f32 / atlas_snapshot.height as f32;
                     all_instances[index].params[2] =
@@ -140,6 +168,18 @@ impl WgpuBackend {
         if let Some(path_mask) = path_mask {
             all_instances.push(path_mask.instance);
         }
+        let base_instance_index = all_instances.len() as u32;
+        if submission.base.is_some() {
+            let mut instance = GpuInstance::solid(Color::WHITE, 1.0, Transform::identity());
+            instance.kind_data[0] = 5;
+            instance.bounds = [0.0, 0.0, width as f32, height as f32];
+            instance.shape_bounds = instance.bounds;
+            instance.params = [0.0, 0.0, 1.0, 1.0];
+            all_instances.push(instance);
+        }
+        let base_bg = submission
+            .base
+            .map(|view| self.image_bind_group(view, &self.ctx.default_sampler, "frame_base_bg"));
 
         if !all_instances.is_empty() {
             let instance_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -226,7 +266,8 @@ impl WgpuBackend {
                     | DrawCommand::Emoji { .. }
                     | DrawCommand::AudioVisualizer { .. }
                     | DrawCommand::AnimatedStroke { .. }
-                    | DrawCommand::Text { .. } => None,
+                    | DrawCommand::Text { .. }
+                    | DrawCommand::Shader { .. } => None,
                 })
                 .collect();
 
@@ -282,7 +323,7 @@ impl WgpuBackend {
                         .as_ref()
                         .expect("backdrop allocated for its segments");
                     encoder.copy_texture_to_texture(
-                        slot.texture.as_image_copy(),
+                        resolve_texture.as_image_copy(),
                         backdrop_texture.as_image_copy(),
                         wgpu::Extent3d {
                             width,
@@ -307,7 +348,7 @@ impl WgpuBackend {
                     label: Some("frame_pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: &slot.msaa_view,
-                        resolve_target: Some(&slot.texture_view),
+                        resolve_target: Some(resolve_view),
                         ops: wgpu::Operations {
                             load: if segment_index == 0 {
                                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
@@ -326,6 +367,15 @@ impl WgpuBackend {
                 pass.set_bind_group(1, &instance_bg, &[]);
                 pass.set_bind_group(2, dummy_image_bg, &[]);
                 pass.set_bind_group(3, path_mask_bg, &[]);
+
+                // The first run never reads the backdrop, so later copies of
+                // the target include the base.
+                if let (0, Some(base_bg)) = (segment_index, &base_bg) {
+                    pass.set_pipeline(self.ctx.premultiplied_load_pipeline());
+                    pass.set_bind_group(2, base_bg, &[]);
+                    pass.draw(0..6, base_instance_index..base_instance_index + 1);
+                    pass.set_bind_group(2, dummy_image_bg, &[]);
+                }
 
                 let end = range.end;
                 let mut i = range.start;
@@ -367,8 +417,12 @@ impl WgpuBackend {
                         | DrawCommand::Emoji { .. }
                         | DrawCommand::AudioVisualizer { .. }
                         | DrawCommand::AnimatedStroke { .. }
-                        | DrawCommand::Text { .. } => {
+                        | DrawCommand::Text { .. }
+                        | DrawCommand::Shader { .. } => {
                             if matches!(commands[i], DrawCommand::Text { .. }) {
+                                let (_, atlas_resource) = text_atlas
+                                    .as_ref()
+                                    .expect("text atlas initialized for text draws");
                                 let pipeline = self.ctx.blend_pipeline(
                                     commands[i].instance().kind_data[2],
                                     super::context::DrawPipelineSlot::Text,
@@ -401,7 +455,7 @@ impl WgpuBackend {
                 label: Some("clear_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &slot.msaa_view,
-                    resolve_target: Some(&slot.texture_view),
+                    resolve_target: Some(resolve_view),
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                         store: wgpu::StoreOp::Store,
@@ -411,64 +465,10 @@ impl WgpuBackend {
             });
         }
 
-        if let Some(shader_nodes) = shader_suffix {
-            for node in shader_nodes {
-                let SceneNode::Shader {
-                    x,
-                    y,
-                    w,
-                    h,
-                    source,
-                    time,
-                    params,
-                    opacity,
-                } = node
-                else {
-                    return Err(RasterError::Scene(
-                        "GPU shader suffix contains a non-shader node".into(),
-                    ));
-                };
-                if ![*x, *y, *w, *h, *time, *opacity]
-                    .iter()
-                    .all(|value| value.is_finite())
-                    || !(*opacity >= 0.0 && *opacity <= 1.0)
-                    || *x < 0.0
-                    || *y < 0.0
-                    || *w <= 0.0
-                    || *h <= 0.0
-                    || *x + *w > width as f32
-                    || *y + *h > height as f32
-                {
-                    return Err(RasterError::Scene(
-                        "invalid GPU shader suffix region".into(),
-                    ));
-                }
-                let shader_source = shader_source_with_opacity(source, *opacity);
-                self.shader_runner.render_into_region(
-                    &mut encoder,
-                    &slot.texture_view,
-                    crate::shader::ShaderRenderRegion {
-                        target_width: width,
-                        target_height: height,
-                        x: *x,
-                        y: *y,
-                        width: *w,
-                        height: *h,
-                    },
-                    crate::shader::ShaderRenderParams {
-                        time: *time,
-                        params: *params,
-                        source: &shader_source,
-                        load: wgpu::LoadOp::Load,
-                    },
-                )?;
-            }
-        }
-
         let readback_buf = readback.then(|| slot.readback(device));
         if let Some(buffer) = readback_buf {
             encoder.copy_texture_to_buffer(
-                slot.texture.as_image_copy(),
+                resolve_texture.as_image_copy(),
                 wgpu::ImageCopyBuffer {
                     buffer,
                     layout: wgpu::ImageDataLayout {
@@ -541,7 +541,7 @@ impl WgpuBackend {
 /// result. A frame never starts with a reading run: the copy would see the
 /// previous frame, so an empty clearing run goes first.
 fn backdrop_segments(commands: &[DrawCommand]) -> Vec<(std::ops::Range<usize>, bool)> {
-    let reads = |command: &DrawCommand| matches!(command.instance().kind_data[2], 3..=25);
+    let reads = |command: &DrawCommand| matches!(command.instance().kind_data[2], 1 | 3..=25);
     let mut segments: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
     let mut drawn: Vec<[f32; 4]> = Vec::new();
     for (index, command) in commands.iter().enumerate() {

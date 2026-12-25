@@ -2,12 +2,15 @@
 
 use super::*;
 
-pub(super) fn gradient_instance(
+/// The instances that draw a gradient, one for each run of stops an instance
+/// holds. A run shares its last stop with the next and draws only the pixels
+/// whose gradient position falls between its ends, so no pixel is drawn twice.
+pub(super) fn gradient_instances(
     stops: &[GradientStop],
     opacity: f32,
     transform: Transform,
-) -> Option<GpuInstance> {
-    if stops.len() > MAX_GRADIENT_STOPS
+) -> Option<Vec<GpuInstance>> {
+    if stops.is_empty()
         || stops.iter().any(|stop| !stop.position.is_finite())
         || !opacity.is_finite()
     {
@@ -15,13 +18,25 @@ pub(super) fn gradient_instance(
     }
     let mut sorted = stops.to_vec();
     sorted.sort_by(|left, right| left.position.total_cmp(&right.position));
-    let mut instance = GpuInstance::solid(sorted[0].color, opacity, transform);
-    instance.kind_data[1] = sorted.len() as u32;
-    for (index, stop) in sorted.iter().enumerate() {
-        instance.stop_positions[index][0] = stop.position.clamp(0.0, 1.0);
-        instance.stop_colors[index] = color_to_f32(stop.color);
-    }
-    Some(instance)
+    let step = MAX_GRADIENT_STOPS - 1;
+    let runs = sorted.len().saturating_sub(2) / step + 1;
+    let instances = (0..runs).map(|run| {
+        let held = &sorted[run * step..sorted.len().min(run * step + MAX_GRADIENT_STOPS)];
+        let mut instance = GpuInstance::solid(sorted[0].color, opacity, transform);
+        instance.kind_data[1] = held.len() as u32;
+        if run > 0 {
+            instance.kind_data[1] |= GRADIENT_CONTINUES_BEFORE;
+        }
+        if run + 1 < runs {
+            instance.kind_data[1] |= GRADIENT_CONTINUES_AFTER;
+        }
+        for (index, stop) in held.iter().enumerate() {
+            instance.stop_positions[index][0] = stop.position.clamp(0.0, 1.0);
+            instance.stop_colors[index] = color_to_f32(stop.color);
+        }
+        instance
+    });
+    Some(instances.collect())
 }
 
 pub(super) fn mesh_command(
@@ -30,12 +45,31 @@ pub(super) fn mesh_command(
     opacity: f32,
     transform: Transform,
 ) -> Option<DrawCommand> {
+    mesh_command_with_rule(
+        path,
+        color,
+        opacity,
+        transform,
+        lyon_tessellation::FillRule::NonZero,
+    )
+}
+
+pub(super) fn mesh_command_with_rule(
+    path: &TinyPath,
+    color: Color,
+    opacity: f32,
+    transform: Transform,
+    fill_rule: lyon_tessellation::FillRule,
+) -> Option<DrawCommand> {
     let lyon_path = tiny_path_to_lyon(path)?;
     let mut geometry: VertexBuffers<GpuVertex, u32> = VertexBuffers::new();
+    let options = FillOptions::default()
+        .with_fill_rule(fill_rule)
+        .with_tolerance(0.1);
     FillTessellator::new()
         .tessellate_path(
             &lyon_path,
-            &FillOptions::non_zero().with_tolerance(0.1),
+            &options,
             &mut BuffersBuilder::new(&mut geometry, PositionConstructor),
         )
         .ok()?;

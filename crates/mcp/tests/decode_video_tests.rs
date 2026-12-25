@@ -2,15 +2,13 @@
 //!
 //! The MCP video preview depends on this. Each case reports where it stopped, so that a stall
 //! on a platform that cannot be reproduced locally still names the step. The default build tests
-//! the built-in MP4/H.264 decoder; under `ffmpeg-cli`, the FFmpeg child-process release test also runs.
+//! Tests the built-in MP4/H.264 decoder.
 
 use rust_motion_rasterizer::backend::{FrameConfig, RasterizerBackend};
 use rust_motion_rasterizer::scene::{Color, ImageFit, Scene, SceneNode};
 use rust_motion_rasterizer::{
     render_to_video, EncoderBackend, MediaSecurityPolicy, PipeConfig, TinySkiaBackend,
 };
-#[cfg(feature = "ffmpeg-cli")]
-use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -111,27 +109,5 @@ fn a_video_frame_is_decoded_and_its_decoder_released() {
     let dir = tempfile::tempdir().expect("dir");
     let file = dir.path().join("two.mp4");
     write_two_second_mp4(&file);
-    verify_decode_and_release(dir.path(), &file);
-}
-
-#[cfg(feature = "ffmpeg-cli")]
-#[test]
-fn an_ffmpeg_video_frame_is_decoded_and_its_process_released() {
-    let dir = tempfile::tempdir().expect("dir");
-    let file = dir.path().join("two.mkv");
-    let generated = Command::new("ffmpeg")
-        .args(["-nostdin", "-y", "-hide_banner", "-loglevel", "error"])
-        .args(["-f", "lavfi", "-i", "color=c=red:s=64x36:r=30:d=1"])
-        .args(["-f", "lavfi", "-i", "color=c=blue:s=64x36:r=30:d=1"])
-        .args(["-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0"])
-        .args(["-c:v", "ffv1"])
-        .arg(&file)
-        .stdin(Stdio::null())
-        .status();
-    let Ok(generated) = generated else {
-        eprintln!("skipping video decode test: FFmpeg is unavailable");
-        return;
-    };
-    assert!(generated.success());
     verify_decode_and_release(dir.path(), &file);
 }

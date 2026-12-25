@@ -321,7 +321,7 @@ pool slower.
 
 PNG remains the default and is recommended for transparent or pixel-sensitive
 stills. JPEG capture reduces browser-to-Rust payload size for opaque video
-frames; the built-in encoder (or FFmpeg in `ffmpeg-cli` builds) still performs the final codec encoding.
+frames; the built-in encoder still performs the final codec encoding.
 
 For headless automation, `rust-motion serve` exposes `GET /health` and
 `GET /frame?frame=N` as JSON. The latter returns the rendered PNG as

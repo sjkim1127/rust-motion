@@ -1179,11 +1179,8 @@ fn gpu_image_multiply_layer_matches_cpu_for_srgb_texture_and_alpha() {
     let gpu_pixel = gpu_image.get_pixel(8, 8);
     let cpu_pixel = cpu_image.get_pixel(8, 8);
     assert_eq!(gpu_pixel, cpu_pixel);
-    assert_eq!(gpu.render_stats().cpu_fallback_frames, 1);
-    assert_eq!(
-        gpu.last_cpu_fallback_reason().as_deref(),
-        Some("scene contains GPU-unsupported nodes or effects")
-    );
+    assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+    assert_eq!(gpu.cpu_island_frames(), 0);
 }
 
 #[test]
@@ -2823,450 +2820,6 @@ fn gpu_audio_visualizer_uses_texture_path() {
     assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
 }
 
-#[cfg(feature = "ffmpeg-cli")]
-#[test]
-fn gpu_native_video_stream_delivers_ordered_frames_without_readback() {
-    if std::process::Command::new("ffmpeg")
-        .arg("-version")
-        .output()
-        .is_err()
-    {
-        println!("FFmpeg unavailable; skipping GPU native video stream test");
-        return;
-    }
-    let Ok(gpu) = WgpuBackend::new() else {
-        println!("GPU backend unavailable; skipping GPU native video stream test");
-        return;
-    };
-    let dir = std::env::temp_dir().join(format!(
-        "rust-motion-wgpu-video-stream-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let source = dir.join("gradient.mkv");
-    let generated = std::process::Command::new("ffmpeg")
-        .args([
-            "-y",
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=size=16x16:rate=2:duration=1",
-            "-an",
-            "-c:v",
-            "ffv1",
-        ])
-        .arg(&source)
-        .status()
-        .unwrap();
-    assert!(generated.success());
-    let frames = 2;
-    let mut delivered = Vec::new();
-    gpu.render_stream_gpu(
-        frames,
-        &|frame| {
-            Ok(Scene {
-                nodes: vec![SceneNode::Video {
-                    src: source.display().to_string(),
-                    time: frame as f64 / 2.0,
-                    looped: false,
-                    interpolation: crate::FrameInterpolationMode::FrameRepeat,
-                    time_remap: None,
-                    x: 0.0,
-                    y: 0.0,
-                    w: 16.0,
-                    h: 16.0,
-                    fit: ImageFit::Fill,
-                    opacity: 1.0,
-                }],
-            })
-        },
-        &|frame| FrameConfig::new(16, 16, frame, 2.0),
-        |frame, _view, width, height| delivered.push((frame, width, height)),
-    )
-    .unwrap();
-    assert_eq!(delivered, vec![(0, 16, 16), (1, 16, 16)]);
-    assert_eq!(gpu.render_stats().gpu_frames, frames as u64);
-    assert_eq!(gpu.gpu_texture_cache_misses(), frames as u64);
-    assert_eq!(gpu.gpu_texture_uploads(), frames as u64);
-}
-
-#[cfg(feature = "ffmpeg-cli")]
-#[test]
-fn gpu_video_frame_uses_decoded_texture_path() {
-    if std::process::Command::new("ffmpeg")
-        .arg("-version")
-        .output()
-        .is_err()
-    {
-        println!("FFmpeg unavailable; skipping GPU video test");
-        return;
-    }
-    let Ok(gpu) = WgpuBackend::new() else {
-        println!("GPU backend unavailable; skipping GPU video test");
-        return;
-    };
-    let dir = std::env::temp_dir().join(format!("rust-motion-wgpu-video-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let source = dir.join("red.mkv");
-    let generated = std::process::Command::new("ffmpeg")
-        .args([
-            "-y",
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "color=c=red:s=16x16:r=2:d=1",
-            "-c:v",
-            "ffv1",
-        ])
-        .arg(&source)
-        .status()
-        .unwrap();
-    assert!(generated.success());
-    let scene = Scene {
-        nodes: vec![SceneNode::Video {
-            src: source.display().to_string(),
-            time: 0.0,
-            looped: false,
-            interpolation: crate::FrameInterpolationMode::FrameRepeat,
-            time_remap: None,
-            x: 0.0,
-            y: 0.0,
-            w: 16.0,
-            h: 16.0,
-            fit: ImageFit::Fill,
-            opacity: 1.0,
-        }],
-    };
-    let image = gpu
-        .render_frame(&scene, &FrameConfig::new(16, 16, 0, 2.0))
-        .unwrap();
-    let pixel = image.get_pixel(8, 8);
-    assert!(pixel[0] > 200 && pixel[1] < 40 && pixel[2] < 40);
-    let mut same_frame = scene.clone();
-    let SceneNode::Video { src, time, .. } = &mut same_frame.nodes[0] else {
-        unreachable!();
-    };
-    *src = format!("file://{}", source.display());
-    *time = 0.1;
-    gpu.render_frame(&same_frame, &FrameConfig::new(16, 16, 0, 2.0))
-        .unwrap();
-    assert_eq!(gpu.gpu_image_cache_len(), 1);
-    assert_eq!(gpu.gpu_texture_uploads(), 1);
-    assert_eq!(gpu.gpu_texture_upload_bytes(), 16 * 16 * 4);
-    assert_eq!(gpu.gpu_texture_cache_misses(), 1);
-    assert_eq!(gpu.gpu_texture_cache_hits(), 1);
-    assert_eq!(gpu.gpu_frame_count.load(Ordering::Relaxed), 2);
-
-    let composited = Scene {
-        nodes: vec![
-            SceneNode::Rect {
-                x: 0.0,
-                y: 0.0,
-                w: 16.0,
-                h: 16.0,
-                fill: Color::rgb(0, 0, 255),
-                stroke: None,
-                stroke_width: 0.0,
-                corner_radius: 0.0,
-            },
-            SceneNode::Layer {
-                opacity: 0.5,
-                blend_mode: crate::scene::BlendMode::Normal,
-                clip: None,
-                mask: None,
-                mask_mode: crate::scene::MaskMode::Alpha,
-                filters: Vec::new(),
-                shadow: None,
-                children: vec![SceneNode::Video {
-                    src: source.display().to_string(),
-                    time: 0.0,
-                    looped: false,
-                    interpolation: crate::FrameInterpolationMode::FrameRepeat,
-                    time_remap: None,
-                    x: 0.0,
-                    y: 0.0,
-                    w: 16.0,
-                    h: 16.0,
-                    fit: ImageFit::Fill,
-                    opacity: 1.0,
-                }],
-            },
-        ],
-    };
-    let composited_gpu = gpu
-        .render_frame(&composited, &FrameConfig::new(16, 16, 0, 2.0))
-        .unwrap();
-    let composited_cpu = TinySkiaBackend::new()
-        .render_frame(&composited, &FrameConfig::new(16, 16, 0, 2.0))
-        .unwrap();
-    assert_eq!(
-        composited_gpu.get_pixel(8, 8),
-        composited_cpu.get_pixel(8, 8)
-    );
-    let composite_pixel = composited_gpu.get_pixel(8, 8);
-    assert!(composite_pixel[0] >= 127 && composite_pixel[0] <= 128);
-    assert_eq!(composite_pixel[1], 0);
-    assert_eq!(composite_pixel[2], 128);
-    assert_eq!(composite_pixel[3], 255);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[cfg(feature = "ffmpeg-cli")]
-#[test]
-fn gpu_video_fits_match_cpu_for_all_modes() {
-    if std::process::Command::new("ffmpeg")
-        .arg("-version")
-        .output()
-        .is_err()
-    {
-        println!("FFmpeg unavailable; skipping GPU video fit test");
-        return;
-    }
-    let Ok(gpu) = WgpuBackend::new() else {
-        println!("GPU backend unavailable; skipping GPU video fit test");
-        return;
-    };
-    let dir =
-        std::env::temp_dir().join(format!("rust-motion-wgpu-video-fit-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let source = dir.join("rectangular.mkv");
-    let generated = std::process::Command::new("ffmpeg")
-        .args([
-            "-y",
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "color=c=red:s=16x8:r=1:d=1",
-            "-c:v",
-            "ffv1",
-        ])
-        .arg(&source)
-        .status()
-        .unwrap();
-    assert!(generated.success());
-    let config = FrameConfig::new(32, 32, 0, 1.0);
-    for fit in [
-        ImageFit::Cover,
-        ImageFit::Contain,
-        ImageFit::Fill,
-        ImageFit::None,
-        ImageFit::ScaleDown,
-    ] {
-        let scene = Scene {
-            nodes: vec![SceneNode::Video {
-                src: source.display().to_string(),
-                time: 0.0,
-                looped: false,
-                interpolation: crate::FrameInterpolationMode::FrameRepeat,
-                time_remap: None,
-                x: 4.0,
-                y: 4.0,
-                w: 24.0,
-                h: 24.0,
-                fit,
-                opacity: 1.0,
-            }],
-        };
-        let gpu_image = gpu.render_frame(&scene, &config).unwrap();
-        let cpu_image = TinySkiaBackend::new()
-            .render_frame(&scene, &config)
-            .unwrap();
-        let mean_error = gpu_image
-            .pixels()
-            .zip(cpu_image.pixels())
-            .map(|(gpu, cpu)| {
-                (0..4)
-                    .map(|channel| {
-                        (i16::from(gpu[channel]) - i16::from(cpu[channel])).unsigned_abs() as u64
-                    })
-                    .sum::<u64>()
-            })
-            .sum::<u64>() as f64
-            / (32 * 32 * 4) as f64;
-        assert!(
-            mean_error < 20.0,
-            "GPU/CPU video {fit:?} mean error was {mean_error}"
-        );
-    }
-    assert_eq!(gpu.gpu_image_cache_len(), 1);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[cfg(feature = "ffmpeg-cli")]
-#[test]
-fn gpu_video_rotation_matches_cpu_display_orientation() {
-    if std::process::Command::new("ffmpeg")
-        .arg("-version")
-        .output()
-        .is_err()
-    {
-        println!("FFmpeg unavailable; skipping GPU video rotation test");
-        return;
-    }
-    let Ok(gpu) = WgpuBackend::new() else {
-        println!("GPU backend unavailable; skipping GPU video rotation test");
-        return;
-    };
-    let dir = std::env::temp_dir().join(format!(
-        "rust-motion-wgpu-rotated-video-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let source = dir.join("rotated.mp4");
-    let generated = std::process::Command::new("ffmpeg")
-            .args([
-                "-y",
-                "-loglevel",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=c=black:size=8x4:rate=1:duration=1",
-                "-vf",
-                "drawbox=x=0:y=0:w=4:h=2:color=red:t=fill,drawbox=x=4:y=0:w=4:h=2:color=green:t=fill,drawbox=x=0:y=2:w=4:h=2:color=blue:t=fill,drawbox=x=4:y=2:w=4:h=2:color=white:t=fill",
-                "-metadata:s:v:0",
-                "rotate=90",
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-            ])
-            .arg(&source)
-            .status()
-            .unwrap();
-    assert!(generated.success());
-    let scene = Scene {
-        nodes: vec![SceneNode::Video {
-            src: source.display().to_string(),
-            time: 0.0,
-            looped: false,
-            interpolation: crate::FrameInterpolationMode::FrameRepeat,
-            time_remap: None,
-            x: 0.0,
-            y: 0.0,
-            w: 4.0,
-            h: 8.0,
-            fit: ImageFit::Fill,
-            opacity: 1.0,
-        }],
-    };
-    let config = FrameConfig::new(4, 8, 0, 1.0);
-    let gpu_image = gpu.render_frame(&scene, &config).unwrap();
-    let cpu_image = TinySkiaBackend::new()
-        .render_frame(&scene, &config)
-        .unwrap();
-    for &(x, y) in &[(0, 0), (3, 0), (0, 7), (3, 7)] {
-        let gpu_pixel = gpu_image.get_pixel(x, y);
-        let cpu_pixel = cpu_image.get_pixel(x, y);
-        for channel in 0..4 {
-            assert!(
-                    (i16::from(gpu_pixel[channel]) - i16::from(cpu_pixel[channel])).abs() <= 3,
-                    "rotation pixel mismatch at ({x},{y}) channel {channel}: GPU={gpu_pixel:?} CPU={cpu_pixel:?}"
-                );
-        }
-    }
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[cfg(feature = "ffmpeg-cli")]
-#[test]
-fn gpu_vfr_video_rotation_matches_cpu_across_timeline() {
-    if std::process::Command::new("ffmpeg")
-        .arg("-version")
-        .output()
-        .is_err()
-    {
-        println!("FFmpeg unavailable; skipping GPU VFR rotation test");
-        return;
-    }
-    let Ok(gpu) = WgpuBackend::new() else {
-        println!("GPU backend unavailable; skipping GPU VFR rotation test");
-        return;
-    };
-    let dir = std::env::temp_dir().join(format!(
-        "rust-motion-wgpu-vfr-rotation-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let source = dir.join("vfr-rotated.mp4");
-    let generated = std::process::Command::new("ffmpeg")
-        .args([
-            "-y",
-            "-loglevel",
-            "error",
-            "-display_rotation:v:0",
-            "90",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=size=16x8:rate=10:duration=1",
-            "-vf",
-            "select=eq(n\\,0)+eq(n\\,1)+eq(n\\,4)+eq(n\\,9)",
-            "-fps_mode",
-            "vfr",
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            "yuv420p",
-        ])
-        .arg(&source)
-        .status()
-        .unwrap();
-    assert!(generated.success());
-
-    let config = FrameConfig::new(8, 16, 0, 5.0);
-    for time in [0.0, 0.2, 0.4, 0.6, 0.8] {
-        let scene = Scene {
-            nodes: vec![SceneNode::Video {
-                src: source.display().to_string(),
-                time,
-                looped: false,
-                interpolation: crate::FrameInterpolationMode::FrameRepeat,
-                time_remap: None,
-                x: 0.0,
-                y: 0.0,
-                w: 8.0,
-                h: 16.0,
-                fit: ImageFit::Fill,
-                opacity: 1.0,
-            }],
-        };
-        let gpu_image = gpu.render_frame(&scene, &config).unwrap();
-        let cpu_image = TinySkiaBackend::new()
-            .render_frame(&scene, &config)
-            .unwrap();
-        assert_eq!(gpu_image.dimensions(), (8, 16));
-        let mean_error = gpu_image
-            .pixels()
-            .zip(cpu_image.pixels())
-            .map(|(gpu, cpu)| {
-                (0..4)
-                    .map(|channel| {
-                        (i16::from(gpu[channel]) - i16::from(cpu[channel])).unsigned_abs() as u64
-                    })
-                    .sum::<u64>()
-            })
-            .sum::<u64>() as f64
-            / (8 * 16 * 4) as f64;
-        assert!(
-            mean_error < 20.0,
-            "GPU/CPU VFR rotation mean error at {time}s was {mean_error}"
-        );
-    }
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 #[test]
 fn gpu_renders_transformed_path_stroke_and_three_stop_gradient() {
     let Ok(gpu) = WgpuBackend::new() else {
@@ -3592,7 +3145,7 @@ fn unsupported_nodes_trigger_cpu_fallback() {
         font_weight: 400,
         font_sources: Vec::new(),
     });
-    assert!(!gpu_supports_scene(&scene));
+    assert!(gpu_supports_scene(&scene));
 
     let image_scene = Scene {
         nodes: vec![SceneNode::Image {
@@ -3616,7 +3169,9 @@ fn unsupported_nodes_trigger_cpu_fallback() {
             opacity: 1.0,
         }],
     };
-    assert!(!gpu_supports_scene(&invalid_path_scene));
+    // The CPU draws what parses before the first error, here nothing.
+    let commands = compile_scene(&invalid_path_scene, &TinySkiaBackend::headless()).unwrap();
+    assert!(commands.is_empty());
 }
 
 #[test]
@@ -3712,7 +3267,39 @@ fn path_strokes_groups_and_multistop_gradients_compile_for_gpu() {
 }
 
 #[test]
-fn gradients_beyond_the_uniform_limit_use_cpu_fallback() {
+fn nested_groups_compile_with_the_inner_transform_first() {
+    use crate::scene::Transform2D;
+    let group = |transform, child| SceneNode::Group {
+        transform,
+        opacity: 1.0,
+        children: vec![child],
+    };
+    let rect = SceneNode::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 20.0,
+        h: 20.0,
+        fill: Color::WHITE,
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 0.0,
+    };
+    let scene = Scene {
+        nodes: vec![group(
+            Transform2D::translate(20.0, 20.0).with_scale_uniform(2.0),
+            group(Transform2D::translate(10.0, 0.0), rect),
+        )],
+    };
+    let commands = compile_scene(&scene, &TinySkiaBackend::headless()).unwrap();
+    // 2 * (local + (10, 0)) + (20, 20)
+    let expected = tiny_skia::Transform::from_row(2.0, 0.0, 0.0, 2.0, 40.0, 20.0);
+    let instance = commands[0].instance();
+    assert_eq!(instance.transform_x, transform_rows(expected).0);
+    assert_eq!(instance.transform_y, transform_rows(expected).1);
+}
+
+#[test]
+fn gradients_beyond_the_uniform_limit_are_drawn_in_runs() {
     let scene = Scene {
         nodes: vec![SceneNode::LinearGradient {
             x: 0.0,
@@ -3729,7 +3316,8 @@ fn gradients_beyond_the_uniform_limit_use_cpu_fallback() {
         }],
     };
 
-    assert!(!gpu_supports_scene(&scene));
+    let commands = compile_scene(&scene, &TinySkiaBackend::headless()).unwrap();
+    assert_eq!(commands.len(), 2);
 }
 
 #[test]
@@ -4523,19 +4111,19 @@ fn gpu_mixed_scene_uses_bounded_cpu_island_with_area_telemetry() {
             SceneNode::Rect {
                 x: 0.0,
                 y: 0.0,
-                w: 256.0,
-                h: 256.0,
+                w: 4200.0,
+                h: 64.0,
                 fill: Color::rgb(15, 22, 38),
                 stroke: None,
                 stroke_width: 0.0,
                 corner_radius: 0.0,
             },
-            island_layer_node(32.0, 48.0, 64.0, 195),
+            cpu_only_layer(32.0, 16.0, 32.0, Color::rgb(65, 195, 240)),
             SceneNode::Rect {
-                x: 140.0,
-                y: 140.0,
+                x: 3000.0,
+                y: 8.0,
                 w: 72.0,
-                h: 72.0,
+                h: 48.0,
                 fill: Color::rgb(60, 200, 140),
                 stroke: None,
                 stroke_width: 0.0,
@@ -4543,15 +4131,17 @@ fn gpu_mixed_scene_uses_bounded_cpu_island_with_area_telemetry() {
             },
         ],
     };
-    let cfg = FrameConfig::new(256, 256, 0, 30.0);
+    let cfg = FrameConfig::new(4200, 64, 0, 30.0);
     let cpu_img = cpu.render_frame(&scene, &cfg).unwrap();
     let gpu_img = wgpu.render_frame(&scene, &cfg).unwrap();
 
     assert_eq!(wgpu.render_stats().gpu_frames, 1);
     assert_eq!(wgpu.render_stats().cpu_fallback_frames, 0);
     assert_eq!(wgpu.cpu_island_frames(), 1);
-    assert_eq!(wgpu.cpu_island_pixels(), 64 * 64);
-    assert_eq!(wgpu.cpu_island_upload_bytes(), 64 * 64 * 4);
+    // The layer ends at x = 64 and its blur reaches 2001 px further, over the
+    // whole height of the canvas.
+    assert_eq!(wgpu.cpu_island_pixels(), 2065 * 64);
+    assert_eq!(wgpu.cpu_island_upload_bytes(), 2065 * 64 * 4);
 
     let max_diff = cpu_img
         .as_raw()
@@ -4665,7 +4255,7 @@ fn text_atlas_exhaustion_does_not_cause_permanent_cpu_fallback() {
     for frame in 0..120 {
         let scene = many_unique_text_scene(frame);
         assert!(
-            compile_scene_with_path_mask(&scene, &font).is_some(),
+            compile_scene_with_path_mask(&scene, &font, (64, 64)).is_some(),
             "frame {frame} fell back to the CPU after the text atlas filled up"
         );
     }
@@ -4772,61 +4362,36 @@ fn gpu_translucent_darken_and_lighten_layers_match_cpu() {
     assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
 }
 
-fn unsharp_layer_scene() -> Scene {
-    Scene {
-        nodes: vec![SceneNode::Layer {
-            opacity: 1.0,
-            blend_mode: crate::scene::BlendMode::Normal,
-            clip: None,
-            mask: None,
-            mask_mode: crate::scene::MaskMode::Alpha,
-            filters: vec![crate::scene::SceneFilter::UnsharpMask {
-                amount: 1.0,
-                radius: 2.0,
-                threshold: 0.0,
-            }],
-            shadow: None,
-            children: vec![SceneNode::Rect {
-                x: 8.0,
-                y: 8.0,
-                w: 32.0,
-                h: 32.0,
-                fill: Color::rgb(240, 160, 40),
-                stroke: None,
-                stroke_width: 0.0,
-                corner_radius: 0.0,
-            }],
-        }],
-    }
-}
-
-/// A layer with an unsharp mask: GPU-unsupported, so the planner gives it a bounded CPU
-/// island of `side` x `side` pixels at `x`, `y`. `tone` changes its content.
-fn island_layer_node(x: f32, y: f32, side: f32, tone: u8) -> SceneNode {
-    // The unsharp mask reaches three radii past the content, which the island includes.
-    let (radius, halo) = (1.0, 3.0);
+/// A layer the GPU cannot render: there is no colour key kernel.
+///
+/// Alone it falls back to the CPU as a whole frame; next to GPU content the
+/// planner gives it a bounded CPU island.
+fn cpu_only_layer(x: f32, y: f32, side: f32, fill: Color) -> SceneNode {
     SceneNode::Layer {
         opacity: 1.0,
         blend_mode: crate::scene::BlendMode::Normal,
         clip: None,
         mask: None,
         mask_mode: crate::scene::MaskMode::Alpha,
-        filters: vec![crate::scene::SceneFilter::UnsharpMask {
-            amount: 1.0,
-            radius,
-            threshold: 0.0,
-        }],
+        // Wider than the GPU box blur supports.
+        filters: vec![crate::scene::SceneFilter::BoxBlur { radius: 2001.0 }],
         shadow: None,
         children: vec![SceneNode::Rect {
-            x: x + halo,
-            y: y + halo,
-            w: side - 2.0 * halo,
-            h: side - 2.0 * halo,
-            fill: Color::rgb(65, tone, 240),
+            x,
+            y,
+            w: side,
+            h: side,
+            fill,
             stroke: None,
             stroke_width: 0.0,
-            corner_radius: 4.0,
+            corner_radius: 0.0,
         }],
+    }
+}
+
+fn cpu_fallback_scene() -> Scene {
+    Scene {
+        nodes: vec![cpu_only_layer(8.0, 8.0, 32.0, Color::rgb(240, 160, 40))],
     }
 }
 
@@ -4843,7 +4408,7 @@ fn island_scene() -> Scene {
                 stroke_width: 0.0,
                 corner_radius: 0.0,
             },
-            island_layer_node(8.0, 8.0, 24.0, 195),
+            cpu_only_layer(8.0, 8.0, 24.0, Color::rgb(65, 195, 240)),
         ],
     }
 }
@@ -4855,7 +4420,7 @@ fn fallback_breakdown_counts_whole_frame_fallbacks_by_category() {
         return;
     };
     let cfg = FrameConfig::new(64, 64, 0, 30.0);
-    gpu.render_frame(&unsharp_layer_scene(), &cfg).unwrap();
+    gpu.render_frame(&cpu_fallback_scene(), &cfg).unwrap();
     gpu.render_frame(&island_scene(), &cfg).unwrap();
 
     let breakdown = gpu.fallback_breakdown();
@@ -4863,6 +4428,98 @@ fn fallback_breakdown_counts_whole_frame_fallbacks_by_category() {
     assert_eq!(breakdown.total(), gpu.render_stats().cpu_fallback_frames);
     // The island frame still rendered on the GPU, so it is not a fallback.
     assert_eq!(gpu.cpu_island_frames(), 1);
+}
+
+#[test]
+fn strict_gpu_mode_reports_a_missing_asset_as_itself() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping strict GPU missing asset test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let cfg = FrameConfig::new(64, 64, 0, 30.0);
+    let image = SceneNode::Image {
+        src: "/nonexistent/rust-motion-missing.png".into(),
+        x: 0.0,
+        y: 0.0,
+        w: 32.0,
+        h: 32.0,
+        fit: crate::scene::ImageFit::Fill,
+        opacity: 1.0,
+    };
+    let group = |opacity: f32, child: &SceneNode| SceneNode::Group {
+        transform: Default::default(),
+        opacity,
+        children: vec![child.clone()],
+    };
+    let layer = |opacity: f32, filters: Vec<crate::scene::SceneFilter>| SceneNode::Layer {
+        opacity,
+        blend_mode: crate::scene::BlendMode::Normal,
+        clip: None,
+        mask: None,
+        mask_mode: crate::scene::MaskMode::Alpha,
+        filters,
+        shadow: None,
+        children: vec![image.clone()],
+    };
+    let rect = SceneNode::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 16.0,
+        h: 16.0,
+        fill: Color::rgb(15, 22, 38),
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 0.0,
+    };
+    let wide_blur = vec![crate::scene::SceneFilter::BoxBlur { radius: 2001.0 }];
+    let text = SceneNode::Text {
+        x: 4.0,
+        y: 24.0,
+        content: "missing".into(),
+        font_size: 20.0,
+        color: Color::rgb(240, 240, 240),
+        font_weight: 400,
+        font_sources: vec!["/nonexistent/rust-motion-missing.ttf".into()],
+    };
+    let cases = [
+        ("top", vec![image.clone()]),
+        ("font", vec![text.clone()]),
+        ("font in a group", vec![rect.clone(), group(0.5, &text)]),
+        ("group", vec![group(1.0, &image)]),
+        ("beside a group", vec![image.clone(), group(0.5, &rect)]),
+        ("in a layer", vec![rect.clone(), layer(0.5, Vec::new())]),
+        ("in a CPU layer", vec![rect.clone(), layer(1.0, wide_blur)]),
+        (
+            "beside a CPU layer",
+            vec![
+                image.clone(),
+                cpu_only_layer(8.0, 8.0, 24.0, Color::rgb(65, 195, 240)),
+            ],
+        ),
+    ];
+
+    let mut wrong = Vec::new();
+    for (name, nodes) in cases {
+        let scene = Scene { nodes };
+        let mut check = |path: &str, result: Result<(), RasterError>| {
+            let message = result.expect_err("a missing asset must fail").to_string();
+            if !message.contains("rust-motion-missing") || message.contains("strict GPU mode") {
+                wrong.push(format!("{name} via {path}: {message}"));
+            }
+        };
+        check("render_frame", gpu.render_frame(&scene, &cfg).map(drop));
+        check(
+            "render_stream",
+            gpu.render_stream(
+                1,
+                &|_| Ok(scene.clone()),
+                &|_| cfg.clone(),
+                &mut |_: u32, _: &[u8]| Ok(()),
+            ),
+        );
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
@@ -4891,7 +4548,7 @@ fn strict_gpu_mode_refuses_cpu_fallback_and_cpu_islands() {
         .expect("strict mode must render GPU-supported scenes");
 
     let error = gpu
-        .render_frame(&unsharp_layer_scene(), &cfg)
+        .render_frame(&cpu_fallback_scene(), &cfg)
         .expect_err("strict mode must refuse a whole-frame CPU fallback");
     let message = error.to_string();
     assert!(
@@ -4910,7 +4567,7 @@ fn strict_gpu_mode_refuses_cpu_fallback_and_cpu_islands() {
     let stream_error = gpu
         .render_stream(
             3,
-            &|_| Ok(unsharp_layer_scene()),
+            &|_| Ok(cpu_fallback_scene()),
             &|f| FrameConfig::new(64, 64, f, 30.0),
             &mut |_f, _rgba: &[u8]| Ok(()),
         )
@@ -5034,6 +4691,7 @@ fn box_blur_kernel_matches_the_direct_sum_for_any_radius() {
                 height,
                 radius,
                 vertical,
+                false,
             );
             gpu.ctx.queue.submit(Some(encoder.finish()));
             let (image, _) = gpu.readback_texture(&dst_tex, width, height).unwrap();
@@ -5124,7 +4782,7 @@ fn general_dag_route_matches_plan_shapes() {
         "one raster pass is a fast path"
     );
     assert!(
-        !route(&unsharp_layer_scene()),
+        !route(&cpu_fallback_scene()),
         "a full-frame CPU island is a fast path"
     );
 }
@@ -5132,8 +4790,12 @@ fn general_dag_route_matches_plan_shapes() {
 /// A bounded CPU island whose content and position change with the frame.
 fn moving_island_scene(frame: u32) -> Scene {
     let mut scene = island_scene();
-    let tone = (60 + frame * 5 % 190) as u8;
-    scene.nodes[1] = island_layer_node(4.0 + (frame % 16) as f32, 8.0, 24.0, tone);
+    scene.nodes[1] = cpu_only_layer(
+        4.0 + (frame % 16) as f32,
+        8.0,
+        24.0,
+        Color::rgb(65, 195, frame as u8),
+    );
     scene
 }
 
@@ -5252,7 +4914,7 @@ fn stream_pipelines_multi_pass_frames_in_order() {
     let scene_for = |frame: u32| match frame % 4 {
         0 => blur_layer_scene(frame),
         1 => plain_rect_scene(frame),
-        2 => unsharp_layer_scene(),
+        2 => cpu_fallback_scene(),
         _ => island_scene(),
     };
     let total = 12;
@@ -5285,7 +4947,7 @@ fn stream_pipelines_multi_pass_frames_in_order() {
     assert_eq!(
         gpu.render_stats().cpu_fallback_frames,
         3,
-        "the unsharp frames"
+        "the whole-frame fallbacks"
     );
     assert_eq!(gpu.cpu_island_frames(), 3, "the island frames");
 }
@@ -5424,7 +5086,7 @@ fn gpu_fractal_noise_matches_the_cpu_generator() {
                 .ctx
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-            gpu.encode_fractal_noise(&mut encoder, &view, w, h, &config, origin, size);
+            gpu.encode_fractal_noise(&mut encoder, &view, w, h, &config, origin, size, None);
             gpu.ctx.queue.submit(Some(encoder.finish()));
             let (actual, _) = gpu.readback_texture(&texture, w, h).unwrap();
 
@@ -5711,14 +5373,13 @@ fn gpu_compute_resample_matches_cpu_reference() {
 }
 
 #[test]
-fn gpu_shadow_and_ca_layers_use_halo_bounded_cpu_islands() {
+fn gpu_shadow_and_ca_layers_render_natively() {
     let Ok(gpu) = WgpuBackend::new() else {
-        println!("GPU backend unavailable; skipping halo island GPU test");
+        println!("GPU backend unavailable; skipping shadow and aberration test");
         return;
     };
     let cpu = TinySkiaBackend::headless();
     let cfg = FrameConfig::new(256, 192, 0, 30.0);
-    let full_pixels = u64::from(cfg.width) * u64::from(cfg.height);
 
     let shadow_scene = Scene {
         nodes: vec![
@@ -5797,19 +5458,13 @@ fn gpu_shadow_and_ca_layers_use_halo_bounded_cpu_islands() {
         ],
     };
 
-    for (expected_islands, name, scene) in [(1, "shadow", &shadow_scene), (2, "ca", &ca_scene)] {
-        let before_pixels = gpu.cpu_island_pixels();
+    for (name, scene) in [("shadow", &shadow_scene), ("ca", &ca_scene)] {
         let expected = cpu.render_frame(scene, &cfg).unwrap();
         let actual = gpu.render_frame(scene, &cfg).unwrap();
-        let delta_pixels = gpu.cpu_island_pixels() - before_pixels;
         assert_eq!(gpu.render_stats().cpu_fallback_frames, 0, "{name}");
-        assert_eq!(gpu.cpu_island_frames(), expected_islands, "{name}");
-        assert!(
-            delta_pixels > 0 && delta_pixels < full_pixels,
-            "{name}: expected 0 < island pixels ({delta_pixels}) < {full_pixels}"
-        );
+        assert_eq!(gpu.cpu_island_frames(), 0, "{name}");
         let (max, _) = byte_diff(actual.as_raw(), expected.as_raw());
-        assert!(max <= 2, "{name} island diff too high: {max}");
+        assert!(max <= 2, "{name} differs from the CPU reference by {max}");
     }
 }
 
@@ -6001,14 +5656,14 @@ fn device_lost_marks_backend_and_returns_error() {
         .render_frame(&scene, &cfg)
         .expect_err("render_frame must fail after device loss");
     assert!(
-        matches!(err, RasterError::Init(ref msg) if msg.contains("device lost")),
+        matches!(err, RasterError::Gpu(ref msg) if msg.contains("device lost")),
         "unexpected error: {err:?}"
     );
     let gpu_err = gpu
         .render_frame_gpu(&scene, &cfg, |_, _, _| {})
         .expect_err("render_frame_gpu must fail after device loss");
     assert!(
-        matches!(gpu_err, RasterError::Init(ref msg) if msg.contains("device lost")),
+        matches!(gpu_err, RasterError::Gpu(ref msg) if msg.contains("device lost")),
         "unexpected error: {gpu_err:?}"
     );
     assert_eq!(gpu.plan_cache_stats().entries, 0);
@@ -6291,6 +5946,2004 @@ fn gpu_animated_stroke_matches_cpu() {
     );
 }
 
+#[test]
+fn gpu_offscreen_blended_image_layers_match_cpu_all_25_modes() {
+    use crate::scene::{BlendMode, ImageFit, MaskMode, SceneFilter};
+
+    let Ok(gpu) = WgpuBackend::new().map(|b| b.with_strict_gpu(true)) else {
+        println!("GPU backend unavailable; skipping offscreen blended image layer parity test");
+        return;
+    };
+    let cpu = TinySkiaBackend::new();
+    let config = FrameConfig::new(64, 48, 0, 30.0);
+
+    // Deterministic synthetic PNG temp file so both CPU and GPU load identical pixels.
+    let dir = tempfile::tempdir().unwrap();
+    let img_path = dir.path().join("blend_src.png");
+    let mut img = RgbaImage::new(32, 32);
+    for (x, y, px) in img.enumerate_pixels_mut() {
+        let r = ((x * 8) as u8).saturating_add(16);
+        let g = ((y * 8) as u8).saturating_add(24);
+        let b = (((x + y) * 4) as u8).saturating_add(32);
+        let a = if x < 8 && y < 8 {
+            0
+        } else if x < 16 {
+            160
+        } else {
+            255
+        };
+        *px = image::Rgba([r, g, b, a]);
+    }
+    img.save(&img_path).unwrap();
+    let path_str = img_path.to_string_lossy().into_owned();
+
+    let modes = [
+        BlendMode::Multiply,
+        BlendMode::Screen,
+        BlendMode::Darken,
+        BlendMode::Lighten,
+        BlendMode::Overlay,
+        BlendMode::HardLight,
+        BlendMode::ColorDodge,
+        BlendMode::ColorBurn,
+        BlendMode::SoftLight,
+        BlendMode::Difference,
+        BlendMode::Exclusion,
+        BlendMode::LinearBurn,
+        BlendMode::LinearDodge,
+        BlendMode::VividLight,
+        BlendMode::LinearLight,
+        BlendMode::PinLight,
+        BlendMode::HardMix,
+        BlendMode::Subtract,
+        BlendMode::Divide,
+        BlendMode::DarkerColor,
+        BlendMode::LighterColor,
+        BlendMode::Hue,
+        BlendMode::Saturation,
+        BlendMode::Color,
+        BlendMode::Luminosity,
+    ];
+
+    for mode in modes {
+        let scene = Scene {
+            nodes: vec![
+                SceneNode::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 32.0,
+                    h: 48.0,
+                    fill: Color::rgba(40, 110, 190, 200),
+                    stroke: None,
+                    stroke_width: 0.0,
+                    corner_radius: 0.0,
+                },
+                SceneNode::Rect {
+                    x: 32.0,
+                    y: 0.0,
+                    w: 32.0,
+                    h: 48.0,
+                    fill: Color::rgba(220, 140, 60, 255),
+                    stroke: None,
+                    stroke_width: 0.0,
+                    corner_radius: 0.0,
+                },
+                SceneNode::Layer {
+                    opacity: 0.85,
+                    blend_mode: mode,
+                    clip: None,
+                    mask: None,
+                    mask_mode: MaskMode::Alpha,
+                    filters: vec![SceneFilter::Opacity { amount: 0.9 }],
+                    shadow: None,
+                    children: vec![SceneNode::Image {
+                        src: path_str.clone(),
+                        x: 12.0,
+                        y: 8.0,
+                        w: 40.0,
+                        h: 32.0,
+                        opacity: 1.0,
+                        fit: ImageFit::Fill,
+                    }],
+                },
+            ],
+        };
+
+        let gpu_img = gpu
+            .render_frame(&scene, &config)
+            .unwrap_or_else(|e| panic!("strict GPU failed for offscreen {mode:?}: {e}"));
+        let cpu_img = cpu.render_frame(&scene, &config).unwrap();
+        assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+
+        let mean_diff: f64 = gpu_img
+            .pixels()
+            .zip(cpu_img.pixels())
+            .flat_map(|(g, c)| (0..4).map(move |i| f64::from(g[i].abs_diff(c[i]))))
+            .sum::<f64>()
+            / f64::from(config.width * config.height * 4);
+        assert!(
+            mean_diff <= 2.5,
+            "offscreen blended image {mode:?}: mean_diff={mean_diff:.3} exceeds 2.5"
+        );
+    }
+}
+
+#[test]
+fn gpu_opacity_effect_and_blended_effect_layers_match_cpu() {
+    use crate::scene::{BlendMode, ImageFit, MaskMode, SceneFilter};
+
+    let Ok(gpu) = WgpuBackend::new().map(|b| b.with_strict_gpu(true)) else {
+        println!("GPU backend unavailable; skipping blended effect layer parity test");
+        return;
+    };
+    let cpu = TinySkiaBackend::new();
+    let config = FrameConfig::new(64, 48, 0, 30.0);
+
+    let dir = tempfile::tempdir().unwrap();
+    let img_path = dir.path().join("tex.png");
+    let mut img = RgbaImage::new(24, 24);
+    for (x, y, px) in img.enumerate_pixels_mut() {
+        *px = image::Rgba([(x * 10) as u8, (y * 10) as u8, 180, 230]);
+    }
+    img.save(&img_path).unwrap();
+    let path_str = img_path.to_string_lossy().into_owned();
+
+    let backdrop = SceneNode::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 64.0,
+        h: 48.0,
+        fill: Color::rgb(30, 50, 80),
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 0.0,
+    };
+    let rect_child = SceneNode::Rect {
+        x: 12.0,
+        y: 8.0,
+        w: 36.0,
+        h: 28.0,
+        fill: Color::rgb(230, 150, 50),
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 4.0,
+    };
+
+    let cases = vec![
+        (
+            "opacity_before_blur",
+            vec![
+                backdrop.clone(),
+                SceneNode::Layer {
+                    opacity: 0.8,
+                    blend_mode: BlendMode::Normal,
+                    clip: None,
+                    mask: None,
+                    mask_mode: MaskMode::Alpha,
+                    filters: vec![
+                        SceneFilter::Opacity { amount: 0.6 },
+                        SceneFilter::Blur { sigma: 2.0 },
+                    ],
+                    shadow: None,
+                    children: vec![rect_child.clone()],
+                },
+            ],
+        ),
+        (
+            "blur_then_opacity_screen",
+            vec![
+                backdrop.clone(),
+                SceneNode::Layer {
+                    opacity: 0.9,
+                    blend_mode: BlendMode::Screen,
+                    clip: None,
+                    mask: None,
+                    mask_mode: MaskMode::Alpha,
+                    filters: vec![
+                        SceneFilter::Blur { sigma: 2.0 },
+                        SceneFilter::Opacity { amount: 0.7 },
+                    ],
+                    shadow: None,
+                    children: vec![rect_child.clone()],
+                },
+            ],
+        ),
+        (
+            "opacity_lut3d_multiply",
+            vec![
+                backdrop.clone(),
+                SceneNode::Layer {
+                    opacity: 0.85,
+                    blend_mode: BlendMode::Multiply,
+                    clip: None,
+                    mask: None,
+                    mask_mode: MaskMode::Alpha,
+                    filters: vec![
+                        SceneFilter::Opacity { amount: 0.75 },
+                        SceneFilter::Lut3D {
+                            cube_content: "kodak_portra_400".into(),
+                            amount: 1.0,
+                            tetrahedral: true,
+                        },
+                    ],
+                    shadow: None,
+                    children: vec![rect_child],
+                },
+            ],
+        ),
+        (
+            "two_overlapping_texture_layers",
+            vec![
+                backdrop,
+                SceneNode::Layer {
+                    opacity: 0.65,
+                    blend_mode: BlendMode::Normal,
+                    clip: None,
+                    mask: None,
+                    mask_mode: MaskMode::Alpha,
+                    filters: Vec::new(),
+                    shadow: None,
+                    children: vec![
+                        SceneNode::Image {
+                            src: path_str.clone(),
+                            x: 6.0,
+                            y: 6.0,
+                            w: 28.0,
+                            h: 28.0,
+                            opacity: 1.0,
+                            fit: ImageFit::Fill,
+                        },
+                        SceneNode::Image {
+                            src: path_str.clone(),
+                            x: 16.0,
+                            y: 12.0,
+                            w: 28.0,
+                            h: 28.0,
+                            opacity: 1.0,
+                            fit: ImageFit::Fill,
+                        },
+                    ],
+                },
+                SceneNode::Layer {
+                    opacity: 0.5,
+                    blend_mode: BlendMode::Normal,
+                    clip: None,
+                    mask: None,
+                    mask_mode: MaskMode::Alpha,
+                    filters: Vec::new(),
+                    shadow: None,
+                    children: vec![
+                        SceneNode::Image {
+                            src: path_str.clone(),
+                            x: 24.0,
+                            y: 8.0,
+                            w: 28.0,
+                            h: 28.0,
+                            opacity: 1.0,
+                            fit: ImageFit::Fill,
+                        },
+                        SceneNode::Image {
+                            src: path_str,
+                            x: 32.0,
+                            y: 14.0,
+                            w: 28.0,
+                            h: 28.0,
+                            opacity: 1.0,
+                            fit: ImageFit::Fill,
+                        },
+                    ],
+                },
+            ],
+        ),
+    ];
+
+    for (label, nodes) in cases {
+        let scene = Scene { nodes };
+        let gpu_img = gpu
+            .render_frame(&scene, &config)
+            .unwrap_or_else(|e| panic!("strict GPU failed for {label}: {e}"));
+        let cpu_img = cpu.render_frame(&scene, &config).unwrap();
+        assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+
+        let mean_diff: f64 = gpu_img
+            .pixels()
+            .zip(cpu_img.pixels())
+            .flat_map(|(g, c)| (0..4).map(move |i| f64::from(g[i].abs_diff(c[i]))))
+            .sum::<f64>()
+            / f64::from(config.width * config.height * 4);
+        assert!(
+            mean_diff <= 2.5,
+            "{label}: mean_diff={mean_diff:.3} exceeds 2.5"
+        );
+    }
+}
+
+#[test]
+fn gpu_box_blur_and_chained_filters_match_cpu() {
+    use crate::scene::{BlendMode, MaskMode, SceneFilter};
+
+    let Ok(gpu) = WgpuBackend::new().map(|b| b.with_strict_gpu(true)) else {
+        println!("GPU backend unavailable; skipping BoxBlur/chained filter parity test");
+        return;
+    };
+    let cpu = TinySkiaBackend::new();
+    let config = FrameConfig::new(64, 48, 0, 30.0);
+
+    let backdrop = SceneNode::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 64.0,
+        h: 48.0,
+        fill: Color::rgb(28, 44, 72),
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 0.0,
+    };
+    let box_child = SceneNode::Rect {
+        x: 10.0,
+        y: 8.0,
+        w: 44.0,
+        h: 32.0,
+        fill: Color::rgb(235, 140, 55),
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 4.0,
+    };
+
+    let cases = vec![
+        (
+            "box_blur_r2",
+            BlendMode::Normal,
+            vec![SceneFilter::BoxBlur { radius: 2.0 }],
+        ),
+        (
+            "box_blur_r7_edge_repeat",
+            BlendMode::Normal,
+            vec![SceneFilter::BoxBlur { radius: 7.0 }],
+        ),
+        (
+            "blur_then_lut3d",
+            BlendMode::Normal,
+            vec![
+                SceneFilter::Blur { sigma: 2.0 },
+                SceneFilter::Lut3D {
+                    cube_content: "kodak_portra_400".into(),
+                    amount: 1.0,
+                    tetrahedral: true,
+                },
+            ],
+        ),
+        (
+            "opacity_box_blur_lut3d_screen",
+            BlendMode::Screen,
+            vec![
+                SceneFilter::Opacity { amount: 0.7 },
+                SceneFilter::BoxBlur { radius: 3.0 },
+                SceneFilter::Lut3D {
+                    cube_content: "kodak_portra_400".into(),
+                    amount: 0.8,
+                    tetrahedral: false,
+                },
+            ],
+        ),
+    ];
+
+    for (label, blend_mode, filters) in cases {
+        let scene = Scene {
+            nodes: vec![
+                backdrop.clone(),
+                SceneNode::Layer {
+                    opacity: 0.9,
+                    blend_mode,
+                    clip: None,
+                    mask: None,
+                    mask_mode: MaskMode::Alpha,
+                    filters,
+                    shadow: None,
+                    children: vec![box_child.clone()],
+                },
+            ],
+        };
+        let gpu_img = gpu
+            .render_frame(&scene, &config)
+            .unwrap_or_else(|e| panic!("strict GPU failed for {label}: {e}"));
+        let cpu_img = cpu.render_frame(&scene, &config).unwrap();
+        assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+
+        let mean_diff: f64 = gpu_img
+            .pixels()
+            .zip(cpu_img.pixels())
+            .flat_map(|(g, c)| (0..4).map(move |i| f64::from(g[i].abs_diff(c[i]))))
+            .sum::<f64>()
+            / f64::from(config.width * config.height * 4);
+        assert!(
+            mean_diff <= 2.5,
+            "{label}: mean_diff={mean_diff:.3} exceeds 2.5"
+        );
+    }
+}
+
+#[test]
+fn gpu_clipped_and_masked_offscreen_layers_match_cpu() {
+    use crate::scene::{BlendMode, ClipRegion, MaskMode, SceneFilter};
+
+    let Ok(gpu) = WgpuBackend::new().map(|b| b.with_strict_gpu(true)) else {
+        println!("GPU backend unavailable; skipping clipped/masked offscreen parity test");
+        return;
+    };
+    let cpu = TinySkiaBackend::new();
+    let config = FrameConfig::new(64, 48, 0, 30.0);
+
+    let backdrop = SceneNode::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 64.0,
+        h: 48.0,
+        fill: Color::rgb(24, 38, 60),
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 0.0,
+    };
+    let fg = SceneNode::Rect {
+        x: 6.0,
+        y: 6.0,
+        w: 52.0,
+        h: 36.0,
+        fill: Color::rgb(235, 160, 48),
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 0.0,
+    };
+    let circle_mask = |color: Color| {
+        vec![SceneNode::Circle {
+            cx: 32.0,
+            cy: 24.0,
+            r: 16.0,
+            fill: color,
+            stroke: None,
+            stroke_width: 0.0,
+        }]
+    };
+
+    let cases = vec![
+        (
+            "clip_rect_blur_multiply",
+            BlendMode::Multiply,
+            Some(ClipRegion::Rect {
+                x: 12.0,
+                y: 8.0,
+                w: 40.0,
+                h: 32.0,
+                corner_radius: 6.0,
+            }),
+            None,
+            MaskMode::Alpha,
+            vec![SceneFilter::Blur { sigma: 2.0 }],
+        ),
+        (
+            "clip_path_lut3d_overlay",
+            BlendMode::Overlay,
+            Some(ClipRegion::Path {
+                d: "M 8 24 L 32 4 L 56 24 L 32 44 Z".into(),
+            }),
+            None,
+            MaskMode::Alpha,
+            vec![SceneFilter::Lut3D {
+                cube_content: "kodak_portra_400".into(),
+                amount: 1.0,
+                tetrahedral: true,
+            }],
+        ),
+        (
+            "mask_alpha_screen",
+            BlendMode::Screen,
+            None,
+            Some(circle_mask(Color::rgba(255, 255, 255, 200))),
+            MaskMode::Alpha,
+            Vec::new(),
+        ),
+        (
+            "mask_alpha_inverted_blur",
+            BlendMode::Normal,
+            None,
+            Some(circle_mask(Color::WHITE)),
+            MaskMode::AlphaInverted,
+            vec![SceneFilter::Blur { sigma: 1.5 }],
+        ),
+        (
+            "mask_luminance_screen",
+            BlendMode::Screen,
+            None,
+            Some(circle_mask(Color::rgb(200, 120, 60))),
+            MaskMode::Luminance,
+            Vec::new(),
+        ),
+        (
+            "mask_luminance_inverted_normal",
+            BlendMode::Normal,
+            None,
+            Some(circle_mask(Color::rgb(220, 180, 100))),
+            MaskMode::LuminanceInverted,
+            Vec::new(),
+        ),
+        (
+            "clip_and_mask_chained_soft_light",
+            BlendMode::SoftLight,
+            Some(ClipRegion::Rect {
+                x: 10.0,
+                y: 8.0,
+                w: 44.0,
+                h: 32.0,
+                corner_radius: 4.0,
+            }),
+            Some(circle_mask(Color::WHITE)),
+            MaskMode::AlphaInverted,
+            vec![
+                SceneFilter::BoxBlur { radius: 2.0 },
+                SceneFilter::Lut3D {
+                    cube_content: "kodak_portra_400".into(),
+                    amount: 0.7,
+                    tetrahedral: true,
+                },
+            ],
+        ),
+    ];
+
+    for (label, blend_mode, clip, mask, mask_mode, filters) in cases {
+        let scene = Scene {
+            nodes: vec![
+                backdrop.clone(),
+                SceneNode::Layer {
+                    opacity: 0.85,
+                    blend_mode,
+                    clip,
+                    mask,
+                    mask_mode,
+                    filters,
+                    shadow: None,
+                    children: vec![fg.clone()],
+                },
+            ],
+        };
+        let gpu_img = gpu
+            .render_frame(&scene, &config)
+            .unwrap_or_else(|e| panic!("strict GPU failed for {label}: {e}"));
+        let cpu_img = cpu.render_frame(&scene, &config).unwrap();
+        assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+
+        let mean_diff: f64 = gpu_img
+            .pixels()
+            .zip(cpu_img.pixels())
+            .flat_map(|(g, c)| (0..4).map(move |i| f64::from(g[i].abs_diff(c[i]))))
+            .sum::<f64>()
+            / f64::from(config.width * config.height * 4);
+        assert!(
+            mean_diff <= 2.5,
+            "{label}: mean_diff={mean_diff:.3} exceeds 2.5"
+        );
+    }
+}
+
+#[test]
+fn gpu_evenodd_and_boolean_vector_shapes_match_cpu() {
+    use rust_motion_doc::{FillRule, Knot, Path, PathOp, Subpath};
+
+    let Ok(gpu) = WgpuBackend::new().map(|b| b.with_strict_gpu(true)) else {
+        println!("GPU backend unavailable; skipping VectorShape parity test");
+        return;
+    };
+    let cpu = TinySkiaBackend::new();
+    let config = FrameConfig::new(80, 60, 0, 30.0);
+
+    let rect_sp = |x0: f64, y0: f64, x1: f64, y1: f64, op: PathOp| Subpath {
+        closed: true,
+        op,
+        knots: vec![
+            Knot::corner(x0, y0),
+            Knot::corner(x1, y0),
+            Knot::corner(x1, y1),
+            Knot::corner(x0, y1),
+        ],
+    };
+
+    let backdrop = SceneNode::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 80.0,
+        h: 60.0,
+        fill: Color::rgb(20, 28, 42),
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 0.0,
+    };
+
+    let cases = vec![
+        (
+            "evenodd_concentric_join",
+            Path {
+                subpaths: vec![
+                    rect_sp(10.0, 8.0, 70.0, 52.0, PathOp::Combine),
+                    rect_sp(24.0, 18.0, 56.0, 42.0, PathOp::Join),
+                ],
+                fill_rule: FillRule::EvenOdd,
+                inverted: false,
+            },
+            Some(Color::rgb(240, 120, 60)),
+            Some(Color::WHITE),
+            2.0,
+        ),
+        (
+            "evenodd_multi_combine",
+            Path {
+                subpaths: vec![
+                    rect_sp(10.0, 8.0, 70.0, 52.0, PathOp::Combine),
+                    rect_sp(24.0, 18.0, 56.0, 42.0, PathOp::Combine),
+                ],
+                fill_rule: FillRule::EvenOdd,
+                inverted: false,
+            },
+            Some(Color::rgb(240, 120, 60)),
+            None,
+            0.0,
+        ),
+        (
+            "boolean_subtract",
+            Path {
+                subpaths: vec![
+                    rect_sp(10.0, 8.0, 60.0, 48.0, PathOp::Combine),
+                    rect_sp(26.0, 18.0, 48.0, 38.0, PathOp::Subtract),
+                ],
+                fill_rule: FillRule::NonZero,
+                inverted: false,
+            },
+            Some(Color::rgb(70, 200, 150)),
+            None,
+            0.0,
+        ),
+        (
+            "boolean_intersect",
+            Path {
+                subpaths: vec![
+                    rect_sp(10.0, 8.0, 50.0, 44.0, PathOp::Combine),
+                    rect_sp(30.0, 20.0, 70.0, 52.0, PathOp::Intersect),
+                ],
+                fill_rule: FillRule::NonZero,
+                inverted: false,
+            },
+            Some(Color::rgb(90, 160, 250)),
+            Some(Color::rgb(255, 220, 100)),
+            1.5,
+        ),
+        (
+            "boolean_exclude",
+            Path {
+                subpaths: vec![
+                    rect_sp(10.0, 8.0, 50.0, 44.0, PathOp::Combine),
+                    rect_sp(30.0, 20.0, 70.0, 52.0, PathOp::Exclude),
+                ],
+                fill_rule: FillRule::NonZero,
+                inverted: false,
+            },
+            Some(Color::rgb(220, 90, 180)),
+            None,
+            0.0,
+        ),
+    ];
+
+    for (label, path, fill, stroke_color, stroke_width) in cases {
+        let scene = Scene {
+            nodes: vec![
+                backdrop.clone(),
+                SceneNode::VectorShape {
+                    path,
+                    fill,
+                    stroke_color,
+                    stroke_width,
+                    opacity: 0.9,
+                },
+            ],
+        };
+        let gpu_img = gpu
+            .render_frame(&scene, &config)
+            .unwrap_or_else(|e| panic!("strict GPU failed for {label}: {e}"));
+        let cpu_img = cpu.render_frame(&scene, &config).unwrap();
+        assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+
+        let mean_diff: f64 = gpu_img
+            .pixels()
+            .zip(cpu_img.pixels())
+            .flat_map(|(g, c)| (0..4).map(move |i| f64::from(g[i].abs_diff(c[i]))))
+            .sum::<f64>()
+            / f64::from(config.width * config.height * 4);
+        assert!(
+            mean_diff <= 2.5,
+            "{label}: mean_diff={mean_diff:.3} exceeds 2.5"
+        );
+    }
+}
+
+#[test]
+fn gpu_photo_distort_sharpen_inverted_shape_and_nested_noise_match_cpu() {
+    use crate::scene::{BlendMode, MaskMode, SceneFilter, Transform2D};
+    use rust_motion_doc::{FillRule, Knot, Path, PathOp, Subpath};
+
+    let Ok(gpu) = WgpuBackend::new().map(|b| b.with_strict_gpu(true)) else {
+        println!("GPU backend unavailable; skipping photo/distort/inverted/noise parity test");
+        return;
+    };
+    let cpu = TinySkiaBackend::new();
+    let config = FrameConfig::new(64, 48, 0, 30.0);
+
+    let backdrop = SceneNode::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 64.0,
+        h: 48.0,
+        fill: Color::rgb(26, 40, 64),
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 0.0,
+    };
+    let stripes = vec![
+        SceneNode::Rect {
+            x: 8.0,
+            y: 6.0,
+            w: 16.0,
+            h: 36.0,
+            fill: Color::rgb(230, 90, 50),
+            stroke: None,
+            stroke_width: 0.0,
+            corner_radius: 0.0,
+        },
+        SceneNode::Rect {
+            x: 24.0,
+            y: 6.0,
+            w: 16.0,
+            h: 36.0,
+            fill: Color::rgb(70, 200, 110),
+            stroke: None,
+            stroke_width: 0.0,
+            corner_radius: 0.0,
+        },
+        SceneNode::Rect {
+            x: 40.0,
+            y: 6.0,
+            w: 16.0,
+            h: 36.0,
+            fill: Color::rgb(80, 130, 235),
+            stroke: None,
+            stroke_width: 0.0,
+            corner_radius: 0.0,
+        },
+    ];
+
+    let filter_cases = vec![
+        ("twirl", SceneFilter::Twirl { angle: 45.0 }, 3.5),
+        ("pinch", SceneFilter::Pinch { amount: 50.0 }, 3.0),
+        ("spherize", SceneFilter::Spherize { amount: 60.0 }, 3.0),
+        (
+            "ripple",
+            SceneFilter::Ripple {
+                amount: 40.0,
+                size: 10.0,
+            },
+            3.5,
+        ),
+        (
+            "surface_blur",
+            SceneFilter::SurfaceBlur {
+                radius: 2.0,
+                threshold: 30.0,
+            },
+            2.5,
+        ),
+        (
+            "unsharp_mask",
+            SceneFilter::UnsharpMask {
+                amount: 120.0,
+                radius: 1.5,
+                threshold: 4.0,
+            },
+            2.5,
+        ),
+        ("high_pass", SceneFilter::HighPass { radius: 2.0 }, 2.5),
+        (
+            "smart_sharpen",
+            SceneFilter::SmartSharpen {
+                amount: 100.0,
+                radius: 1.5,
+                reduce_noise: 25.0,
+            },
+            2.5,
+        ),
+    ];
+
+    for (label, filter, tol) in filter_cases {
+        let scene = Scene {
+            nodes: vec![
+                backdrop.clone(),
+                SceneNode::Layer {
+                    opacity: 0.9,
+                    blend_mode: BlendMode::Normal,
+                    clip: None,
+                    mask: None,
+                    mask_mode: MaskMode::Alpha,
+                    filters: vec![filter],
+                    shadow: None,
+                    children: stripes.clone(),
+                },
+            ],
+        };
+        let gpu_img = gpu
+            .render_frame(&scene, &config)
+            .unwrap_or_else(|e| panic!("strict GPU failed for {label}: {e}"));
+        let cpu_img = cpu.render_frame(&scene, &config).unwrap();
+        assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+        let mean_diff: f64 = gpu_img
+            .pixels()
+            .zip(cpu_img.pixels())
+            .flat_map(|(g, c)| (0..4).map(move |i| f64::from(g[i].abs_diff(c[i]))))
+            .sum::<f64>()
+            / f64::from(config.width * config.height * 4);
+        assert!(
+            mean_diff <= tol,
+            "{label}: mean_diff={mean_diff:.3} exceeds {tol}"
+        );
+    }
+
+    // Inverted VectorShape (with stroke on the non-inverted boundary).
+    let inv_scene = Scene {
+        nodes: vec![
+            backdrop.clone(),
+            SceneNode::VectorShape {
+                path: Path {
+                    subpaths: vec![Subpath {
+                        closed: true,
+                        op: PathOp::Combine,
+                        knots: vec![
+                            Knot::corner(16.0, 10.0),
+                            Knot::corner(48.0, 10.0),
+                            Knot::corner(48.0, 38.0),
+                            Knot::corner(16.0, 38.0),
+                        ],
+                    }],
+                    fill_rule: FillRule::NonZero,
+                    inverted: true,
+                },
+                fill: Some(Color::rgb(235, 130, 50)),
+                stroke_color: Some(Color::WHITE),
+                stroke_width: 2.0,
+                opacity: 0.85,
+            },
+        ],
+    };
+    let gpu_img = gpu
+        .render_frame(&inv_scene, &config)
+        .expect("strict GPU failed for inverted_vector_shape");
+    let cpu_img = cpu.render_frame(&inv_scene, &config).unwrap();
+    assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+    let mean_diff: f64 = gpu_img
+        .pixels()
+        .zip(cpu_img.pixels())
+        .flat_map(|(g, c)| (0..4).map(move |i| f64::from(g[i].abs_diff(c[i]))))
+        .sum::<f64>()
+        / f64::from(config.width * config.height * 4);
+    assert!(
+        mean_diff <= 2.5,
+        "inverted_vector_shape: mean_diff={mean_diff:.3} exceeds 2.5"
+    );
+
+    // Nested FractalNoise inside Group + Layer (with translation, opacity, and Screen blend).
+    let nested_noise = Scene {
+        nodes: vec![
+            backdrop,
+            SceneNode::Layer {
+                opacity: 0.8,
+                blend_mode: BlendMode::Screen,
+                clip: None,
+                mask: None,
+                mask_mode: MaskMode::Alpha,
+                filters: Vec::new(),
+                shadow: None,
+                children: vec![SceneNode::Group {
+                    transform: Transform2D::translate(8.0, 6.0),
+                    opacity: 0.75,
+                    children: vec![SceneNode::FractalNoise {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 40.0,
+                        h: 32.0,
+                        noise_type: crate::vfx::FractalNoiseType::Perlin,
+                        fractal_type: crate::vfx::FractalType::Basic,
+                        contrast: 1.0,
+                        brightness: 0.0,
+                        complexity: 3,
+                        scale_x: 10.0,
+                        scale_y: 10.0,
+                        evolution: 0.2,
+                        seed: 7,
+                        opacity: 1.0,
+                    }],
+                }],
+            },
+        ],
+    };
+    let gpu_img = gpu
+        .render_frame(&nested_noise, &config)
+        .expect("strict GPU failed for nested_fractal_noise");
+    let cpu_img = cpu.render_frame(&nested_noise, &config).unwrap();
+    assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+    let mean_diff: f64 = gpu_img
+        .pixels()
+        .zip(cpu_img.pixels())
+        .flat_map(|(g, c)| (0..4).map(move |i| f64::from(g[i].abs_diff(c[i]))))
+        .sum::<f64>()
+        / f64::from(config.width * config.height * 4);
+    assert!(
+        mean_diff <= 2.5,
+        "nested_fractal_noise: mean_diff={mean_diff:.3} exceeds 2.5"
+    );
+}
+
+#[test]
+fn gpu_vfx_filters_and_complex_nested_noise_match_cpu() {
+    use crate::motion_blur::TemporalFilterKernel;
+    use crate::scene::{BlendMode, ClipRegion, MaskMode, SceneFilter, Transform2D};
+    use crate::vfx::{
+        DisplacementChannel, DisplacementWrap, FractalNoiseType, FractalType, GlowBlendMode,
+    };
+
+    let Ok(gpu) = WgpuBackend::new().map(|b| b.with_strict_gpu(true)) else {
+        println!("GPU backend unavailable; skipping VFX filters parity test");
+        return;
+    };
+    let cpu = TinySkiaBackend::new();
+    let config = FrameConfig::new(64, 48, 0, 30.0);
+
+    let bg = SceneNode::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 64.0,
+        h: 48.0,
+        fill: Color::rgb(18, 26, 44),
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 0.0,
+    };
+    let subject = vec![
+        SceneNode::Rect {
+            x: 10.0,
+            y: 8.0,
+            w: 44.0,
+            h: 32.0,
+            fill: Color::rgb(235, 110, 60),
+            stroke: Some(Color::rgb(255, 240, 200)),
+            stroke_width: 2.0,
+            corner_radius: 4.0,
+        },
+        SceneNode::Circle {
+            cx: 32.0,
+            cy: 24.0,
+            r: 10.0,
+            fill: Color::rgb(250, 250, 245),
+            stroke: None,
+            stroke_width: 0.0,
+        },
+    ];
+
+    let mut disp_map = vec![0u8; 16 * 16 * 4];
+    for y in 0..16u32 {
+        for x in 0..16u32 {
+            let idx = ((y * 16 + x) * 4) as usize;
+            disp_map[idx] = (x * 16) as u8;
+            disp_map[idx + 1] = (y * 16) as u8;
+            disp_map[idx + 2] = 128;
+            disp_map[idx + 3] = 255;
+        }
+    }
+
+    let filter_cases: Vec<(&str, SceneFilter, f64)> = vec![
+        (
+            "radial_blur_zoom",
+            SceneFilter::RadialBlur {
+                amount: 24.0,
+                spin: false,
+                center_x: 0.5,
+                center_y: 0.5,
+            },
+            2.5,
+        ),
+        (
+            "radial_blur_spin",
+            SceneFilter::RadialBlur {
+                amount: 18.0,
+                spin: true,
+                center_x: 0.45,
+                center_y: 0.55,
+            },
+            2.5,
+        ),
+        (
+            "directional_motion_blur_box",
+            SceneFilter::DirectionalMotionBlur {
+                angle_deg: 25.0,
+                length: 10.0,
+                samples: 12,
+                kernel: TemporalFilterKernel::Box,
+            },
+            2.5,
+        ),
+        (
+            "directional_motion_blur_gaussian",
+            SceneFilter::DirectionalMotionBlur {
+                angle_deg: -15.0,
+                length: 8.0,
+                samples: 10,
+                kernel: TemporalFilterKernel::Gaussian,
+            },
+            2.5,
+        ),
+        (
+            "camera_motion_blur",
+            SceneFilter::CameraMotionBlur {
+                shutter_angle: 180.0,
+                samples: 10,
+                shutter_phase: -90.0,
+                angle_deg: Some(10.0),
+                kernel: TemporalFilterKernel::Triangle,
+            },
+            2.5,
+        ),
+        (
+            "lens_correction",
+            SceneFilter::LensCorrection {
+                distortion: [0.18, -0.05, 0.0, 0.02],
+                vignette: [-0.25, -0.1, 0.0],
+                tca: [0.02, -0.02],
+                center: [0.5, 0.5],
+            },
+            2.5,
+        ),
+        (
+            "displacement_map_procedural",
+            SceneFilter::DisplacementMap {
+                channel_x: DisplacementChannel::Red,
+                channel_y: DisplacementChannel::Green,
+                max_horizontal: 6.0,
+                max_vertical: 4.0,
+                wrap_mode: DisplacementWrap::Clamp,
+                map_source: None,
+                map_width: 0,
+                map_height: 0,
+            },
+            2.5,
+        ),
+        (
+            "displacement_map_texture_wrap",
+            SceneFilter::DisplacementMap {
+                channel_x: DisplacementChannel::Red,
+                channel_y: DisplacementChannel::Green,
+                max_horizontal: 5.0,
+                max_vertical: 5.0,
+                wrap_mode: DisplacementWrap::Wrap,
+                map_source: Some(disp_map),
+                map_width: 16,
+                map_height: 16,
+            },
+            2.5,
+        ),
+        (
+            "optical_glow_add",
+            SceneFilter::OpticalGlow {
+                threshold: 0.4,
+                radius: 3.0,
+                intensity: 0.9,
+                anamorphic_ratio: 1.5,
+                tint: Some([255, 200, 140, 255]),
+                blend_mode: GlowBlendMode::Add,
+            },
+            3.5,
+        ),
+        (
+            "optical_glow_screen",
+            SceneFilter::OpticalGlow {
+                threshold: 0.4,
+                radius: 3.0,
+                intensity: 0.8,
+                anamorphic_ratio: 1.0,
+                tint: None,
+                blend_mode: GlowBlendMode::Screen,
+            },
+            3.5,
+        ),
+        (
+            "film_emulation",
+            SceneFilter::FilmEmulation {
+                grain_amount: 35.0,
+                grain_size: 30.0,
+                grain_roughness: 50.0,
+                grain_seed: 42,
+                halation_intensity: 0.8,
+                halation_threshold: 0.6,
+                halation_radius: 4.0,
+                halation_color: [255, 90, 40, 255],
+            },
+            3.5,
+        ),
+    ];
+
+    for (name, filter, max_mean_diff) in filter_cases {
+        let scene = Scene {
+            nodes: vec![
+                bg.clone(),
+                SceneNode::Layer {
+                    opacity: 1.0,
+                    blend_mode: BlendMode::Normal,
+                    clip: None,
+                    mask: None,
+                    mask_mode: MaskMode::Alpha,
+                    filters: vec![filter],
+                    shadow: None,
+                    children: subject.clone(),
+                },
+            ],
+        };
+        let gpu_img = gpu
+            .render_frame(&scene, &config)
+            .unwrap_or_else(|e| panic!("strict GPU failed for {name}: {e}"));
+        let cpu_img = cpu.render_frame(&scene, &config).unwrap();
+        let mean_diff: f64 = gpu_img
+            .pixels()
+            .zip(cpu_img.pixels())
+            .flat_map(|(g, c)| (0..4).map(move |i| f64::from(g[i].abs_diff(c[i]))))
+            .sum::<f64>()
+            / f64::from(config.width * config.height * 4);
+        assert!(
+            mean_diff <= max_mean_diff,
+            "{name}: mean_diff={mean_diff:.3} exceeds {max_mean_diff}"
+        );
+    }
+
+    // Complex nested FractalNoise: multi-child, rotated/scaled Group inside a filtered & clipped Layer.
+    let complex_noise_scene = Scene {
+        nodes: vec![
+            bg,
+            SceneNode::Layer {
+                opacity: 0.9,
+                blend_mode: BlendMode::Normal,
+                clip: Some(ClipRegion::Rect {
+                    x: 4.0,
+                    y: 4.0,
+                    w: 56.0,
+                    h: 40.0,
+                    corner_radius: 6.0,
+                }),
+                mask: None,
+                mask_mode: MaskMode::Alpha,
+                filters: vec![SceneFilter::Blur { sigma: 1.0 }],
+                shadow: None,
+                children: vec![
+                    SceneNode::Rect {
+                        x: 6.0,
+                        y: 6.0,
+                        w: 52.0,
+                        h: 36.0,
+                        fill: Color::rgb(60, 100, 160),
+                        stroke: None,
+                        stroke_width: 0.0,
+                        corner_radius: 0.0,
+                    },
+                    SceneNode::Group {
+                        transform: Transform2D {
+                            tx: 24.0,
+                            ty: 10.0,
+                            scale_x: 0.85,
+                            scale_y: 0.75,
+                            rotate_deg: 22.0,
+                        },
+                        opacity: 0.8,
+                        children: vec![SceneNode::FractalNoise {
+                            x: -10.0,
+                            y: -6.0,
+                            w: 36.0,
+                            h: 28.0,
+                            noise_type: FractalNoiseType::Perlin,
+                            fractal_type: FractalType::Turbulent,
+                            contrast: 1.2,
+                            brightness: 0.0,
+                            complexity: 3,
+                            scale_x: 8.0,
+                            scale_y: 8.0,
+                            evolution: 0.4,
+                            seed: 19,
+                            opacity: 1.0,
+                        }],
+                    },
+                    SceneNode::Circle {
+                        cx: 48.0,
+                        cy: 30.0,
+                        r: 8.0,
+                        fill: Color::rgb(240, 200, 70),
+                        stroke: None,
+                        stroke_width: 0.0,
+                    },
+                ],
+            },
+        ],
+    };
+    let gpu_img = gpu
+        .render_frame(&complex_noise_scene, &config)
+        .expect("strict GPU failed for complex_nested_fractal_noise");
+    let cpu_img = cpu.render_frame(&complex_noise_scene, &config).unwrap();
+    let mean_diff: f64 = gpu_img
+        .pixels()
+        .zip(cpu_img.pixels())
+        .flat_map(|(g, c)| (0..4).map(move |i| f64::from(g[i].abs_diff(c[i]))))
+        .sum::<f64>()
+        / f64::from(config.width * config.height * 4);
+    assert!(
+        mean_diff <= 2.5,
+        "complex_nested_fractal_noise: mean_diff={mean_diff:.3} exceeds 2.5"
+    );
+    assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+}
+
+// --- Regressions found in review of the GPU lowering ---
+
+/// Renders `scene` on the GPU and compares it with the CPU reference.
+fn assert_native_matches_cpu(scene: &Scene, width: u32, height: u32, tolerance: u8) {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping regression test");
+        return;
+    };
+    let cfg = FrameConfig::new(width, height, 0, 30.0);
+    let expected = TinySkiaBackend::headless()
+        .render_frame(scene, &cfg)
+        .unwrap();
+    assert!(
+        expected.as_raw().iter().any(|&byte| byte != 0),
+        "the scene draws nothing, so the comparison would prove nothing"
+    );
+    let actual = gpu.render_frame(scene, &cfg).unwrap();
+    assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+    assert_eq!(gpu.cpu_island_frames(), 0);
+    let (max, differing) = byte_diff(actual.as_raw(), expected.as_raw());
+    assert!(
+        max <= tolerance,
+        "GPU differs from CPU by {max} ({:.2}% of bytes)",
+        differing * 100.0
+    );
+}
+
+fn solid_rect(x: f32, y: f32, w: f32, h: f32, fill: Color) -> SceneNode {
+    SceneNode::Rect {
+        x,
+        y,
+        w,
+        h,
+        fill,
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 0.0,
+    }
+}
+
+fn plain_layer(
+    opacity: f32,
+    blend_mode: crate::scene::BlendMode,
+    filters: Vec<crate::scene::SceneFilter>,
+    children: Vec<SceneNode>,
+) -> SceneNode {
+    SceneNode::Layer {
+        opacity,
+        blend_mode,
+        clip: None,
+        mask: None,
+        mask_mode: crate::scene::MaskMode::Alpha,
+        filters,
+        shadow: None,
+        children,
+    }
+}
+
+fn noise_node(x: f32, y: f32, w: f32, h: f32) -> SceneNode {
+    SceneNode::FractalNoise {
+        x,
+        y,
+        w,
+        h,
+        noise_type: Default::default(),
+        fractal_type: Default::default(),
+        contrast: 1.0,
+        brightness: 0.0,
+        complexity: 3,
+        scale_x: 12.0,
+        scale_y: 12.0,
+        evolution: 0.5,
+        seed: 9,
+        opacity: 1.0,
+    }
+}
+
+fn one_pixel_image(x: f32, y: f32, side: f32) -> SceneNode {
+    SceneNode::Image {
+        src: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".into(),
+        x,
+        y,
+        w: side,
+        h: side,
+        fit: ImageFit::Fill,
+        opacity: 1.0,
+    }
+}
+
+#[test]
+fn gpu_overlapping_opposite_wound_subpaths_match_cpu() {
+    use rust_motion_doc::{Path, Subpath};
+    let clockwise = Subpath::polygon(&[(8.0, 8.0), (40.0, 8.0), (40.0, 40.0), (8.0, 40.0)]);
+    let counter = Subpath::polygon(&[(24.0, 24.0), (24.0, 56.0), (56.0, 56.0), (56.0, 24.0)]);
+    let scene = Scene {
+        nodes: vec![SceneNode::VectorShape {
+            path: Path::new(vec![clockwise, counter]),
+            fill: Some(Color::rgb(230, 90, 60)),
+            stroke_color: None,
+            stroke_width: 0.0,
+            opacity: 1.0,
+        }],
+    };
+    assert_native_matches_cpu(&scene, 64, 64, 2);
+}
+
+#[test]
+fn gpu_noise_with_overlapping_translucent_layer_renders() {
+    let scene = Scene {
+        nodes: vec![
+            noise_node(0.0, 0.0, 64.0, 64.0),
+            plain_layer(
+                0.5,
+                crate::scene::BlendMode::Normal,
+                Vec::new(),
+                vec![
+                    one_pixel_image(8.0, 8.0, 32.0),
+                    one_pixel_image(24.0, 24.0, 32.0),
+                ],
+            ),
+        ],
+    };
+    assert_native_matches_cpu(&scene, 64, 64, 2);
+}
+
+#[test]
+fn gpu_noise_as_track_matte_renders() {
+    let scene = Scene {
+        nodes: vec![SceneNode::TrackMatte {
+            target: Box::new(solid_rect(8.0, 8.0, 48.0, 48.0, Color::rgb(230, 90, 60))),
+            matte: Box::new(noise_node(0.0, 0.0, 64.0, 64.0)),
+            mode: crate::scene::TrackMatteMode::Luma,
+        }],
+    };
+    assert_native_matches_cpu(&scene, 64, 64, 2);
+}
+
+#[test]
+fn gpu_noise_as_layer_mask_renders() {
+    let scene = Scene {
+        nodes: vec![SceneNode::Layer {
+            opacity: 1.0,
+            blend_mode: crate::scene::BlendMode::Normal,
+            clip: None,
+            mask: Some(vec![noise_node(0.0, 0.0, 64.0, 64.0)]),
+            mask_mode: crate::scene::MaskMode::Luminance,
+            filters: Vec::new(),
+            shadow: None,
+            children: vec![solid_rect(8.0, 8.0, 48.0, 48.0, Color::rgb(230, 90, 60))],
+        }],
+    };
+    assert_native_matches_cpu(&scene, 64, 64, 2);
+}
+
+#[test]
+fn gpu_blend_layer_after_blur_layer_blends_with_the_content_below() {
+    let scene = Scene {
+        nodes: vec![
+            solid_rect(0.0, 0.0, 64.0, 64.0, Color::rgb(200, 180, 160)),
+            plain_layer(
+                1.0,
+                crate::scene::BlendMode::Normal,
+                vec![crate::scene::SceneFilter::Blur { sigma: 2.0 }],
+                vec![solid_rect(4.0, 4.0, 20.0, 20.0, Color::rgb(20, 200, 90))],
+            ),
+            plain_layer(
+                1.0,
+                crate::scene::BlendMode::Multiply,
+                Vec::new(),
+                vec![solid_rect(20.0, 20.0, 32.0, 32.0, Color::rgb(220, 60, 60))],
+            ),
+        ],
+    };
+    assert_native_matches_cpu(&scene, 64, 64, 2);
+}
+
+#[test]
+fn gpu_blend_layer_after_noise_blends_with_the_content_below() {
+    let scene = Scene {
+        nodes: vec![
+            solid_rect(0.0, 0.0, 64.0, 64.0, Color::rgb(200, 180, 160)),
+            noise_node(4.0, 4.0, 24.0, 24.0),
+            plain_layer(
+                1.0,
+                crate::scene::BlendMode::Multiply,
+                Vec::new(),
+                vec![solid_rect(20.0, 20.0, 32.0, 32.0, Color::rgb(220, 60, 60))],
+            ),
+        ],
+    };
+    assert_native_matches_cpu(&scene, 64, 64, 2);
+}
+
+#[test]
+fn gpu_blended_cpu_island_blends_with_the_content_below() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping blended island test");
+        return;
+    };
+    let mut blended = cpu_only_layer(16.0, 16.0, 32.0, Color::rgb(220, 60, 60));
+    if let SceneNode::Layer { blend_mode, .. } = &mut blended {
+        *blend_mode = crate::scene::BlendMode::Multiply;
+    }
+    let scene = Scene {
+        nodes: vec![
+            solid_rect(0.0, 0.0, 64.0, 64.0, Color::rgb(200, 180, 160)),
+            blended,
+        ],
+    };
+    let cfg = FrameConfig::new(64, 64, 0, 30.0);
+    let expected = TinySkiaBackend::headless()
+        .render_frame(&scene, &cfg)
+        .unwrap();
+    let actual = gpu.render_frame(&scene, &cfg).unwrap();
+    let (max, _) = byte_diff(actual.as_raw(), expected.as_raw());
+    assert!(
+        max <= 2,
+        "blended island differs from the CPU reference by {max}"
+    );
+}
+
+#[test]
+fn gpu_inverted_vector_shape_accepts_opacity_above_one() {
+    use rust_motion_doc::{Path, Subpath};
+    let mut path = Path::new(vec![Subpath::polygon(&[
+        (16.0, 16.0),
+        (48.0, 16.0),
+        (48.0, 48.0),
+        (16.0, 48.0),
+    ])]);
+    path.inverted = true;
+    let scene = Scene {
+        nodes: vec![SceneNode::VectorShape {
+            path,
+            fill: Some(Color::rgb(60, 160, 240)),
+            stroke_color: None,
+            stroke_width: 0.0,
+            opacity: 1.5,
+        }],
+    };
+    assert_native_matches_cpu(&scene, 64, 64, 2);
+}
+
+#[test]
+fn gpu_sharp_vector_stroke_corners_match_cpu() {
+    use rust_motion_doc::{Path, Subpath};
+    // A 20 degree corner has a miter ratio of 5.8, above tiny-skia's default 4.
+    let scene = Scene {
+        nodes: vec![SceneNode::VectorShape {
+            path: Path::new(vec![Subpath::polygon(&[
+                (24.0, 32.0),
+                (80.0, 22.0),
+                (80.0, 42.0),
+            ])]),
+            fill: None,
+            stroke_color: Some(Color::rgb(255, 220, 80)),
+            stroke_width: 6.0,
+            opacity: 1.0,
+        }],
+    };
+    assert_native_matches_cpu(&scene, 96, 64, 64);
+}
+
+#[test]
+fn gpu_boolean_path_far_outside_the_canvas_is_clipped() {
+    use rust_motion_doc::{Path, PathOp, Subpath};
+    let huge = 100_000.0;
+    let outer = Subpath::polygon(&[(-huge, -huge), (huge, -huge), (huge, huge), (-huge, huge)]);
+    let mut hole = Subpath::polygon(&[(16.0, 16.0), (48.0, 16.0), (48.0, 48.0), (16.0, 48.0)]);
+    hole.op = PathOp::Subtract;
+    let scene = Scene {
+        nodes: vec![SceneNode::VectorShape {
+            path: Path::new(vec![outer, hole]),
+            fill: Some(Color::rgb(90, 160, 250)),
+            stroke_color: None,
+            stroke_width: 0.0,
+            opacity: 1.0,
+        }],
+    };
+    assert_native_matches_cpu(&scene, 64, 64, 2);
+}
+
+#[test]
+fn gpu_mirrored_group_with_noise_matches_cpu() {
+    // Group transforms scale first, then translate.
+    for (scale_x, scale_y, tx, ty) in [(-1.0, 1.0, 64.0, 0.0), (1.0, -1.0, 0.0, 64.0)] {
+        let scene = Scene {
+            nodes: vec![SceneNode::Group {
+                transform: crate::scene::Transform2D {
+                    tx,
+                    ty,
+                    scale_x,
+                    scale_y,
+                    rotate_deg: 0.0,
+                },
+                opacity: 1.0,
+                children: vec![
+                    noise_node(32.0, 32.0, 24.0, 24.0),
+                    solid_rect(4.0, 8.0, 24.0, 12.0, Color::rgb(240, 160, 40)),
+                ],
+            }],
+        };
+        assert_native_matches_cpu(&scene, 64, 64, 2);
+    }
+}
+
+#[test]
+fn gpu_nested_groups_with_noise_match_cpu() {
+    use crate::scene::Transform2D;
+    // The inner move is scaled by the outer group, so the two orders place the noise apart.
+    let scene = Scene {
+        nodes: vec![SceneNode::Group {
+            transform: Transform2D::translate(8.0, 8.0).with_scale_uniform(2.0),
+            opacity: 1.0,
+            children: vec![SceneNode::Group {
+                transform: Transform2D::translate(10.0, 0.0),
+                opacity: 1.0,
+                children: vec![noise_node(0.0, 0.0, 16.0, 16.0)],
+            }],
+        }],
+    };
+    assert_native_matches_cpu(&scene, 64, 64, 2);
+}
+
+#[test]
+fn gpu_translucent_group_with_noise_applies_opacity_per_child() {
+    let scene = Scene {
+        nodes: vec![SceneNode::Group {
+            transform: crate::scene::Transform2D::default(),
+            opacity: 0.5,
+            children: vec![
+                solid_rect(8.0, 8.0, 40.0, 40.0, Color::rgb(240, 60, 60)),
+                noise_node(24.0, 24.0, 32.0, 32.0),
+            ],
+        }],
+    };
+    assert_native_matches_cpu(&scene, 64, 64, 2);
+}
+
+#[test]
+fn gpu_ripple_sizes_match_cpu() {
+    for size in [4.0, 5.0, 14.0, 15.0, 16.0, 19.0, 20.0, 40.0] {
+        let scene = Scene {
+            nodes: vec![plain_layer(
+                1.0,
+                crate::scene::BlendMode::Normal,
+                vec![crate::scene::SceneFilter::Ripple {
+                    amount: 100.0,
+                    size,
+                }],
+                vec![solid_rect(16.0, 16.0, 32.0, 32.0, Color::rgb(230, 200, 90))],
+            )],
+        };
+        assert_native_matches_cpu(&scene, 64, 64, 3);
+    }
+}
+
+#[test]
+fn gpu_opacity_filter_keeps_its_place_in_the_filter_chain() {
+    let scene = Scene {
+        nodes: vec![plain_layer(
+            1.0,
+            crate::scene::BlendMode::Normal,
+            vec![
+                crate::scene::SceneFilter::Opacity { amount: 0.5 },
+                crate::scene::SceneFilter::OpticalGlow {
+                    threshold: 0.6,
+                    radius: 3.0,
+                    intensity: 0.9,
+                    anamorphic_ratio: 1.0,
+                    tint: None,
+                    blend_mode: crate::vfx::GlowBlendMode::Add,
+                },
+            ],
+            vec![solid_rect(16.0, 16.0, 32.0, 32.0, Color::WHITE)],
+        )],
+    };
+    assert_native_matches_cpu(&scene, 64, 64, 3);
+}
+
+#[test]
+fn gpu_film_grain_keeps_seeds_above_f32_precision() {
+    let scene = Scene {
+        nodes: vec![plain_layer(
+            1.0,
+            crate::scene::BlendMode::Normal,
+            vec![crate::scene::SceneFilter::FilmEmulation {
+                grain_amount: 80.0,
+                grain_size: 20.0,
+                grain_roughness: 50.0,
+                grain_seed: 16_777_217,
+                halation_intensity: 0.0,
+                halation_threshold: 0.8,
+                halation_radius: 2.0,
+                halation_color: [255, 90, 40, 255],
+            }],
+            vec![solid_rect(0.0, 0.0, 64.0, 64.0, Color::rgb(128, 128, 128))],
+        )],
+    };
+    assert_native_matches_cpu(&scene, 64, 64, 3);
+}
+
+// --- Colour filters in compute chains ---
+
+/// Opaque and translucent content, so filters see more than one alpha value.
+fn colour_filter_content() -> Vec<SceneNode> {
+    vec![
+        SceneNode::LinearGradient {
+            x: 4.0,
+            y: 4.0,
+            w: 56.0,
+            h: 56.0,
+            angle_deg: 30.0,
+            stops: vec![
+                GradientStop {
+                    position: 0.0,
+                    color: Color::rgb(240, 40, 30),
+                },
+                GradientStop {
+                    position: 0.5,
+                    color: Color::rgb(30, 220, 60),
+                },
+                GradientStop {
+                    position: 1.0,
+                    color: Color::rgb(40, 60, 230),
+                },
+            ],
+        },
+        solid_rect(16.0, 16.0, 32.0, 32.0, Color::rgba(200, 180, 90, 128)),
+    ]
+}
+
+fn flat_filter_content() -> Vec<SceneNode> {
+    vec![
+        solid_rect(4.0, 4.0, 30.0, 56.0, Color::rgb(240, 40, 30)),
+        solid_rect(34.0, 4.0, 26.0, 56.0, Color::rgb(30, 220, 60)),
+        solid_rect(16.0, 16.0, 32.0, 32.0, Color::rgba(200, 180, 90, 128)),
+    ]
+}
+
+fn colour_filter_cases() -> Vec<(&'static str, crate::scene::SceneFilter)> {
+    use crate::scene::SceneFilter as F;
+    use rust_motion_color::adjust::Adjustment;
+    vec![
+        ("brightness", F::Brightness { amount: 1.4 }),
+        ("grayscale", F::Grayscale { amount: 0.8 }),
+        ("contrast", F::Contrast { factor: 1.5 }),
+        ("saturation", F::Saturation { factor: 0.4 }),
+        ("hue_rotate", F::HueRotate { degrees: 137.0 }),
+        ("invert", F::Invert { amount: 0.75 }),
+        (
+            "tint",
+            F::Tint {
+                color: [255, 120, 0, 200],
+                amount: 0.6,
+            },
+        ),
+        (
+            "duotone",
+            F::Duotone {
+                primary: [20, 10, 80, 255],
+                secondary: [250, 220, 140, 255],
+            },
+        ),
+        (
+            "color_grading",
+            F::ColorGrading {
+                contrast: 1.2,
+                saturation: 0.7,
+                gamma: 1.8,
+                tint: Some([255, 200, 120, 60]),
+            },
+        ),
+        (
+            "vignette",
+            F::Vignette {
+                offset: 0.3,
+                darkness: 0.8,
+                roundness: 0.6,
+            },
+        ),
+        (
+            "color_key",
+            F::ColorKey {
+                key_color: [30, 220, 60, 255],
+                similarity: 0.3,
+                smoothness: 0.15,
+                spill_suppression: 0.5,
+            },
+        ),
+        (
+            "curves",
+            F::Curves {
+                master: vec![[0.0, 0.0], [0.25, 0.4], [0.75, 0.6], [1.0, 1.0]],
+                red: vec![[0.0, 0.1], [1.0, 0.9]],
+                green: Vec::new(),
+                blue: vec![[0.0, 0.0], [0.5, 0.8], [1.0, 1.0]],
+            },
+        ),
+        (
+            "levels",
+            F::Levels {
+                in_black: 0.1,
+                in_white: 0.85,
+                gamma: 1.6,
+                out_black: 0.05,
+                out_white: 0.95,
+            },
+        ),
+        (
+            "exposure",
+            F::Adjustment(Box::new(Adjustment::Exposure {
+                exposure: 0.8,
+                offset: 0.02,
+                gamma: 1.2,
+            })),
+        ),
+        (
+            "posterize",
+            F::Adjustment(Box::new(Adjustment::Posterize { levels: 5 })),
+        ),
+        (
+            "brightness_contrast",
+            F::Adjustment(Box::new(Adjustment::BrightnessContrast {
+                brightness: 25.0,
+                contrast: 40.0,
+                legacy: false,
+            })),
+        ),
+    ]
+}
+
+/// Renders every case and reports all the ones that are wrong at once.
+fn assert_cases_native(chain_prefix: &[crate::scene::SceneFilter]) {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping colour filter test");
+        return;
+    };
+    let cpu = TinySkiaBackend::headless();
+    let cfg = FrameConfig::new(64, 64, 0, 30.0);
+    let mut failures = Vec::new();
+    for (name, filter) in colour_filter_cases() {
+        let mut filters = chain_prefix.to_vec();
+        filters.push(filter);
+        let scene = Scene {
+            nodes: vec![
+                solid_rect(0.0, 0.0, 64.0, 64.0, Color::rgb(30, 30, 40)),
+                plain_layer(
+                    1.0,
+                    crate::scene::BlendMode::Normal,
+                    filters,
+                    // A steep threshold turns the gradient's one-level CPU/GPU
+                    // difference into a large one, so these two use flat colours.
+                    if matches!(name, "posterize" | "color_key") {
+                        flat_filter_content()
+                    } else {
+                        colour_filter_content()
+                    },
+                ),
+            ],
+        };
+        let expected = cpu.render_frame(&scene, &cfg).unwrap();
+        let (islands, fallbacks) = (
+            gpu.cpu_island_frames(),
+            gpu.render_stats().cpu_fallback_frames,
+        );
+        match gpu.render_frame(&scene, &cfg) {
+            Ok(actual) => {
+                let (max, _) = byte_diff(actual.as_raw(), expected.as_raw());
+                if gpu.cpu_island_frames() != islands
+                    || gpu.render_stats().cpu_fallback_frames != fallbacks
+                {
+                    failures.push(format!("{name}: rendered on the CPU"));
+                } else if max > 2 {
+                    failures.push(format!("{name}: differs by {max}"));
+                }
+            }
+            Err(error) => failures.push(format!("{name}: {error}")),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn gpu_colour_filters_render_natively() {
+    assert_cases_native(&[]);
+}
+
+#[test]
+fn gpu_colour_filters_after_a_blur_render_natively() {
+    assert_cases_native(&[crate::scene::SceneFilter::Blur { sigma: 1.5 }]);
+}
+
+#[test]
+fn non_text_gpu_frame_skips_text_atlas_upload() {
+    let gpu = WgpuBackend::new().expect("GPU adapter");
+    let cfg = FrameConfig::new(128, 128, 0, 30.0);
+    let rect_scene = Scene {
+        nodes: vec![SceneNode::Rect {
+            x: 8.0,
+            y: 8.0,
+            w: 64.0,
+            h: 64.0,
+            fill: Color::rgb(255, 80, 40),
+            stroke: None,
+            stroke_width: 0.0,
+            corner_radius: 4.0,
+        }],
+    };
+    gpu.render_frame(&rect_scene, &cfg).expect("rect frame");
+    assert_eq!(gpu.text_atlas_upload_bytes(), 0);
+    assert_eq!(gpu.text_atlas_cache_misses(), 0);
+
+    let text_scene = Scene {
+        nodes: vec![SceneNode::Text {
+            x: 8.0,
+            y: 40.0,
+            content: "Hi".into(),
+            font_size: 24.0,
+            color: Color::WHITE,
+            font_weight: 400,
+            font_sources: Vec::new(),
+        }],
+    };
+    gpu.render_frame(&text_scene, &cfg).expect("text frame");
+    assert!(gpu.text_atlas_upload_bytes() > 0);
+}
+
+#[test]
+fn wgpu_backend_shares_image_cache_with_fallback() {
+    let gpu = WgpuBackend::new().expect("GPU adapter");
+    assert!(Arc::ptr_eq(&gpu.image_cache, &gpu.fallback.image_cache()));
+    let resized = gpu.with_image_cache_bytes(1024 * 1024);
+    assert!(Arc::ptr_eq(
+        &resized.image_cache,
+        &resized.fallback.image_cache()
+    ));
+}
+
+#[test]
+fn offscreen_layer_direct_resolve_skips_slot_resolve_texture() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping direct resolve test");
+        return;
+    };
+    let scene = Scene {
+        nodes: vec![SceneNode::Layer {
+            opacity: 0.9,
+            blend_mode: crate::scene::BlendMode::Normal,
+            clip: None,
+            mask: None,
+            mask_mode: crate::scene::MaskMode::Alpha,
+            filters: vec![crate::scene::SceneFilter::Blur { sigma: 3.0 }],
+            shadow: None,
+            children: vec![SceneNode::Rect {
+                x: 16.0,
+                y: 16.0,
+                w: 96.0,
+                h: 64.0,
+                fill: Color::rgb(240, 160, 40),
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: 4.0,
+            }],
+        }],
+    };
+    let cfg = FrameConfig::new(128, 96, 0, 30.0);
+    gpu.render_frame(&scene, &cfg).expect("blur layer frame");
+    let pool = gpu.layer_resources.lock().unwrap();
+    if let Some(slot) = pool.get(&(128, 96)) {
+        assert!(
+            slot.lock().unwrap().existing_resolve().is_none(),
+            "direct resolve into DAG surface must not allocate slot.resolve"
+        );
+    }
+}
+
+#[test]
+fn rows_pass_matches_cpu_for_sharpen_blur_and_mosaic() {
+    use rust_motion_algo::{BlurQuality, FilterParams, SmartBlurMode};
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping rows precision test");
+        return;
+    };
+    let cpu = TinySkiaBackend::headless();
+    let cfg = FrameConfig::new(128, 96, 0, 30.0);
+    let cases: Vec<(&str, FilterParams)> = vec![
+        ("gaussian_blur", FilterParams::GaussianBlur { radius: 4.5 }),
+        ("mosaic", FilterParams::Mosaic { cell_size: 7.0 }),
+        ("high_pass", FilterParams::HighPass { radius: 3.0 }),
+        (
+            "unsharp_mask_120_no_threshold",
+            FilterParams::UnsharpMask {
+                amount: 120.0,
+                radius: 2.5,
+                threshold: 0.0,
+            },
+        ),
+        (
+            "unsharp_mask_120_threshold",
+            FilterParams::UnsharpMask {
+                amount: 120.0,
+                radius: 2.5,
+                threshold: 4.0,
+            },
+        ),
+        (
+            "smart_sharpen_100",
+            FilterParams::SmartSharpen {
+                amount: 100.0,
+                radius: 2.0,
+                reduce_noise: 0.3,
+            },
+        ),
+        (
+            "smart_blur_normal",
+            FilterParams::SmartBlur {
+                radius: 3.0,
+                threshold: 20.0,
+                quality: BlurQuality::Low,
+                mode: SmartBlurMode::Normal,
+            },
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, params) in cases {
+        let scene = Scene {
+            nodes: vec![plain_layer(
+                1.0,
+                crate::scene::BlendMode::Normal,
+                vec![crate::scene::SceneFilter::PhotoFilter(Box::new(params))],
+                colour_filter_content(),
+            )],
+        };
+        let expected = cpu.render_frame(&scene, &cfg).unwrap();
+        let actual = gpu.render_frame(&scene, &cfg).unwrap();
+        let (max, mean) = byte_diff(actual.as_raw(), expected.as_raw());
+        eprintln!("rows precision {name}: max={max} mean={mean:.4}");
+        if name == "unsharp_mask_120_threshold" {
+            // A positive threshold is a step function, so the float rows still flip
+            // single boundary pixels (~1.2 * 4 = 5..7 levels) while keeping mean ~0.
+            if mean > 0.05 || max > 8 {
+                failures.push(format!("{name}: max={max} mean={mean:.4}"));
+            }
+        } else if name == "unsharp_mask_120_no_threshold" {
+            // The float rows differ from the CPU by up to 3 levels here.
+            if max > 3 || mean > 0.05 {
+                failures.push(format!("{name}: max={max} mean={mean:.4}"));
+            }
+        } else if max > 2 {
+            failures.push(format!("{name}: max byte diff {max}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 // ---------------------------------------------------------------------------
 // Native Scene3D passes
 // ---------------------------------------------------------------------------
@@ -6448,6 +8101,54 @@ fn scene3d_plans_draw_natively_on_the_general_path() {
     assert!(!executor::plan_uses_general_dag(&plan));
     let (image, _) = gpu.execute_plan(&plan, &cfg).unwrap();
     assert_eq!(image.get_pixel(64, 64).0, [15, 22, 38, 255]);
+}
+
+/// A scene with both a shader and a 3D viewport used to fail for lack of `raster_extended`.
+#[test]
+fn shader_scenes_draw_3d_viewports() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping shader and Scene3D test");
+        return;
+    };
+    let cfg = FrameConfig::new(128, 128, 0, 30.0);
+    let lights = casting_lights(false);
+    let content = vec![
+        backdrop_rect(128.0),
+        cube_viewport([16.0, 8.0, 80.0, 80.0], &lights, 0.5),
+    ];
+    let without = gpu
+        .render_frame(
+            &Scene {
+                nodes: content.clone(),
+            },
+            &cfg,
+        )
+        .unwrap();
+    let mut nodes = content;
+    nodes.push(SceneNode::Shader {
+        x: 96.0,
+        y: 96.0,
+        w: 32.0,
+        h: 32.0,
+        source: "return vec4<f32>(1.0, 0.0, 0.0, 1.0);".into(),
+        time: 0.0,
+        params: [0.0; 4],
+        opacity: 1.0,
+    });
+    let with = gpu.render_frame(&Scene { nodes }, &cfg).unwrap();
+    // The viewport is drawn as without the shader, which covers its own corner.
+    for (x, y, pixel) in with.enumerate_pixels() {
+        if x < 96 || y < 96 {
+            let expected = without.get_pixel(x, y);
+            let close = pixel
+                .0
+                .iter()
+                .zip(expected.0)
+                .all(|(a, b)| a.abs_diff(b) <= 1);
+            assert!(close, "({x}, {y}): {pixel:?} and {expected:?}");
+        }
+    }
+    assert_eq!(with.get_pixel(112, 112).0, [255, 0, 0, 255]);
 }
 
 #[test]

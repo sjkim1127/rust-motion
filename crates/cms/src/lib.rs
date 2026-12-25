@@ -44,7 +44,9 @@ pub use curve::Curve;
 pub use gamut::GamutCheck;
 pub use lut3d::Lut3d;
 pub use profile::{ColorSpace, Pcs, Profile, ProfileClass};
-pub use transform::{black_point, cached, SampleKind, Transform, TransformOptions};
+pub use transform::{
+    black_point, cached, SampleKind, Transform, TransformOptions, TransformTables,
+};
 
 /// ICC rendering intent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]

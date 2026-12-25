@@ -615,136 +615,6 @@ fn missing_image_returns_an_asset_error() {
     assert!(error.to_string().contains("rust-motion-missing-image"));
 }
 
-#[cfg(feature = "ffmpeg-cli")]
-#[test]
-fn video_frame_is_decoded_and_cached() {
-    if std::process::Command::new("ffmpeg")
-        .arg("-version")
-        .output()
-        .is_err()
-    {
-        eprintln!("skipping video decode test: FFmpeg is unavailable");
-        return;
-    }
-
-    let dir = std::env::temp_dir().join(format!(
-        "rust-motion-video-frame-test-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let source = dir.join("red.mkv");
-    let generated = std::process::Command::new("ffmpeg")
-        .args([
-            "-y",
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "color=c=red:s=16x16:r=2:d=7",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:sample_rate=48000:duration=7",
-            "-shortest",
-            "-c:v",
-            "ffv1",
-            "-c:a",
-            "pcm_s16le",
-        ])
-        .arg(&source)
-        .status()
-        .unwrap();
-    assert!(generated.success());
-
-    let scene = Scene {
-        nodes: vec![SceneNode::Video {
-            src: source.display().to_string(),
-            time: 0.0,
-            looped: false,
-            x: 0.0,
-            y: 0.0,
-            w: 16.0,
-            h: 16.0,
-            fit: ImageFit::Cover,
-            opacity: 1.0,
-            interpolation: Default::default(),
-            time_remap: None,
-        }],
-    };
-    let backend = TinySkiaBackend::headless();
-    let config = FrameConfig::new(16, 16, 0, 2.0);
-    let first = backend.render_frame(&scene, &config).unwrap();
-    let mut next_scene = scene.clone();
-    let SceneNode::Video { time, .. } = &mut next_scene.nodes[0] else {
-        unreachable!();
-    };
-    *time = 0.5;
-    let second = backend.render_frame(&next_scene, &config).unwrap();
-
-    let pixel = first.get_pixel(8, 8);
-    assert!(pixel[0] > 240 && pixel[1] < 20 && pixel[2] < 20);
-    assert_eq!(first, second);
-    assert!(backend.videos.bytes() > 0);
-    assert_eq!(
-        backend.videos.spawn_count(),
-        1,
-        "sequential frames should reuse one persistent decoder"
-    );
-
-    let mut jump_scene = scene.clone();
-    let SceneNode::Video { time, .. } = &mut jump_scene.nodes[0] else {
-        unreachable!();
-    };
-    *time = 6.5;
-    backend.render_frame(&jump_scene, &config).unwrap();
-    assert_eq!(
-        backend.videos.spawn_count(),
-        2,
-        "large seeks should restart"
-    );
-
-    let mut reverse_scene = scene.clone();
-    let SceneNode::Video { time, .. } = &mut reverse_scene.nodes[0] else {
-        unreachable!();
-    };
-    *time = 1.0;
-    backend.render_frame(&reverse_scene, &config).unwrap();
-    assert_eq!(
-        backend.videos.spawn_count(),
-        3,
-        "uncached reverse seeks should restart"
-    );
-
-    let mut loop_scene = scene.clone();
-    let SceneNode::Video { time, looped, .. } = &mut loop_scene.nodes[0] else {
-        unreachable!();
-    };
-    *time = 7.25;
-    *looped = true;
-    backend.render_frame(&loop_scene, &config).unwrap();
-
-    let mut eof_scene = scene.clone();
-    let SceneNode::Video { time, .. } = &mut eof_scene.nodes[0] else {
-        unreachable!();
-    };
-    *time = 20.0;
-    backend.render_frame(&eof_scene, &config).unwrap();
-    assert_eq!(backend.videos.decoder_count(), 1);
-
-    let metadata = crate::probe_video_metadata(source.to_str().unwrap()).unwrap();
-    assert_eq!((metadata.width, metadata.height), (16, 16));
-    assert_eq!((metadata.display_width, metadata.display_height), (16, 16));
-    assert_eq!(metadata.fps, Some(2.0));
-    assert_eq!(metadata.audio_stream_indices.len(), 1);
-    assert!(metadata.duration.is_some_and(|duration| duration >= 7.0));
-
-    backend.shutdown_media();
-    assert_eq!(backend.videos.decoder_count(), 0);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 #[test]
 fn test_scene3d_rendering_via_backend() {
     let mut scene3d = crate::scene3d::Scene3D::new()
@@ -851,6 +721,24 @@ fn text_in_translated_group_follows_translation() {
 }
 
 #[test]
+fn null_object_applies_its_transform_after_the_ones_inside_it() {
+    let inner = group_node(
+        Transform2D::translate(10.0, 0.0),
+        vec![solid_rect(Color::rgb(255, 0, 0), 0.0, 0.0, 10.0, 10.0)],
+    );
+    let scene = Scene {
+        nodes: vec![SceneNode::NullObject {
+            id: None,
+            transform: Transform2D::translate(5.0, 5.0).with_scale_uniform(2.0),
+            opacity: 1.0,
+            children: vec![inner],
+        }],
+    };
+    // (10..20, 0..10) * 2 + (5, 5); the bounds are inclusive.
+    assert_eq!(ink_bounds(&render(&scene, 64, 64)), Some((25, 5, 44, 24)));
+}
+
+#[test]
 fn text_in_scaled_group_is_rasterized_at_scaled_size() {
     let grouped = Scene {
         nodes: vec![group_node(
@@ -864,12 +752,12 @@ fn text_in_scaled_group_is_rasterized_at_scaled_size() {
             vec![text_node(0.0, 10.0, "Scaled", 16.0)],
         )],
     };
-    // world = scale * (local + translation) => origin (20, 60), size 32.
+    // world = scale * local + translation => origin (10, 40), size 32.
     let direct = Scene {
-        nodes: vec![text_node(20.0, 60.0, "Scaled", 32.0)],
+        nodes: vec![text_node(10.0, 40.0, "Scaled", 32.0)],
     };
     let unscaled = Scene {
-        nodes: vec![text_node(20.0, 60.0, "Scaled", 16.0)],
+        nodes: vec![text_node(10.0, 40.0, "Scaled", 16.0)],
     };
     let grouped_img = render(&grouped, 240, 120);
     let direct_img = render(&direct, 240, 120);
@@ -892,12 +780,12 @@ fn text_in_rotated_group_is_rotated() {
     let upright = Scene {
         nodes: vec![text_node(40.0, 60.0, content, 24.0)],
     };
-    // world = rotate(90°) * (local + translation): (x, y - 160) -> (160 - y, x),
+    // world = rotate(90°) * local + translation: (x, y) -> (160 - y, x),
     // which keeps the rotated text inside the canvas.
     let rotated = Scene {
         nodes: vec![group_node(
             Transform2D {
-                ty: -160.0,
+                tx: 160.0,
                 rotate_deg: 90.0,
                 ..Default::default()
             },
@@ -1146,4 +1034,82 @@ fn apply_photo_filter_unsharp_cropped_matches_full_surface_exactly() {
     let mut actual = pixmap;
     super::filters::apply_photo_filter(&mut actual, &params).unwrap();
     assert_eq!(actual.data(), expected.data());
+}
+
+/// Every node treats an opacity above 1 as 1, as animations that overshoot
+/// expect. It must not thicken soft edges or brighten colours.
+#[test]
+fn opacity_above_one_draws_like_one() {
+    use crate::mesh3d::Vec3;
+    use crate::scene3d::{Geometry3D, Material3D, Node3D, Scene3D, Scene3DCamera, Scene3DLight};
+
+    let vector = |opacity| {
+        let path = rust_motion_doc::Path::new(vec![rust_motion_doc::Subpath::polygon(&[
+            (16.0, 16.0),
+            (48.0, 16.0),
+            (30.0, 48.0),
+        ])]);
+        SceneNode::VectorShape {
+            path,
+            fill: Some(Color::rgb(230, 90, 60)),
+            stroke_color: None,
+            stroke_width: 0.0,
+            opacity,
+        }
+    };
+    let stroke = |opacity| SceneNode::AnimatedStroke {
+        stroke: crate::paint::Stroke {
+            brush: crate::paint::BrushSettings {
+                size: 10.0,
+                color: [0.4, 0.2, 0.1, 1.0],
+                ..Default::default()
+            },
+            points: vec![
+                crate::paint::StrokePoint::new(8.0, 32.0, 0.5),
+                crate::paint::StrokePoint::new(56.0, 32.0, 1.0),
+            ],
+        },
+        progress: 1.0,
+        color: None,
+        opacity,
+    };
+    let solid = |opacity| {
+        let mut content = Scene3D::new().with_camera(Scene3DCamera::perspective(
+            Vec3::new(30.0, 40.0, 140.0),
+            Vec3::new(0.0, 0.0, 0.0),
+            45.0,
+        ));
+        content.add_light(Scene3DLight::ambient(Color::WHITE, 0.4));
+        content.add_node(Node3D::new(
+            Geometry3D::Cube { size: 40.0 },
+            Material3D::pbr(Color::rgba(65, 195, 240, 128), 0.3, 0.4),
+        ));
+        SceneNode::Scene3D {
+            x: 0.0,
+            y: 0.0,
+            w: 64.0,
+            h: 64.0,
+            scene: Box::new(content),
+            opacity,
+        }
+    };
+    let cases: [(&str, &dyn Fn(f32) -> SceneNode); 3] = [
+        ("vector shape", &vector),
+        ("animated stroke", &stroke),
+        ("3D scene", &solid),
+    ];
+    for (name, node) in cases {
+        let draw = |opacity| {
+            let scene = Scene {
+                nodes: vec![node(opacity)],
+            };
+            render(&scene, 64, 64)
+        };
+        let full = draw(1.0);
+        assert!(full.pixels().any(|p| p.0[3] > 0), "{name} draws nothing");
+        assert!(
+            draw(2.0) == full,
+            "{name}: opacity 2 differs from opacity 1"
+        );
+    }
 }

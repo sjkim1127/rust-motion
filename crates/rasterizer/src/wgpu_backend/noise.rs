@@ -27,6 +27,12 @@ struct NoiseParams {
     evolution: f32,
     contrast: f32,
     brightness: f32,
+    has_transform: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
+    inv_row0: vec4<f32>,
+    inv_row1: vec4<f32>,
 };
 
 @group(0) @binding(0) var noise_dst: texture_storage_2d<rgba8unorm, write>;
@@ -166,7 +172,16 @@ fn cs_fractal_noise(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let dst = vec2<i32>(gid.xy);
-    let local = dst + vec2<i32>(noise.origin_x, noise.origin_y);
+    var local: vec2<i32>;
+    if noise.has_transform != 0u {
+        let px = f32(gid.x) + 0.5;
+        let py = f32(gid.y) + 0.5;
+        let lx = noise.inv_row0.x * px + noise.inv_row0.y * py + noise.inv_row0.z;
+        let ly = noise.inv_row1.x * px + noise.inv_row1.y * py + noise.inv_row1.z;
+        local = vec2<i32>(i32(floor(lx)), i32(floor(ly)));
+    } else {
+        local = dst + vec2<i32>(noise.origin_x, noise.origin_y);
+    }
     if local.x < 0 || local.y < 0 || u32(local.x) >= noise.noise_w || u32(local.y) >= noise.noise_h {
         textureStore(noise_dst, dst, vec4<f32>(0.0));
         return;
@@ -234,6 +249,12 @@ struct NoiseUniforms {
     evolution: f32,
     contrast: f32,
     brightness: f32,
+    has_transform: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
+    inv_row0: [f32; 4],
+    inv_row1: [f32; 4],
 }
 
 pub(crate) struct GpuNoisePipeline {
@@ -305,7 +326,23 @@ impl WgpuBackend {
         config: &FractalNoise,
         origin: [i32; 2],
         size: [u32; 2],
+        transform: Option<[f32; 6]>,
     ) {
+        let (has_transform, inv_row0, inv_row1) = match transform {
+            Some([sx, ky, kx, sy, tx, ty]) => {
+                let fwd = tiny_skia::Transform::from_row(sx, ky, kx, sy, tx, ty);
+                if let Some(inv) = fwd.invert() {
+                    (
+                        1u32,
+                        [inv.sx, inv.kx, inv.tx, 0.0],
+                        [inv.ky, inv.sy, inv.ty, 0.0],
+                    )
+                } else {
+                    (0u32, [1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0])
+                }
+            }
+            None => (0u32, [1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]),
+        };
         // The same clamps `generate_fractal_noise_pixmap` applies.
         let (seed_x, seed_y) = crate::vfx::fractal_noise_seed_offsets(config.seed);
         let params = NoiseUniforms {
@@ -333,6 +370,12 @@ impl WgpuBackend {
             evolution: config.evolution,
             contrast: config.contrast.max(0.0),
             brightness: config.brightness,
+            has_transform,
+            _pad0: 0,
+            _pad1: 0,
+            _pad2: 0,
+            inv_row0,
+            inv_row1,
         };
         let noise = self
             .ctx

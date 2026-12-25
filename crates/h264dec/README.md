@@ -2,8 +2,8 @@
 
 Clean-room, pure-Rust (no `unsafe`) H.264 / AVC decoder, implemented from the public ITU-T Rec. H.264
 (ISO/IEC 14496-10) specification. No code was taken or ported from FFmpeg, libavcodec, libde265, symphonia
-or any other decoder; the `ffmpeg` / `ffprobe` executables are only used as external test oracles and
-fixture generators (x264 encodes, FFmpeg's decoded output as the reference).
+or any other decoder. The committed test streams were encoded once with x264 and their reference
+output was decoded once with FFmpeg; nothing in the repository runs either.
 
 The crate reuses the normative constant tables, the intra predictors and the inverse transforms of
 `rust-motion-h264enc` (CABAC state tables and context initialisation values, CAVLC code tables, zig-zag
@@ -53,14 +53,12 @@ Other behaviour to know about:
 
 ## Tested
 
-- `tests/fixtures`: 11 x264 streams (see `tests/fixtures/gen.sh`) whose YUV CRC-32 equals the output of the
-  `ffmpeg` command line decoder, decoded both as Annex-B and as `avcC` + length-prefixed access units;
+- `tests/fixtures`: 11 x264 streams (see `tests/fixtures/README.md`) whose YUV CRC-32 equals the recorded
+  reference output, decoded both as Annex-B and as `avcC` + length-prefixed access units;
   `unsupported_*` streams that must be rejected.
 - `tests/robustness.rs`: truncation, bit flips and random bytes (no panic, no hang), a hand-built CAVLC I_PCM
   picture (also verified against FFmpeg once).
-- `tests/differential.rs` (feature `ffmpeg-cli`, needs `ffmpeg` with libx264 on `PATH`): 16 x264
-  configurations (sizes, profiles, partitions, B-pyramid, direct modes, weighted prediction, scaling
-  matrices, deblocking settings, slices) compared byte for byte with FFmpeg.
+- `tests/fixtures.rs` checks the committed H.264 fixtures.
 - Not verified against an encoder: explicit weighted bi-prediction (`weighted_bipred_idc` = 1) and CABAC
   I_PCM macroblocks (no available encoder emits them); both follow the standard.
 

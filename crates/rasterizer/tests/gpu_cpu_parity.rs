@@ -197,12 +197,19 @@ fn gpu_scenes() -> Vec<(&'static str, fn(u32) -> Scene)> {
 }
 
 /// A scene the GPU path cannot isolate into a bounded island, so it must fall
-/// back whole-frame to the CPU (canvas-coordinate distortion filter).
+/// back whole-frame to the CPU (CPU-only `PhotoFilter` variant).
 fn unsupported_filter_scene(frame: u32) -> Scene {
     Scene {
         nodes: vec![
             background(),
-            layer(vec![SceneFilter::Twirl { angle: 45.0 }], frame),
+            // Content-aware fill stays on the CPU.
+            layer(
+                vec![SceneFilter::Inpaint {
+                    hole_rect: [0.15, 0.25, 0.05, 0.05],
+                    patch_radius: 3,
+                }],
+                frame,
+            ),
         ],
     }
 }

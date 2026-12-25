@@ -3,6 +3,8 @@
 
 #![cfg(feature = "rhai")]
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -62,7 +64,7 @@ fn run(dir: &Path, words: &[String]) {
         "rust-motion" => {
             let mut command = Command::new(env!("CARGO_BIN_EXE_rust-motion"));
             command.current_dir(dir).args(&words[1..]);
-            if words[1] == "render" {
+            if words[1] == "render" && !words.contains(&"--frame-start".to_string()) {
                 command.args(["--frame-start", "0", "--frame-end", "0"]);
             }
             let output = command.output().unwrap();
@@ -145,11 +147,67 @@ fn hello_world_tutorial_script_renders() {
     let steps: Vec<_> = code_blocks(&tutorial, "bash")
         .iter()
         .flat_map(|b| commands(b))
-        // These need the optional `ffmpeg-cli` feature, as the tutorial says.
-        .filter(|words| words[0] != "cargo" && !words.contains(&"--codec".to_string()))
         .collect();
     assert_eq!(steps.len(), 2, "{steps:?}");
     for step in &steps {
         run(dir.path(), step);
     }
+}
+
+/// Renders frame 60 of a script and returns it.
+fn frame(script: &str) -> image::RgbaImage {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("video.rhai"), script).unwrap();
+    let command = "rust-motion render --script video.rhai --codec png --frame-start 60 \
+                   --frame-end 60 -o frame.png";
+    run(dir.path(), &commands(command)[0]);
+    image::open(dir.path().join("frame.png"))
+        .unwrap()
+        .to_rgba8()
+}
+
+#[test]
+fn skill_commands_and_scripts_run() {
+    let skill = rust_motion_cli::skill::SKILL;
+    let scripts = code_blocks(skill, "rhai");
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("video.rhai"), &scripts[0]).unwrap();
+    fs::write(
+        dir.path().join("props.json"),
+        &code_blocks(skill, "json")[0],
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("input.otf"),
+        common::layout_font(common::Outlines::Cff),
+    )
+    .unwrap();
+    let steps: Vec<_> = code_blocks(skill, "bash")
+        .iter()
+        .flat_map(|b| commands(b))
+        .collect();
+    assert_eq!(steps.len(), 6, "{steps:?}");
+    for step in &steps {
+        run(dir.path(), step);
+    }
+    assert_eq!(scripts.len(), 3);
+    frame(&scripts[2]);
+}
+
+#[test]
+fn skill_helper_places_a_turned_group_by_its_centre() {
+    let picture = frame(&code_blocks(rust_motion_cli::skill::SKILL, "rhai")[1]);
+    let card: Vec<_> = picture
+        .enumerate_pixels()
+        .filter(|(_, _, pixel)| pixel.0[0] > 200)
+        .map(|(x, y, _)| (f64::from(x), f64::from(y)))
+        .collect();
+    let count = card.len() as f64;
+    assert!(count > 40_000.0, "{count}");
+    let x = card.iter().map(|p| p.0).sum::<f64>() / count;
+    let y = card.iter().map(|p| p.1).sum::<f64>() / count;
+    assert!(
+        (x - 960.0).abs() < 1.5 && (y - 540.0).abs() < 1.5,
+        "{x} {y}"
+    );
 }

@@ -5,6 +5,10 @@ use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// Phrase carried by every error about a codec, container or platform that the built-in codecs do
+/// not cover, so that front ends can tell those apart from other failures.
+pub const NOT_BUILT_IN: &str = "not supported by the built-in codecs";
+
 /// Error type for rasterization failures.
 #[derive(Error, Debug)]
 pub enum RasterError {
@@ -24,6 +28,9 @@ pub enum RasterError {
     FontAsset { path: String, reason: String },
     #[error("Scene compositing error: {0}")]
     Scene(String),
+    /// The GPU rejected work, or ran out of memory, during a render.
+    #[error("GPU error: {0}")]
+    Gpu(String),
     #[error("Render cancelled")]
     Cancelled,
     #[error("Render timed out")]
@@ -175,6 +182,13 @@ pub trait RasterizerBackend: Send + Sync {
     /// Whether this backend provides an internal pipelined streaming implementation
     /// (e.g. GPU double-buffered ring buffers).
     fn supports_streaming(&self) -> bool {
+        false
+    }
+
+    /// Whether [`Self::render_stream`] hands every frame to
+    /// [`FrameSink::consume`] and never asks the sink for hardware pixel
+    /// buffers. Such a sink may run on another thread than the rendering.
+    fn streams_host_frames(&self) -> bool {
         false
     }
 

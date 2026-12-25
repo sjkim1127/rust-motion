@@ -164,6 +164,10 @@ pub(crate) fn gpu_layer_effects(
                     opacity, brightness, grayscale, contrast, saturation, invert, hue,
                 ))
             }
+            // The CPU leaves a single frame as it is.
+            crate::scene::SceneFilter::TemporalDenoise { .. } => Some((
+                opacity, brightness, grayscale, contrast, saturation, invert, hue,
+            )),
             _ => None,
         },
     )

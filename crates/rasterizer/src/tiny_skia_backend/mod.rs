@@ -11,12 +11,6 @@ pub mod shapes;
 mod tests;
 pub mod visualizer;
 
-pub use filters::apply_photo_filter;
-pub(crate) use render_node::render_nodes;
-pub(crate) use shapes::svgpath_to_tiny_skia;
-#[cfg(feature = "gpu")]
-pub(crate) use visualizer::render_audio_visualizer;
-
 use crate::backend::{FrameConfig, FrameSink, RasterError, RasterizerBackend};
 use crate::font::FontCache;
 use crate::gif_cache::GifFrameCache;
@@ -25,8 +19,10 @@ use crate::image_cache::ImageCache;
 use crate::scene::Color;
 use crate::scene::Scene;
 use crate::video_cache::VideoFrameCache;
+pub use filters::apply_photo_filter;
 use image::RgbaImage;
-#[cfg(feature = "gpu")]
+pub(crate) use render_node::render_nodes;
+pub(crate) use shapes::svgpath_to_tiny_skia;
 use std::sync::Arc;
 use tiny_skia::{Pixmap, Transform};
 
@@ -37,8 +33,8 @@ use tiny_skia::{Pixmap, Transform};
 /// Text is rendered using real TTF glyph data via `ab_glyph`.
 pub struct TinySkiaBackend {
     font: FontCache,
-    images: ImageCache,
-    videos: VideoFrameCache,
+    images: Arc<ImageCache>,
+    videos: Arc<VideoFrameCache>,
     gifs: GifFrameCache,
     lotties: crate::lottie_cache::LottieCache,
     audios: crate::audio_cache::AudioCache,
@@ -59,8 +55,8 @@ impl TinySkiaBackend {
     fn from_font(font: FontCache, security: crate::security::MediaSecurityPolicy) -> Self {
         Self {
             font,
-            images: ImageCache::default(),
-            videos: VideoFrameCache::default(),
+            images: Arc::new(ImageCache::default()),
+            videos: Arc::new(VideoFrameCache::default()),
             gifs: GifFrameCache::new(),
             lotties: crate::lottie_cache::LottieCache::default(),
             audios: crate::audio_cache::AudioCache::default(),
@@ -75,8 +71,35 @@ impl TinySkiaBackend {
     /// should share an explicit memory budget with the application. The
     /// default constructors retain the 256 MiB cache budget.
     pub fn with_image_cache_bytes(mut self, max_bytes: usize) -> Self {
-        self.images = ImageCache::with_max_bytes(max_bytes);
+        self.images = Arc::new(ImageCache::with_max_bytes(max_bytes));
         self
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn image_cache(&self) -> Arc<ImageCache> {
+        Arc::clone(&self.images)
+    }
+
+    /// The size of the image at `src`, when it loads.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn image_size(&self, src: &str) -> Option<(u32, u32)> {
+        let image = self.images.load_with_policy(src, &self.security).ok()?;
+        Some(image.dimensions())
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn video_cache(&self) -> Arc<VideoFrameCache> {
+        Arc::clone(&self.videos)
+    }
+
+    /// The size of the GIF at `src`, when it loads.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn gif_size(&self, src: &str) -> Option<(u32, u32)> {
+        let frames = self
+            .gifs
+            .load_frames_with_policy(src, &self.security)
+            .ok()?;
+        Some(frames.first()?.image.dimensions())
     }
 
     /// Configure the rendered Lottie frame cache budget in bytes.
@@ -111,9 +134,9 @@ impl TinySkiaBackend {
         &self.security
     }
 
-    /// Stop all idle persistent FFmpeg decoder processes immediately.
+    /// Drop all idle cached video decoders immediately.
     ///
-    /// Decoders are also stopped automatically when the backend is dropped.
+    /// Decoders are also dropped together with the backend.
     pub fn shutdown_media(&self) {
         self.videos.shutdown();
     }
@@ -135,6 +158,12 @@ impl TinySkiaBackend {
             security: &self.security,
         };
         render_nodes(pixmap, nodes, Transform::identity(), 1.0, &resources)
+    }
+
+    /// Whether the security policy lets this backend read `font_sources`.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn font_sources_readable(&self, font_sources: &[String]) -> bool {
+        self.font.font_chain(font_sources).is_ok()
     }
 
     #[cfg(feature = "gpu")]
@@ -212,17 +241,19 @@ impl TinySkiaBackend {
     }
 
     #[cfg(feature = "gpu")]
-    pub(crate) fn audio_visualizer_frame(
+    pub(crate) fn audio_visualizer_picture(
         &self,
         src: &str,
-        width: u32,
-        height: u32,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
         color: Color,
         style: &crate::scene::VisualizerStyle,
         time: f64,
-    ) -> Result<Arc<image::RgbaImage>, RasterError> {
-        let mut pixmap = Pixmap::new(width.max(1), height.max(1))
-            .ok_or_else(|| RasterError::Init("invalid audio visualizer dimensions".into()))?;
+        transform: Transform,
+        canvas: (u32, u32),
+    ) -> Result<Option<(u32, u32, image::RgbaImage)>, RasterError> {
         let resources = RenderResources {
             font: &self.font,
             images: &self.images,
@@ -233,22 +264,9 @@ impl TinySkiaBackend {
             sampling_fps: 30.0,
             security: &self.security,
         };
-        render_audio_visualizer(
-            &mut pixmap,
-            &resources,
-            src,
-            0.0,
-            0.0,
-            width.max(1) as f32,
-            height.max(1) as f32,
-            color,
-            style,
-            time,
-            Transform::identity(),
-        )?;
-        let image = RgbaImage::from_raw(width.max(1), height.max(1), pixmap.take())
-            .ok_or_else(|| RasterError::ImageEncode("invalid visualizer pixels".into()))?;
-        Ok(Arc::new(image))
+        visualizer::visualizer_picture(
+            &resources, src, x, y, width, height, color, style, time, transform, canvas,
+        )
     }
 }
 

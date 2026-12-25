@@ -235,98 +235,6 @@ impl WgpuShaderRunner {
         params: [f32; 4],
         source: &str,
     ) -> Result<RgbaImage, RasterError> {
-        let wgsl = wrap_wgsl_shader(source);
-        let mut cache = self
-            .pipeline_cache
-            .lock()
-            .map_err(|_| RasterError::Init("Pipeline cache mutex poisoned".into()))?;
-
-        let _pipeline = if let Some(p) = cache.get(&wgsl) {
-            p.clone()
-        } else {
-            let shader_module = self
-                .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("custom_wgsl_shader"),
-                    source: wgpu::ShaderSource::Wgsl(wgsl.clone().into()),
-                });
-
-            let pipeline_layout =
-                self.device
-                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some("custom_shader_pipeline_layout"),
-                        bind_group_layouts: &[&self.uniform_layout],
-                        push_constant_ranges: &[],
-                    });
-
-            let new_pipeline = Arc::new(self.device.create_render_pipeline(
-                &wgpu::RenderPipelineDescriptor {
-                    label: Some("custom_shader_pipeline"),
-                    layout: Some(&pipeline_layout),
-                    vertex: wgpu::VertexState {
-                        module: &shader_module,
-                        entry_point: "vs_main",
-                        buffers: &[],
-                        compilation_options: Default::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &shader_module,
-                        entry_point: "fs_main",
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: wgpu::TextureFormat::Rgba8Unorm,
-                            blend: Some(wgpu::BlendState::REPLACE),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                        compilation_options: Default::default(),
-                    }),
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleList,
-                        strip_index_format: None,
-                        front_face: wgpu::FrontFace::Ccw,
-                        cull_mode: None,
-                        unclipped_depth: false,
-                        polygon_mode: wgpu::PolygonMode::Fill,
-                        conservative: false,
-                    },
-                    depth_stencil: None,
-                    multisample: wgpu::MultisampleState::default(),
-                    multiview: None,
-                    cache: None,
-                },
-            ));
-
-            cache.insert(wgsl, new_pipeline.clone());
-            new_pipeline
-        };
-        drop(cache);
-
-        // Prepare uniforms
-        let uniforms = ShaderUniforms {
-            resolution: [width as f32, height as f32],
-            time,
-            _pad: 0.0,
-            params,
-        };
-
-        let uniform_bytes = bytemuck::bytes_of(&uniforms);
-
-        let uniform_buf = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("shader_uniforms_buf"),
-                contents: uniform_bytes,
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-
-        let _bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("shader_uniforms_bg"),
-            layout: &self.uniform_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buf.as_entire_binding(),
-            }],
-        });
-
         // Texture target
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("shader_target_tex"),
@@ -350,7 +258,7 @@ impl WgpuShaderRunner {
                 label: Some("shader_encoder"),
             });
 
-        self.render_into(
+        self.record(
             &mut encoder,
             &view,
             width,
@@ -451,60 +359,102 @@ impl WgpuShaderRunner {
         region: ShaderRenderRegion,
         params: ShaderRenderParams<'_>,
     ) -> Result<(), RasterError> {
-        let wgsl = wrap_wgsl_shader(params.source);
-        let cache_key = format!("target:{wgsl}");
+        let pipeline = self.pipeline(params.source, wgpu::BlendState::ALPHA_BLENDING)?;
+
+        self.draw(encoder, target, &pipeline, region, params);
+        Ok(())
+    }
+
+    /// Records a draw of the shader over the whole of `target`, which gets the
+    /// colours the shader returns, with straight alpha.
+    pub(crate) fn record(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        params: ShaderRenderParams<'_>,
+    ) -> Result<(), RasterError> {
+        let pipeline = self.pipeline(params.source, wgpu::BlendState::REPLACE)?;
+        let region = ShaderRenderRegion::full_target(width, height);
+        self.draw(encoder, target, &pipeline, region, params);
+        Ok(())
+    }
+
+    fn pipeline(
+        &self,
+        source: &str,
+        blend: wgpu::BlendState,
+    ) -> Result<Arc<wgpu::RenderPipeline>, RasterError> {
+        let wgsl = wrap_wgsl_shader(source);
+        let cache_key = format!("{blend:?}:{wgsl}");
+        // Held while creating, so that only one error scope of this runner is
+        // open at a time.
         let mut cache = self
             .pipeline_cache
             .lock()
             .map_err(|_| RasterError::Init("Pipeline cache mutex poisoned".into()))?;
-        let pipeline = if let Some(pipeline) = cache.get(&cache_key) {
-            pipeline.clone()
-        } else {
-            let module = self
-                .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("custom_shader_module"),
-                    source: wgpu::ShaderSource::Wgsl(wgsl.clone().into()),
-                });
-            let layout = self
-                .device
-                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("custom_shader_layout"),
-                    bind_group_layouts: &[&self.uniform_layout],
-                    push_constant_ranges: &[],
-                });
-            let pipeline = Arc::new(self.device.create_render_pipeline(
-                &wgpu::RenderPipelineDescriptor {
-                    label: Some("custom_shader_target_pipeline"),
-                    layout: Some(&layout),
-                    vertex: wgpu::VertexState {
-                        module: &module,
-                        entry_point: "vs_main",
-                        buffers: &[],
-                        compilation_options: Default::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &module,
-                        entry_point: "fs_main",
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: wgpu::TextureFormat::Rgba8Unorm,
-                            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                        compilation_options: Default::default(),
-                    }),
-                    primitive: wgpu::PrimitiveState::default(),
-                    depth_stencil: None,
-                    multisample: wgpu::MultisampleState::default(),
-                    multiview: None,
-                    cache: None,
+        if let Some(pipeline) = cache.get(&cache_key) {
+            return Ok(pipeline.clone());
+        }
+        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let module = self
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("custom_shader_module"),
+                source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+            });
+        let layout = self
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("custom_shader_layout"),
+                bind_group_layouts: &[&self.uniform_layout],
+                push_constant_ranges: &[],
+            });
+        let pipeline = Arc::new(self.device.create_render_pipeline(
+            &wgpu::RenderPipelineDescriptor {
+                label: Some("custom_shader_pipeline"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: "vs_main",
+                    buffers: &[],
+                    compilation_options: Default::default(),
                 },
-            ));
-            cache.insert(cache_key, pipeline.clone());
-            pipeline
-        };
-        drop(cache);
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: "fs_main",
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: Some(blend),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            },
+        ));
+        if let Some(error) = pollster::block_on(self.device.pop_error_scope()) {
+            return Err(RasterError::Scene(format!(
+                "shader does not compile: {error}"
+            )));
+        }
+        cache.insert(cache_key, pipeline.clone());
+        Ok(pipeline)
+    }
 
+    fn draw(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        pipeline: &wgpu::RenderPipeline,
+        region: ShaderRenderRegion,
+        params: ShaderRenderParams<'_>,
+    ) {
         let uniforms = ShaderUniforms {
             resolution: [region.width, region.height],
             time: params.time,
@@ -541,7 +491,7 @@ impl WgpuShaderRunner {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        pass.set_pipeline(&pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
         pass.set_viewport(
             region.x.clamp(0.0, region.target_width as f32),
@@ -552,7 +502,6 @@ impl WgpuShaderRunner {
             1.0,
         );
         pass.draw(0..6, 0..1);
-        Ok(())
     }
 }
 

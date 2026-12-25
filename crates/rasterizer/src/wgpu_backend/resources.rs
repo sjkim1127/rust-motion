@@ -7,8 +7,11 @@ pub(crate) const RING_BUFFER_SIZE: usize = 2;
 
 /// A single buffered set of GPU render resources (MSAA texture, resolve target, readback buffer).
 pub(crate) struct GpuFrameSlot {
-    pub(crate) texture: wgpu::Texture,
-    pub(crate) texture_view: wgpu::TextureView,
+    /// Allocated lazily so offscreen layers that resolve directly into a DAG
+    /// surface do not reserve an unused duplicate resolve texture.
+    resolve: OnceLock<(wgpu::Texture, wgpu::TextureView)>,
+    width: u32,
+    height: u32,
     pub(crate) _msaa_texture: wgpu::Texture,
     pub(crate) msaa_view: wgpu::TextureView,
     /// Allocated lazily so offscreen layers and GPU-native (`readback: false`)
@@ -22,6 +25,36 @@ pub(crate) struct GpuFrameSlot {
 }
 
 impl GpuFrameSlot {
+    /// Return the resolved single-sample texture and view, allocating on first use.
+    pub(crate) fn resolve(&self, device: &wgpu::Device) -> &(wgpu::Texture, wgpu::TextureView) {
+        self.resolve.get_or_init(|| {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("gpu_resolve_texture"),
+                size: wgpu::Extent3d {
+                    width: self.width,
+                    height: self.height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: RENDER_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            (texture, view)
+        })
+    }
+
+    /// Return the resolved texture only if one has already been allocated.
+    #[cfg(test)]
+    pub(crate) fn existing_resolve(&self) -> Option<&(wgpu::Texture, wgpu::TextureView)> {
+        self.resolve.get()
+    }
+
     /// Return the staging readback buffer, allocating it on first CPU readback.
     pub(crate) fn readback(&self, device: &wgpu::Device) -> &wgpu::Buffer {
         self.readback.get_or_init(|| {
@@ -63,24 +96,6 @@ impl GpuFrameSlot {
         });
         let msaa_view = msaa_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("gpu_resolve_texture"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: RENDER_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-
         let readback_size = u64::from(bytes_per_row) * u64::from(height);
 
         let (query_set, query_resolve_buffer, query_readback_buffer) = if supports_timestamps {
@@ -107,8 +122,9 @@ impl GpuFrameSlot {
         };
 
         Self {
-            texture,
-            texture_view,
+            resolve: OnceLock::new(),
+            width,
+            height,
             _msaa_texture: msaa_texture,
             msaa_view,
             readback: OnceLock::new(),
@@ -287,7 +303,6 @@ pub(crate) type GpuLayerResourcePool = Mutex<HashMap<(u32, u32), Arc<Mutex<GpuFr
 pub(crate) struct GpuImageResource {
     pub(crate) _texture: wgpu::Texture,
     pub(crate) _view: wgpu::TextureView,
-    pub(crate) _sampler: wgpu::Sampler,
     pub(crate) bind_group: wgpu::BindGroup,
     pub(crate) width: u32,
     pub(crate) height: u32,

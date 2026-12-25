@@ -1,2 +1,7 @@
 # The canonical VEX text form uses LF, and tests compare it byte for byte.
 *.vext text eol=lf
+# The skill is embedded in the CLI and must be the same on every platform.
+crates/cli/skill/SKILL.md text eol=lf
+# The Orca environment scripts run under bash and sh, which reject CRLF.
+scripts/orca/** text eol=lf
+scripts/orca-vm/** text eol=lf

@@ -1,6 +1,6 @@
 # ADR 0002: Built-in codecs; FFmpeg is optional
 
-- Status: Accepted
+- Status: Superseded by [ADR 0007](0007-remove-ffmpeg-cli.md)
 - Date: 2026-12-13
 - Pull request: #245
 

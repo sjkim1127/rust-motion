@@ -19,8 +19,6 @@ taffy                = { workspace = true }
 
 [features]
 default = []
-# Forwarded to the rasterizer; the benchmark example uses it to encode through FFmpeg like the Remotion side.
-ffmpeg-cli = ["rust-motion-rasterizer/ffmpeg-cli"]
 
 [dev-dependencies]
 criterion = { workspace = true }

@@ -20,8 +20,8 @@
 <p align="center">
   <a href="https://github.com/rust-motion/rust-motion/actions/workflows/ci.yml"><img src="https://github.com/rust-motion/rust-motion/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="#许可证"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-4ec9b0?style=flat-square" alt="License" /></a>
-  <img src="https://img.shields.io/badge/version-1.3.0-6c63ff?style=flat-square" alt="Version 1.3.0" />
-  <a href="docs/specifications/stability.md"><img src="https://img.shields.io/badge/API-SemVer%201.x-22c55e?style=flat-square" alt="SemVer 1.x" /></a>
+  <img src="https://img.shields.io/badge/version-2.0.0-6c63ff?style=flat-square" alt="Version 2.0.0" />
+  <a href="docs/specifications/stability.md"><img src="https://img.shields.io/badge/API-SemVer%202.x-22c55e?style=flat-square" alt="SemVer 2.x" /></a>
 </p>
 
 <p align="center">
@@ -44,7 +44,7 @@ Rust Motion 把"帧号的函数"变成视频。它不驱动 Web 浏览器:每一
 - **并行。** 帧在多个线程上并发光栅化,并按顺序编码。另有可选的 `wgpu` GPU 后端和硬件编码器(VideoToolbox、NVENC)。
 - **多种前端,同一个引擎。** Rust、Rhai 脚本、Python 以及 WebAssembly,都产生同一份 `Scene` IR。现有 Remotion 项目使用可选委托桥。
 - **功能齐全。** 动画(插值、弹簧、缓动)、转场、噪声、形状与 SVG 路径、文本适配与布局、字幕(SRT/VTT/Whisper/ASS)、音频 DSP、图表以及色彩工具,都是本工作区中独立的 crate。
-- **对智能体友好的 CLI。** 提供 JSON 输出模式、稳定的退出码、用于媒体资源的沙箱,以及 `validate` / `inspect` / `doctor` 命令。参见 [CLI & Agent Reference](docs/user-guide/cli.md)。
+- **对智能体友好的 CLI。** 提供 JSON 输出模式、稳定的退出码、用于媒体资源的沙箱,以及 `validate` / `inspect` / `doctor` 命令。参见 [CLI & Agent Reference](docs/user-guide/cli.md)。 运行 `rust-motion skill install` 可让编程智能体学会使用它。
 
 ### 与 Remotion 的比较
 
@@ -55,16 +55,48 @@ Rust Motion 不是 Remotion 的即插即用替代品。两者做出了不同的�
 | 渲染 | React 渲染 DOM;无头 Chromium 捕获帧 | 场景图以原生方式光栅化(CPU,可选 GPU) |
 | 能绘制的内容 | 浏览器能绘制的一切:完整的 CSS、SVG、Canvas、Web 字体、React 库 | Scene IR 所支持的内容:形状、路径、文本、图像、视频、图层、滤镜、混合模式、Flexbox/Grid 布局 |
 | 创作方式 | TSX / React 组件 | Rust、Rhai、Python 或 WebAssembly;现有 Remotion 项目可通过可选委托桥运行 |
-| 运行时体量 | Node + Chromium | 一个原生二进制文件(FFmpeg 仅用于可选扩展格式) |
+| 运行时体量 | Node + Chromium | 一个原生二进制文件 |
 | 生态 | 庞大(Studio、Lambda、模板、社区) | 年轻且规模小 |
 
 如果你需要任意的 Web 内容或 React 生态,请选择 Remotion。如果场景可以用它的场景图表达,并且你在意内存、启动时间、确定性,或者想在一台机器上运行大量渲染,请选择 Rust Motion。现有 Remotion 项目仍可通过可选的 [Remotion 兼容桥](docs/user-guide/remotion-compat.md)几乎原样运行,该模式才需要 Node.js 与 Chromium。哪些已经测量、哪些尚未测量,参见[基准测试](#基准测试)。
 
 ---
 
+## 画廊
+
+### 用现在的 Rust Motion 制作
+
+<p align="center">
+  <img src="./assets/luna-moth-collage.jpg" alt="拼贴画:扇贝纹天空与花田之间,一只翅膀上长着眼睛的月形天蚕蛾悬在石拱门上方" width="480" />
+</p>
+
+整幅画由一个包含 WGSL 着色器的 Rhai 脚本 [`examples/luna-moth-collage.rhai`](examples/luna-moth-collage.rhai) 绘制,不使用任何图像文件。着色器只能在 GPU 上运行,因此需要 `--backend gpu`。请在本仓库的检出目录中运行:
+
+```bash
+cargo run --release -p rust-motion-cli --features gpu -- render \
+  --script examples/luna-moth-collage.rhai --backend gpu \
+  --width 1080 --height 1350 --fps 30 --duration 120 -o luna-moth.mp4
+```
+
+输出为一段 1080x1350、时长 4 秒的视频,上图是它的第一帧(已缩小)。
+
+### 实验性 3D 目标图像
+
+下面这些图像是后续 3D 工作的目标。它们由 [`examples/3d-art`](examples/3d-art) 中的原型渲染器渲染,**目前还不是由 Rust Motion 引擎渲染的**,并且不使用任何图像、纹理或网格文件。
+
+| 爱心 | 衍纸 | 果冻 |
+|---|---|---|
+| ![成排的光滑立体爱心](assets/3d-art/hearts.jpg) | ![卷起的纸圈和纸带](assets/3d-art/quill.jpg) | ![顶着樱桃的炫彩果冻](assets/3d-art/jelly.jpg) |
+| **玻璃** | **花束** | **玩具小生物** |
+| ![悬浮的透明玻璃造型](assets/3d-art/glass.jpg) | ![一簇光亮的玩具花朵和积木](assets/3d-art/flower-cluster.jpg) | ![拿着棒棒糖的小玩具生物](assets/3d-art/toy-creature.jpg) |
+
+各项目的运行方法:[爱心与衍纸](examples/3d-art/hearts-quill/README.md)、[果冻与玻璃](examples/3d-art/jelly-glass/README.md)、[花束与玩具小生物](examples/3d-art/toys/README.md)。
+
+---
+
 ## 状态
 
-Rust Motion 遵循 [SemVer 1.x](docs/specifications/stability.md)。
+Rust Motion 遵循 [SemVer 2.x](docs/specifications/stability.md)。
 
 **稳定(Stable):** `Scene` / `SceneNode` 类型,`SceneEmitter` 及时间容器(`SceneSequence`、`SceneSeries`、`SceneLoop`、`SceneTransitionSeries`),项目 schema,渲染器 API,CLI 命令 `render`、`render-project`、`validate`、`inspect`、`doctor`、`probe`、`serve`,以及 Python 绑定。
 
@@ -78,7 +110,7 @@ Rust Motion 遵循 [SemVer 1.x](docs/specifications/stability.md)。
 
 ## 安装
 
-不需要 FFmpeg 或 FFprobe。H.264 视频(含 AAC 音频)由内置代码编码,H.264 和 HEVC MP4 文件也由内置代码解码(progressive 8-bit 4:2:0 H.264;限制见[编解码器与容器支持](docs/user-guide/media-support.md))。无损 RGBA8 RMLC 输出(`--codec lossless`、`.rmlc`)也已内置,但外部播放器尚不能读取;播放计划通过基于 [RMLC v1 规范](docs/specifications/rmlc-v1.md)的上游 FFmpeg 解复用器/解码器实现。VP9、AV1、ProRes、GIF、WebM/MKV 以及非 macOS 平台的 H.265 输出需要启用可选 `ffmpeg-cli` 特性的构建并在 `PATH` 中提供 FFmpeg;未启用时会明确报错提示。参见[编解码器与容器支持](docs/user-guide/media-support.md),并可运行 `rust-motion doctor` 检查环境。
+不需要也不使用任何外部媒体工具。H.264 视频(含 AAC 音频)由内置代码编码,H.264 和 HEVC MP4 文件也由内置代码解码(progressive 8-bit 4:2:0 H.264;限制见[编解码器与容器支持](docs/user-guide/media-support.md))。动画 GIF 输出(`--codec gif`、`.gif`)和无损 RGBA8 RMLC 输出(`--codec lossless`、`.rmlc`)也已内置。外部播放器无法读取 RMLC;其格式记录在 [RMLC v1 规范](docs/specifications/rmlc-v1.md)中。不支持 VP9、AV1 和 ProRes 输出、WebM/MKV 容器以及非 macOS 平台的 H.265 输出。参见[编解码器与容器支持](docs/user-guide/media-support.md),并可运行 `rust-motion doctor` 检查环境。
 
 ### CLI
 
@@ -92,8 +124,6 @@ cargo install --locked rust-motion-cli
 # Homebrew (macOS, Linux x86-64)
 brew install rust-motion/tap/rust-motion
 ```
-
-> **1.3.0 尚未包含:** `--codec lossless`、`rust-motion remotion`、`rust-motion vector` 和字体回退列表位于 `main`,将随下一个版本发布。如需立即使用,请从源码构建:`cargo install --locked --git https://github.com/rust-motion/rust-motion rust-motion-cli`。
 
 ### 库
 
@@ -315,7 +345,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
                                      ▼  ordered frames
  ┌────────────────────────────────────────────────────────────────────────┐
  │ Encoder: built-in pure-Rust H.264 + MP4 (VideoToolbox H.264/HEVC on    │
- │ macOS); optional `ffmpeg-cli` feature: FFmpeg for VP9/AV1/ProRes/GIF   │
+ │ macOS), animated GIF (.gif) and RMLC lossless (.rmlc)                  │
  │ Stills: PNG, JPEG, WebP                                                │
  └────────────────────────────────────────────────────────────────────────┘
 ```
@@ -340,7 +370,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 | [`rust-motion-media`](crates/media) | 媒体探测、样本提取、音频可视化 |
 | [`rust-motion-audio-dsp`](crates/audio-dsp) | 音频效果与动态处理 |
 | [`rust-motion-charts`](crates/charts) | 动画柱状图、折线图和饼图 |
-| [`rust-motion-renderer`](crates/renderer) | 帧到视频的编码(纯 Rust H.264;可选 FFmpeg)、静态服务器 |
+| [`rust-motion-renderer`](crates/renderer) | 帧到视频的编码(纯 Rust H.264)、静态服务器 |
 | [`rust-motion-h264enc`](crates/h264enc) / [`h264dec`](crates/h264dec) / [`hevc`](crates/hevc) | 纯 Rust H.264 编码器;H.264 与 HEVC 解码器 |
 | [`rust-motion-aacenc`](crates/aacenc) | 用于 MP4 音频的纯 Rust AAC-LC 编码器 |
 | [`rust-motion-project`](crates/project) | `.rust_motion.json` 项目 schema([格式](docs/specifications/project-format.md)) |
@@ -353,17 +383,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 
 ## 基准测试
 
-测量结果位于 [`benchmarks/`](benchmarks/),可以用其中的脚本复现。这里只引用实际测得的数据;方法和注意事项(Apple Silicon、macOS)见 [`BATTLE_REPORT.md`](benchmarks/BATTLE_REPORT.md)。
-
-| 工作负载 | Remotion | Rust Motion |
-|---|---|---|
-| 720p 弹簧场景,4 个 worker/线程 — GitHub 托管的 `ubuntu-24.04`(4 vCPU),Remotion 4.0.547 | 16.949 s | 1.288 s(≈13.16 倍快,5 次配对运行的中位数) |
-| 720p 弹簧场景,4 个 worker/线程 — Apple M4 Pro,Remotion 4.0.495(较早的测量) | 11.041 s | 2.192 s(≈5.04 倍快,3 次配对运行的中位数) |
-| 720p 弹簧场景 — 峰值 RSS | 未测量 | 143.84 MB |
-| 1080p 文本/VFX 场景(180 帧)— 渲染时间 | 未测量 | 9.683 s(≈18.6 FPS) |
-| 1080p 文本/VFX 场景 — 峰值 RSS | 未测量 | 277.77 MB |
-
-前两行是同一个工作负载(32 个矩形,预热渲染加编码),其比值强烈依赖于机器和 Remotion 版本,因此请把它视为参考,而不是通用的加速结论。第一行可以用 **Benchmark** 工作流复现。报告中的 serverless 成本数字是根据假设输入得出的模型输出,不是实测值。针对真实 Remotion 实现的 spring 内核微基准测试见 [`benchmarks/README.md`](benchmarks/README.md)。
+每个 crate 都有微基准测试(`cargo bench -p <crate> --bench micro`),**Benchmark** 工作流会比较变更前后的 `gpu_profile` 耗时。性能笔记见 [`docs/performance/`](docs/performance/),较早的测量脚本见 [`benchmarks/`](benchmarks/)。此前在这里列出的 Remotion 对比数据已随生成它们的基于 FFmpeg 的脚本一起删除。
 
 ---
 

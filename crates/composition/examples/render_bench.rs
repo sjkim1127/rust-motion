@@ -1,4 +1,4 @@
-//! Native counterpart of benchmarks/remotion/scene.tsx.
+//! Renders and encodes a 720p scene of 32 spring-animated rectangles, as an export benchmark.
 use rust_motion_animation::{spring_with_options, SpringConfig, SpringOptions};
 use rust_motion_rasterizer::{
     render_to_video, Color, FrameConfig, PipeConfig, RasterizerBackend, Scene, SceneNode,

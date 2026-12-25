@@ -42,9 +42,9 @@ impl NativeRenderConfig {
 
 /// Requested output video codec.
 ///
-/// Without the optional `ffmpeg-cli` feature only [`VideoCodec::H264`] (all platforms),
-/// [`VideoCodec::H265`] (macOS VideoToolbox) and [`VideoCodec::Lossless`] (all platforms,
-/// pure-Rust RMLC) can be produced; the other codecs return an error.
+/// The built-in encoders support [`VideoCodec::H264`] (all platforms), [`VideoCodec::H265`]
+/// (macOS VideoToolbox), [`VideoCodec::Gif`] and [`VideoCodec::Lossless`] (both on all
+/// platforms, pure Rust); the other codecs return an error.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum VideoCodec {
     #[default]
@@ -83,16 +83,12 @@ pub enum HwAccel {
 /// Container/codec execution backend selection for video export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EncoderBackend {
-    /// Without the `ffmpeg-cli` feature this is the built-in encoder. With the feature it uses an
-    /// external FFmpeg process when one is found on `PATH` and otherwise the built-in encoder.
+    /// Uses the built-in encoder.
     #[default]
     Auto,
     /// Force the built-in encoder: pure-Rust H.264 + streaming MP4 muxer, plus VideoToolbox
     /// H.264/HEVC on macOS. Needs no external program.
     Native,
-    /// Force an external FFmpeg subprocess. Requires the optional `ffmpeg-cli` feature; without it
-    /// rendering fails with an explanatory error.
-    Ffmpeg,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -382,7 +378,7 @@ pub struct PipeConfig {
     pub codec: VideoCodec,
     /// Hardware acceleration mode for video encoding.
     pub hw_accel: HwAccel,
-    /// Encoder backend selection (`Auto`, `Native` built-in encoder, or `Ffmpeg` with the `ffmpeg-cli` feature).
+    /// Encoder backend selection (`Auto` or `Native`; both use the built-in encoder).
     pub encoder_backend: EncoderBackend,
     /// Audio tracks mixed and trimmed to the rendered video duration.
     pub audio_tracks: Vec<AudioTrack>,

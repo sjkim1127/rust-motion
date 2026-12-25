@@ -13,6 +13,7 @@ pub(crate) mod composition_shim;
 pub mod doctor;
 pub mod font;
 pub mod gpu_report;
+pub(crate) mod gpu_retry;
 pub mod inspect;
 pub mod migrate;
 pub mod remotion;
@@ -20,6 +21,7 @@ pub mod render;
 #[cfg(feature = "rhai")]
 pub mod rhai_runtime;
 pub mod serve;
+pub mod skill;
 pub mod studio;
 pub mod validate;
 pub mod vector;

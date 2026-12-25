@@ -2,7 +2,9 @@ use rust_motion_composition::{
     FlipDirection, LinearWipeDirection, NativeCompositionContext, SceneEmitter, SceneFrameContext,
     SceneRect, SceneTransitionSeries, TransitionKind, TransitionTiming,
 };
-use rust_motion_rasterizer::{Color, Scene, SceneNode};
+use rust_motion_rasterizer::{
+    Color, FrameConfig, RasterizerBackend, Scene, SceneNode, TinySkiaBackend,
+};
 use rust_motion_transitions::{
     bezier, ease, ease_in, ease_in_out, ease_out, ClockWipe, Dissolve, Flip,
     FlipDirection as FlipDir, Iris, LinearTiming, LinearWipe, SceneClockWipe, SceneDissolve,
@@ -257,4 +259,51 @@ fn test_transition_series_with_new_transitions() {
         )
         .unwrap();
     assert_eq!(scene.nodes.len(), 2);
+}
+
+/// Renders a dot in the middle of the frame through `emitter` and checks that it stays there.
+fn assert_centre_stays(name: &str, emitter: &dyn SceneEmitter, frame: u32) {
+    let mut scene = Scene::new();
+    emitter
+        .emit(
+            SceneFrameContext::new(frame, test_ctx(200, 100)),
+            &Value::Null,
+            &mut scene,
+        )
+        .unwrap();
+    let image = TinySkiaBackend::headless()
+        .render_frame(&scene, &FrameConfig::new(200, 100, frame, 30.0))
+        .unwrap();
+    let ink: Vec<(u32, u32)> = image
+        .enumerate_pixels()
+        .filter(|(_, _, pixel)| pixel[3] > 0)
+        .map(|(x, y, _)| (x, y))
+        .collect();
+    assert!(!ink.is_empty(), "{name}: the dot left the frame");
+    let mid = |values: Vec<u32>| {
+        (*values.iter().min().unwrap() + *values.iter().max().unwrap() + 1) as f32 / 2.0
+    };
+    let (x, y) = (
+        mid(ink.iter().map(|point| point.0).collect()),
+        mid(ink.iter().map(|point| point.1).collect()),
+    );
+    assert!(
+        (x - 100.0).abs() <= 1.0 && (y - 50.0).abs() <= 1.0,
+        "{name}: the centre moved to ({x}, {y})"
+    );
+}
+
+#[test]
+fn zoom_and_flip_keep_the_middle_of_the_frame_in_place() {
+    let dot = || SceneRect::new(90.0, 40.0, 20.0, 20.0, Color::WHITE);
+    for mode in [ZoomMode::In, ZoomMode::Out] {
+        let zoom = SceneZoom::new(dot()).with_mode(mode).with_duration(20);
+        assert_centre_stays(&format!("{mode:?} zoom"), &zoom, 10);
+    }
+    for direction in [FlipDir::FromLeft, FlipDir::FromTop] {
+        let flip = SceneFlip::new(dot())
+            .with_direction(direction)
+            .with_duration(20);
+        assert_centre_stays(&format!("{direction:?} flip"), &flip, 15);
+    }
 }

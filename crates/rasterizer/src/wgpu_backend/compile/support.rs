@@ -47,8 +47,9 @@ pub(crate) fn gpu_blend_children_supported(nodes: &[SceneNode]) -> bool {
         | SceneNode::Circle { .. }
         | SceneNode::Path { .. }
         | SceneNode::LinearGradient { .. }
-        | SceneNode::RadialGradient { .. }
-        | SceneNode::Text { .. } => true,
+        | SceneNode::RadialGradient { .. } => true,
+        // Emoji are drawn as images, which do not blend in the raster pass.
+        SceneNode::Text { content, .. } => !content.chars().any(crate::emoji::is_emoji_char),
         SceneNode::Group { children, .. } => gpu_blend_children_supported(children),
         SceneNode::Layer { .. }
         | SceneNode::Image { .. }
@@ -69,27 +70,5 @@ pub(crate) use crate::render_ir::trailing_overlap_texture_layer;
 
 #[cfg(test)]
 pub(crate) fn gpu_supports_scene(scene: &Scene) -> bool {
-    if !scene.nodes.is_empty()
-        && scene.nodes.iter().all(|node| {
-            matches!(
-                node,
-                SceneNode::Shader {
-                    x,
-                    y,
-                    w,
-                    h,
-                    opacity,
-                    ..
-                } if [*x, *y, *w, *h, *opacity]
-                    .iter()
-                    .all(|value| value.is_finite())
-                    && *w > 0.0
-                    && *h > 0.0
-                    && (0.0..=1.0).contains(opacity)
-            )
-        })
-    {
-        return true;
-    }
     compile_scene(scene, &TinySkiaBackend::new()).is_some()
 }

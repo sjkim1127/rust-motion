@@ -25,7 +25,6 @@ harness = false
 
 [features]
 default = []
-ffmpeg-cli = ["rust-motion-rasterizer/ffmpeg-cli"]
 
 [lints]
 workspace = true

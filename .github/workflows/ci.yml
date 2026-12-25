@@ -86,7 +86,6 @@ jobs:
       - name: Setup Rust toolchain
         uses: ./.github/actions/setup-rust
 
-      # No FFmpeg is installed on purpose: the default build never runs it.
       - name: Install system dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -134,31 +133,6 @@ jobs:
       - name: Test GPU scene compilation without device initialization
         run: 'cargo test --locked -p rust-motion-rasterizer --features gpu support_tests::'
 
-  # ── 2b. Optional FFmpeg backend (`ffmpeg-cli` feature) ────────────────────
-  # The default build and the jobs above never run FFmpeg. This job installs it and runs the
-  # tests that exercise the optional backend and cross-check the built-in codecs against it.
-  ffmpeg_cli:
-    name: Optional FFmpeg backend (ffmpeg-cli)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Setup Rust toolchain
-        uses: ./.github/actions/setup-rust
-
-      - name: Install FFmpeg
-        uses: ./.github/actions/install-ffmpeg
-
-      - name: Test with the ffmpeg-cli feature
-        run: >
-          cargo test --locked
-          -p rust-motion-cli -p rust-motion-rasterizer -p rust-motion-media -p rust-motion-renderer
-          -p rust-motion-media-container -p rust-motion-media-hwaccel -p rust-motion-hevc
-          -p rust-motion-h264dec -p rust-motion-mcp
-          --features rust-motion-cli/ffmpeg-cli,rust-motion-rasterizer/ffmpeg-cli,rust-motion-media/ffmpeg-cli,rust-motion-renderer/ffmpeg-cli,rust-motion-media-container/ffmpeg-cli,rust-motion-media-hwaccel/ffmpeg-cli,rust-motion-hevc/ffmpeg-cli,rust-motion-h264dec/ffmpeg-cli,rust-motion-mcp/ffmpeg-cli
-
   # ── 2b. GPU backend on real wgpu adapters ──────────────────────────────────
   # Hosted runners have no GPU, so Linux uses lavapipe (software Vulkan) and Windows uses
   # WARP (software Direct3D 12). They run the GPU code paths for real - shaders, pipelines,
@@ -203,10 +177,19 @@ jobs:
           vulkaninfo --summary
 
       - name: GPU backend unit tests
-        run: 'cargo test --locked -p rust-motion-rasterizer --features gpu --lib -- wgpu_backend:: render_ir:: ${{ runner.os == ''Windows'' && ''--test-threads=1'' || '''' }}'
+        run: 'cargo test --locked -p rust-motion-rasterizer --features gpu --lib -- wgpu_backend:: render_ir:: --skip wgpu_backend::error_tests ${{ runner.os == ''Windows'' && ''--test-threads=1'' || '''' }}'
 
+      # In a process of their own: they break several devices, and the tests
+      # above already take WARP close to the memory of the runner.
+      - name: GPU device error tests
+        run: 'cargo test --locked -p rust-motion-rasterizer --features gpu --lib -- wgpu_backend::error_tests ${{ runner.os == ''Windows'' && ''--test-threads=1'' || '''' }}'
+
+      # On macOS the matrix features include `metal`, which adds the Metal comparison.
       - name: CPU/GPU parity and differential tests
-        run: cargo test --locked -p rust-motion-rasterizer --features gpu --test gpu_cpu_parity --test differential_backends -- --nocapture
+        run: cargo test --locked -p rust-motion-rasterizer --features ${{ matrix.features }} --test gpu_cpu_parity --test differential_backends -- --nocapture
+
+      - name: Work the GPU cannot take
+        run: cargo test --locked -p rust-motion-rasterizer --features ${{ matrix.features }} --test gpu_errors
 
       # CPU, WGPU and (on macOS) Metal against the same fixtures and hand-computed pixels.
       - name: Renderer conformance
@@ -271,3 +254,36 @@ jobs:
 
       - name: Run WASM crate native unit tests
         run: cargo test --locked -p rust-motion-wasm
+
+  # ── 5. Python Bindings (PyO3 / maturin) ───────────────────────────────────
+  python:
+    name: Python Bindings (PyO3 & Smoke Tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust toolchain
+        uses: ./.github/actions/setup-rust
+
+      - name: Install dependencies (Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Build Python extension and run binding tests
+        env:
+          RUST_MOTION_TEST_OUTPUT_DIR: ${{ runner.temp }}/rust-motion-python-ci
+        run: |
+          # maturin develop installs into a virtualenv and refuses to run without one.
+          python3 -m venv "$RUNNER_TEMP/venv"
+          source "$RUNNER_TEMP/venv/bin/activate"
+          python3 -m pip install --upgrade pip "maturin>=1.5,<2.0"
+          maturin develop --manifest-path crates/python/Cargo.toml
+          python3 crates/python/tests/test_binding.py

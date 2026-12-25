@@ -11,8 +11,8 @@ the luma / chroma interpolation filter taps and the 32x32 DCT matrix) were extra
 specification text by a script that reads only the text of the ITU-T PDF (the script is not part
 of this repository); the output is `src/spec_tables.rs`. Scan orders are
 derived by the algorithms of 6.5.3-6.5.5. No code was taken or ported from FFmpeg, libde265, x265 or
-the HM reference software; ffmpeg is only used as an external test oracle and libx265 only to
-encode test clips.
+the HM reference software. The committed test clips were encoded once with libx265 and their
+reference frames were decoded once with FFmpeg.
 
 ## Status
 
@@ -81,8 +81,7 @@ bumping), `cabac`, `slicedec` (CTU syntax + reconstruction), `mvpred` (merge / A
 ## Tests
 
 `cargo test -p rust-motion-hevc` runs the unit tests, the synthetic streams and the fuzz
-regressions; it needs no ffmpeg. With the test-only `ffmpeg-cli` feature (ffmpeg on `PATH`) the
-synthetic streams are also compared with ffmpeg's output; CI's optional FFmpeg job enables it.
+regressions; it needs no external program.
 
 - Unit tests: CABAC engine round trip against an encoder model and context initialisation, scan
   orders, DCT matrix properties, QpC, intra predictors, transform DC / bounded-region shortcuts,
@@ -126,6 +125,6 @@ configuration. The pictures are tiny, so the numbers track per-picture overhead,
   slices leave grey / partial content.
 - Real encoder output is covered by a single 64x48 libx265 clip
   (`crates/rasterizer/tests/fixtures/hevc_64x48_10fps.mp4`, which the rasterizer tests compare
-  with frames FFmpeg decoded) and by the `ffmpeg-cli` comparison of the synthetic streams. Nothing
+  with frames FFmpeg decoded). Nothing
   covers the `pic_output_flag = 0` path or CRA handling after EOS; PCM, tiles and long-term
   references are covered by the synthetic streams only.

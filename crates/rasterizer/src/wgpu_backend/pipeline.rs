@@ -377,6 +377,8 @@ fn blend_set_sat(c: vec3<f32>, s: f32) -> vec3<f32> {
 
 fn apply_separable_blend(mode: u32, dst_rgb: vec3<f32>, src_rgb: vec3<f32>) -> vec3<f32> {
     switch mode {
+        case 1u: { return dst_rgb * src_rgb; } // Multiply
+        case 2u: { return dst_rgb + src_rgb - dst_rgb * src_rgb; } // Screen
         case 3u: { return min(dst_rgb, src_rgb); } // Darken
         case 4u: { return max(dst_rgb, src_rgb); } // Lighten
         case 5u: {
@@ -479,11 +481,16 @@ fn composited_color(rgb: vec3<f32>, alpha: f32, ii: u32, frag_position: vec2<f32
         );
         output_is_srgb = true;
     }
-    // Backdrop-blended modes 3..=25 (all standard W3C/PSD separable and
-    // non-separable blend modes) read a copy of the destination taken before
-    // the draw and return the blended result for premultiplied source-over:
+    // Backdrop-blended modes 1 (Multiply) and 3..=25 (all standard W3C/PSD
+    // separable and non-separable blend modes) read a copy of the destination
+    // taken before the draw and return the blended result for premultiplied
+    // source-over:
     //   Sc * (1 - Da) + Sa * Da * B(Cd, Cs).
-    if instances[ii].kind_data.z >= 3u && instances[ii].kind_data.z <= 25u {
+    // Fixed-function Multiply (src=Dst, dst=OneMinusSrcAlpha) drops the
+    // Sc * (1 - Da) term whenever the destination is transparent or translucent.
+    if instances[ii].kind_data.z == 1u
+        || (instances[ii].kind_data.z >= 3u && instances[ii].kind_data.z <= 25u)
+    {
         let dst = textureLoad(backdrop_texture, vec2<i32>(frag_position), 0);
         var dst_rgb = vec3<f32>(0.0);
         if dst.a > 0.0 {
@@ -621,7 +628,7 @@ fn mix_gradient_stops(a: vec4<f32>, b: vec4<f32>, amount: f32) -> vec4<f32> {
 }
 
 fn gradient_color(instance_idx: u32, t: f32) -> vec4<f32> {
-    let count = max(instances[instance_idx].kind_data.y, 1u);
+    let count = max(instances[instance_idx].kind_data.y & 0xffu, 1u);
     if t <= instances[instance_idx].stop_positions[0].x {
         return instances[instance_idx].stop_colors[0];
     }
@@ -643,6 +650,16 @@ fn gradient_color(instance_idx: u32, t: f32) -> vec4<f32> {
         previous_color = next_color;
     }
     return previous_color;
+}
+
+// Whether another instance of this gradient draws position `t`.
+fn gradient_run_excludes(instance_idx: u32, t: f32) -> bool {
+    let data = instances[instance_idx].kind_data.y;
+    if (data & 0x100u) != 0u && t <= instances[instance_idx].stop_positions[0].x {
+        return true;
+    }
+    let last = max(data & 0xffu, 1u) - 1u;
+    return (data & 0x200u) != 0u && t > instances[instance_idx].stop_positions[last].x;
 }
 
 @fragment
@@ -705,6 +722,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let center = shape.xy + shape.zw * 0.5;
         let half_diagonal = length(shape.zw) * 0.5;
         let t = dot(in.local_position - center, dir) / max(half_diagonal * 2.0, 0.000001) + 0.5;
+        if gradient_run_excludes(in.instance_index, clamp(t, 0.0, 1.0)) {
+            discard;
+        }
         col = gradient_color(in.instance_index, clamp(t, 0.0, 1.0));
 
     } else if shape_type == 3u {
@@ -712,6 +732,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let radius = max(shape.z * 0.5, 0.000001);
         let distance = length(in.local_position - center);
         let t = clamp(distance / radius, 0.0, 1.0);
+        if gradient_run_excludes(in.instance_index, t) {
+            discard;
+        }
         col = gradient_color(in.instance_index, t);
         // The gradient fills a disc, not its bounding square.
         coverage = 1.0 - smoothstep(-0.75, 0.75, distance - radius);
@@ -790,6 +813,34 @@ fn fs_premultiplied_image(in: VertexOutput) -> @location(0) vec4<f32> {
     let op = instances[ii].color.a * instances[ii].opacity.x;
     return sampled * op;
 }
+
+@fragment
+fn fs_premultiplied_blend(in: VertexOutput) -> @location(0) vec4<f32> {
+    let ii = in.instance_index;
+    let bounds = instances[ii].shape_bounds;
+    let local = (in.local_position - bounds.xy) / max(bounds.zw, vec2<f32>(0.000001));
+    let uv = mix(instances[ii].params.xy, instances[ii].params.zw, clamp(local, vec2<f32>(0.0), vec2<f32>(1.0)));
+    let sampled = textureSample(image_texture, image_sampler, uv);
+    let op = instances[ii].color.a * instances[ii].opacity.x;
+    let src = sampled * op;
+    let sa = clamp(src.a, 0.0, 1.0);
+    if sa <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    let src_rgb = clamp(src.rgb / sa, vec3<f32>(0.0), vec3<f32>(1.0));
+    let dst = textureLoad(backdrop_texture, vec2<i32>(in.position.xy), 0);
+    let da = clamp(dst.a, 0.0, 1.0);
+    var dst_rgb = vec3<f32>(0.0);
+    if da > 0.0 {
+        dst_rgb = clamp(dst.rgb / da, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    let blended = apply_separable_blend(instances[ii].kind_data.z, dst_rgb, src_rgb);
+    // Combined with hardware PREMULTIPLIED_ALPHA_BLENDING:
+    //   out.rgb = frag.rgb + dst.rgb * (1 - sa)
+    //           = src_rgb * sa * (1 - da) + blended * sa * da + dst_rgb * da * (1 - sa)
+    //   out.a   = sa + da * (1 - sa)
+    return vec4<f32>(src_rgb * sa * (1.0 - da) + blended * sa * da, sa);
+}
 "#;
 
 pub(crate) const SHADER_TEXT_ENTRY: &str = r#"
@@ -814,29 +865,3 @@ fn fs_text(in: VertexOutput) -> @location(0) vec4<f32> {
 // ────────────────────────────────────────────────────────────────────────────
 // GPU State
 // ────────────────────────────────────────────────────────────────────────────
-
-pub(crate) fn shader_opacity_supported(source: &str) -> bool {
-    crate::render_ir::shader_inline_opacity_supported(source)
-}
-
-pub(crate) fn shader_source_with_opacity(source: &str, opacity: f32) -> String {
-    if opacity >= 1.0 || !shader_opacity_supported(source) {
-        return source.to_owned();
-    }
-    let Some(return_start) = source.rfind("return ") else {
-        return source.to_owned();
-    };
-    let expression_start = return_start + "return ".len();
-    let Some(semicolon_offset) = source[expression_start..].find(';') else {
-        return source.to_owned();
-    };
-    let semicolon = expression_start + semicolon_offset;
-    let expression = &source[expression_start..semicolon];
-    format!(
-        "{}let rust_motion_color = {}; return vec4<f32>(rust_motion_color.rgb, rust_motion_color.a * {:.9});{}",
-        &source[..return_start],
-        expression,
-        opacity,
-        &source[semicolon + 1..]
-    )
-}

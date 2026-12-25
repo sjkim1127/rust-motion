@@ -2,18 +2,29 @@
 #![cfg(feature = "gpu")]
 
 pub(crate) mod adapter;
+pub(crate) mod color;
 pub(crate) mod compile;
-pub(crate) mod compute;
+mod compute;
 pub(crate) mod context;
+pub(crate) mod errors;
 pub(crate) mod executor;
+pub(crate) mod limits;
 pub(crate) mod metrics;
 pub(crate) mod noise;
+mod oil_paint;
 pub(crate) mod pipeline;
+mod planes;
+mod reduce_noise;
 pub(crate) mod resources;
 pub(crate) mod scene3d;
 pub(crate) mod submit;
 pub(crate) mod types;
+pub(crate) mod vfx_compute;
 
+#[cfg(test)]
+mod coverage_tests;
+#[cfg(test)]
+mod error_tests;
 #[cfg(test)]
 mod sandbox_tests;
 #[cfg(test)]
@@ -29,7 +40,6 @@ pub use metrics::{
     CacheTelemetry, FrameProfileSample, GpuFallbackBreakdown, GpuFallbackCategory,
     ProfilingSummary, StageSummary, WgpuRenderStats, WgpuVideoTimingStats,
 };
-pub(crate) use pipeline::*;
 pub(crate) use resources::*;
 pub(crate) use submit::*;
 pub(crate) use types::*;
@@ -41,7 +51,9 @@ use crate::image_cache::ImageCache;
 use crate::scene::{Scene, SceneNode};
 use crate::tiny_skia_backend::TinySkiaBackend;
 use crate::video_cache::VideoFrameCache;
+use errors::CheckedSink;
 use image::RgbaImage;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -85,8 +97,10 @@ pub struct WgpuBackend {
     /// separate from the CPU backend prevents a GPU render from depending on
     /// fallback implementation details while allowing both paths to share
     /// decoded pixels during the transition.
-    image_cache: ImageCache,
-    video_cache: VideoFrameCache,
+    /// Shared with `fallback` so mixed CPU/GPU scenes do not maintain two
+    /// separate decoded image caches or double-decode the same asset.
+    image_cache: Arc<ImageCache>,
+    video_cache: Arc<VideoFrameCache>,
     /// Persistent GPU texture and bind-group cache keyed by the same source
     /// identity as `ImageCache`. Texture uploads therefore happen once per
     /// source, rather than once per rendered frame.
@@ -132,6 +146,8 @@ impl WgpuBackend {
         fallback.set_text_atlas_max_dimension(
             ctx.max_texture_dimension_2d.min(TEXT_ATLAS_MAX_DIMENSION),
         );
+        let image_cache = fallback.image_cache();
+        let video_cache = fallback.video_cache();
         Ok(Self {
             ctx,
             shader_runner,
@@ -145,8 +161,8 @@ impl WgpuBackend {
             plan_cache: Mutex::new(crate::render_ir::PlanCache::default()),
             scheduler: Mutex::new(crate::render_ir::AdaptiveScheduler::new()),
             fallback,
-            image_cache: ImageCache::default(),
-            video_cache: VideoFrameCache::default(),
+            image_cache,
+            video_cache,
             gpu_images: Mutex::new(GpuImageCacheState::new(256 * 1024 * 1024)),
             text_atlas: Mutex::new(None),
             text_atlas_upload_bytes: AtomicU64::new(0),
@@ -361,8 +377,40 @@ impl WgpuBackend {
         Ok(())
     }
 
+    /// The size of a picture in `scene` that no texture of this adapter holds.
+    pub(crate) fn oversized_picture(&self, scene: &Scene) -> Option<(u32, u32)> {
+        limits::oversized_picture(
+            &scene.nodes,
+            self.ctx.max_texture_dimension_2d,
+            &self.fallback,
+            &self.video_cache,
+        )
+    }
+
+    /// Why the CPU renders a scene the GPU path declines.
+    fn fallback_reason(&self, scene: &Scene) -> Cow<'static, str> {
+        match self.oversized_picture(scene) {
+            Some((width, height)) => format!(
+                "a {width}x{height} picture exceeds the GPU texture limit of {}",
+                self.ctx.max_texture_dimension_2d
+            )
+            .into(),
+            None => gpu_fallback_reason(scene).into(),
+        }
+    }
+
     fn record_cpu_fallback(&self, frame: u32, reason: &str) -> Result<(), RasterError> {
         self.record_cpu_fallback_frames(frame, 1, reason)
+    }
+
+    /// Before strict mode refuses a fallback, render `scene` on the CPU. A scene
+    /// that fails there too is broken (a missing font, say), and its own error
+    /// says why; calling it GPU-unsupported would send the caller the wrong way.
+    fn surface_scene_error(&self, scene: &Scene, config: &FrameConfig) -> Result<(), RasterError> {
+        if self.is_strict_gpu() {
+            self.fallback.render_frame(scene, config)?;
+        }
+        Ok(())
     }
 
     /// Refuse a bounded CPU island in strict mode.
@@ -425,10 +473,10 @@ impl WgpuBackend {
         self
     }
 
-    /// Configure the image cache used when a scene falls back to CPU.
+    /// Configure the image cache used by both GPU asset loads and CPU fallbacks.
     pub fn with_image_cache_bytes(mut self, max_bytes: usize) -> Self {
         self.fallback = self.fallback.with_image_cache_bytes(max_bytes);
-        self.image_cache = ImageCache::with_max_bytes(max_bytes);
+        self.image_cache = self.fallback.image_cache();
         {
             let mut gpu_images = self
                 .gpu_images
@@ -568,6 +616,39 @@ impl RasterizerBackend for WgpuBackend {
     }
 
     fn render_frame(&self, scene: &Scene, config: &FrameConfig) -> Result<RgbaImage, RasterError> {
+        self.ctx
+            .errors
+            .guard(|| self.render_frame_unchecked(scene, config))
+    }
+
+    fn supports_streaming(&self) -> bool {
+        true
+    }
+
+    fn streams_host_frames(&self) -> bool {
+        true
+    }
+
+    fn render_stream(
+        &self,
+        total: u32,
+        scene_fn: &(dyn Fn(u32) -> Result<Scene, RasterError> + Sync),
+        config_fn: &(dyn Fn(u32) -> FrameConfig + Sync),
+        sink: &mut dyn FrameSink,
+    ) -> Result<(), RasterError> {
+        let errors = &self.ctx.errors;
+        let mut sink = CheckedSink { sink, errors };
+        errors.guard(|| self.stream_frames(total, scene_fn, config_fn, &mut sink))
+    }
+}
+
+impl WgpuBackend {
+    /// [`RasterizerBackend::render_frame`], without looking for device errors.
+    fn render_frame_unchecked(
+        &self,
+        scene: &Scene,
+        config: &FrameConfig,
+    ) -> Result<RgbaImage, RasterError> {
         if self.ctx.is_device_lost() {
             self.invalidate_plan_cache();
         }
@@ -578,6 +659,11 @@ impl RasterizerBackend for WgpuBackend {
             .map(|s| s.policy())
             .unwrap_or(ExecutionPolicy::Auto);
         if policy == ExecutionPolicy::ForceCpu {
+            return self.fallback.render_frame(scene, config);
+        }
+        if self.oversized_picture(scene).is_some() {
+            self.surface_scene_error(scene, config)?;
+            self.record_cpu_fallback(config.frame, &self.fallback_reason(scene))?;
             return self.fallback.render_frame(scene, config);
         }
         let plan = self.compile_render_plan_cached(scene, config)?;
@@ -611,12 +697,8 @@ impl RasterizerBackend for WgpuBackend {
         Ok(image)
     }
 
-    fn supports_streaming(&self) -> bool {
-        true
-    }
-
     #[allow(clippy::type_complexity)]
-    fn render_stream(
+    fn stream_frames(
         &self,
         total: u32,
         scene_fn: &(dyn Fn(u32) -> Result<Scene, RasterError> + Sync),
@@ -729,10 +811,20 @@ impl RasterizerBackend for WgpuBackend {
                 } else {
                     None
                 };
-                let compiled = compile_scene_with_path_mask(&scene, &self.fallback);
+                // A scene with an oversized picture goes to a CPU worker whole.
+                let oversized = self.oversized_picture(&scene).is_some();
+                let compiled = if oversized {
+                    None
+                } else {
+                    compile_scene_with_path_mask(&scene, &self.fallback, (cfg.width, cfg.height))
+                };
                 let compile_done = encode_start.map(|_| Instant::now());
                 let Some((commands, path_mask, asset_decode_ns)) = compiled else {
-                    let plan = self.compile_render_plan(&scene, &cfg).ok();
+                    let plan = if oversized {
+                        None
+                    } else {
+                        self.compile_render_plan(&scene, &cfg).ok()
+                    };
                     // Failed single-pass compile plus lowering to the plan; taken
                     // before draining frames in flight, which is not compile time.
                     let plan_compile_ns = encode_start
@@ -905,7 +997,8 @@ impl RasterizerBackend for WgpuBackend {
                         })?;
                         continue;
                     }
-                    self.record_cpu_fallback(cfg.frame, gpu_fallback_reason(&scene))?;
+                    self.surface_scene_error(&scene, &cfg)?;
+                    self.record_cpu_fallback(cfg.frame, &self.fallback_reason(&scene))?;
                     while pending.len() >= max_pending {
                         self.drain_front(&mut pending, &res, width, height, &mut scratch, sink)?;
                     }
@@ -947,8 +1040,9 @@ impl RasterizerBackend for WgpuBackend {
                     height,
                     sampling_fps: cfg.fps,
                     slot: res.slot(&self.ctx.device, slot_idx),
-                    shader_suffix: None,
                     readback: true,
+                    base: None,
+                    resolve_override: None,
                 })?;
                 let submission_index = submitted.submission_index;
                 let rx = submitted.readback_rx;

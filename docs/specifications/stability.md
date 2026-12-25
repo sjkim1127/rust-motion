@@ -1,10 +1,10 @@
-# Rust Motion 1.x Stability & Compatibility Policy
+# Rust Motion 2.x Stability & Compatibility Policy
 
 ## 1. Product Promise
 
-> **Rust Motion 1.0 is a stable, deterministic, browser-free programmatic video rendering platform for Rust, Python, and coding agents, with optional browser and GPU backends for explicitly documented capabilities.**
+> **Rust Motion is a stable, deterministic, browser-free programmatic video rendering platform for Rust, Python, and coding agents, with optional browser and GPU backends for explicitly documented capabilities.**
 
-Throughout the `1.x` release series, Rust Motion guarantees semantic versioning (SemVer 2.0.0) compliance for external consumers building projects against the public Rust API, Python bindings, CLI, and project file schemas.
+Throughout the `2.x` release series, Rust Motion guarantees semantic versioning (SemVer 2.0.0) compliance for external consumers building projects against the public Rust API, Python bindings, CLI, and project file schemas.
 
 ---
 
@@ -12,9 +12,9 @@ Throughout the `1.x` release series, Rust Motion guarantees semantic versioning 
 
 Rust Motion explicitly delineates between **Stable Public APIs**, **Experimental Capabilities**, and **Internal Implementation Details**.
 
-### 2.1 Stable Public Surfaces (Guaranteed throughout 1.x)
+### 2.1 Stable Public Surfaces (Guaranteed throughout 2.x)
 
-Changes to these surfaces will be strictly backward-compatible across minor and patch releases (`1.x.y`):
+Changes to these surfaces will be strictly backward-compatible across minor and patch releases (`2.x.y`):
 
 | Surface | Modules / Crates | Scope |
 |---|---|---|
@@ -30,7 +30,7 @@ Changes to these surfaces will be strictly backward-compatible across minor and 
 
 Features marked experimental may evolve across minor releases based on community feedback. They require explicit flags or module access:
 
-- **GPU Renderer (`wgpu_backend`)**: Hardware-accelerated texture rasterization and pipeline passes are operational but subject to driver variation. The native CPU rasterizer remains the reference implementation for 1.x.
+- **GPU Renderer (`wgpu_backend`)**: Hardware-accelerated texture rasterization and pipeline passes are operational but subject to driver variation. The native CPU rasterizer remains the reference implementation for 2.x.
 - **Browser Worker Transport (`web_backend`)**: Headless WebCodecs execution via external browser workers.
 - **Remotion Compatibility Bridge (`rust-motion remotion ...`)**: Delegates bundling and rendering to the official Remotion packages installed in a user project via Node.js. It requires Node.js, Remotion and Remotion's browser prerequisites; the native Rust renderer is not used in this mode. See [Remotion compatibility bridge](../user-guide/remotion-compat.md).
 - **Remotion Transpiler (`rust-motion migrate`)**: Heuristic migration scaffolding for Remotion `.tsx` files.
@@ -55,7 +55,11 @@ The following are private and may change without notice:
 Before any stable API is removed or replaced in future major versions:
 1. The API will be marked `#[deprecated]` with a clear deprecation message and migration pointer in at least one minor release prior to removal.
 2. The alternative API will be available in the same release.
-3. No stable API will be removed during the `1.x` lifecycle.
+3. No stable API will be removed during the `2.x` lifecycle.
+
+Version 2.0.0 broke with 1.x in the ways listed under "Breaking changes" in the
+[changelog](../../CHANGELOG.md). The removed TypeScript SDK and `ffmpeg-cli` backend were not
+deprecated in an earlier release first.
 
 ---
 
@@ -63,7 +67,7 @@ Before any stable API is removed or replaced in future major versions:
 
 ### 4.1 Minimum Supported Rust Version (MSRV)
 - **Rust 1.92** or newer; a dependency of the rasterizer requires it. CI builds with the version in `rust-toolchain.toml`.
-- MSRV bumps will only occur in minor version releases (`1.x.0`) with clear release notes.
+- MSRV bumps will only occur in minor version releases (`2.x.0`) with clear release notes.
 
 ### 4.2 Python Compatibility
 - Supported Python versions: **Python 3.10, 3.11, 3.12, 3.13**.
@@ -75,7 +79,7 @@ Before any stable API is removed or replaced in future major versions:
 - **Windows**: `x86_64-pc-windows-msvc` (Windows 10+).
 
 ### 4.4 External Runtime Dependencies
-- No external program is required for native Rust/Rhai/Python renders. H.264 MP4 output (with AAC audio), H.264 and HEVC MP4 input, still images and the pure-Rust codec crates (`rust-motion-h264enc`, `rust-motion-h264dec`, `rust-motion-hevc`, `rust-motion-aacenc`, `rust-motion-apv`, `rust-motion-dng`, `rust-motion-mxf`) work without FFmpeg. The optional `ffmpeg-cli` cargo feature adds FFmpeg-backed VP9, AV1, ProRes, GIF and WebM/MKV support and needs **FFmpeg 4.4+** with `ffprobe` on `PATH`; it is not part of the stable default build. See [Codec and container support](../user-guide/media-support.md).
+- No external program is required or used for native Rust/Rhai/Python renders. H.264 MP4 output (with AAC audio), RMLC lossless (`.rmlc`) output, H.264 and HEVC MP4 input, still images and the pure-Rust codec crates (`rust-motion-h264enc`, `rust-motion-h264dec`, `rust-motion-hevc`, `rust-motion-aacenc`, `rust-motion-apv`, `rust-motion-dng`, `rust-motion-mxf`) are all built in. See [Codec and container support](../user-guide/media-support.md).
 - The optional Remotion compatibility bridge (`rust-motion remotion ...`) needs Node.js 18+, `@remotion/bundler` and `@remotion/renderer` installed in the user's project (plus Remotion's browser and media prerequisites). Those are not required by the default build and are not bundled with Rust Motion; see [Remotion compatibility bridge](../user-guide/remotion-compat.md).
 
 ## 5. Compatibility & Reference Matrix

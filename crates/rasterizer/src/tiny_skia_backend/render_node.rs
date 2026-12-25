@@ -10,7 +10,7 @@ use tiny_skia::{
 
 use super::color_blend::{apply_opacity, composite_custom_psd_blend, tiny_skia_blend_mode};
 use super::filters::{apply_filter, make_shadow};
-use super::media::{draw_media, draw_video_media};
+use super::media::{draw_image, draw_media, draw_video_media, video_picture};
 use super::shapes::{build_circle, build_rounded_rect, svgpath_to_tiny_skia};
 use super::visualizer::render_audio_visualizer;
 use super::RenderResources;
@@ -26,6 +26,52 @@ pub(crate) fn render_nodes(
         render_node(pixmap, node, parent_transform, parent_opacity, resources)?;
     }
     Ok(())
+}
+
+/// The nodes that draw a line of text holding emoji: its runs of text and the
+/// emoji between them, placed along the line that starts at `origin`.
+pub(crate) fn split_emoji_runs(
+    content: &str,
+    origin: (f32, f32),
+    font_size: f32,
+    color: crate::scene::Color,
+    font_weight: u16,
+    font_sources: &[String],
+) -> Vec<SceneNode> {
+    let (mut pen_x, y) = origin;
+    let mut nodes = Vec::new();
+    for run in crate::emoji::split_text_and_emojis(content) {
+        match run {
+            crate::emoji::TextRun::Text(text) => {
+                if text.is_empty() {
+                    continue;
+                }
+                let width = crate::font::measure_text_width(&text, font_size, font_sources)
+                    .unwrap_or_else(|_| text.chars().count() as f32 * font_size * 0.5);
+                nodes.push(SceneNode::Text {
+                    x: pen_x,
+                    y,
+                    content: text,
+                    font_size,
+                    color,
+                    font_weight,
+                    font_sources: font_sources.to_vec(),
+                });
+                pen_x += width;
+            }
+            crate::emoji::TextRun::Emoji(emoji) => {
+                nodes.push(SceneNode::Emoji {
+                    emoji,
+                    x: pen_x,
+                    y: y - font_size * 0.85,
+                    size: font_size,
+                    opacity: 1.0,
+                });
+                pen_x += font_size * 1.08;
+            }
+        }
+    }
+    nodes
 }
 
 pub(crate) fn render_node(
@@ -52,7 +98,10 @@ pub(crate) fn render_node(
             };
 
             let path = if *corner_radius > 0.0 {
-                build_rounded_rect(*x, *y, *w, *h, *corner_radius)
+                let Some(p) = build_rounded_rect(*x, *y, *w, *h, *corner_radius) else {
+                    return Ok(());
+                };
+                p
             } else {
                 PathBuilder::from_rect(rect)
             };
@@ -86,7 +135,9 @@ pub(crate) fn render_node(
             stroke,
             stroke_width,
         } => {
-            let path = build_circle(*cx, *cy, *r);
+            let Some(path) = build_circle(*cx, *cy, *r) else {
+                return Ok(());
+            };
 
             let mut paint = Paint::default();
             paint.set_color(apply_opacity(*fill, opacity));
@@ -149,8 +200,9 @@ pub(crate) fn render_node(
             opacity: node_opacity,
         } => {
             let source = resources.images.load_with_policy(src, resources.security)?;
-            draw_media(
+            draw_image(
                 pixmap,
+                resources.images,
                 &source,
                 src,
                 *x,
@@ -181,93 +233,15 @@ pub(crate) fn render_node(
                 None => *time,
             };
 
-            let source = match interpolation {
-                crate::time_remap::FrameInterpolationMode::FrameRepeat => {
-                    resources.videos.load_with_policy(
-                        src,
-                        eff_time,
-                        resources.sampling_fps,
-                        *looped,
-                        resources.security,
-                    )?
-                }
-                crate::time_remap::FrameInterpolationMode::FrameBlend
-                | crate::time_remap::FrameInterpolationMode::PixelMotion => {
-                    let fps = resources.sampling_fps;
-                    let exact_frame = eff_time * fps;
-                    let f0 = exact_frame.floor();
-                    let alpha = (exact_frame - f0) as f32;
-                    let t0 = f0 / fps;
-                    let t1 = (f0 + 1.0) / fps;
-
-                    let img0 = resources.videos.load_with_policy(
-                        src,
-                        t0,
-                        fps,
-                        *looped,
-                        resources.security,
-                    )?;
-
-                    if alpha <= 0.001 {
-                        img0
-                    } else if alpha >= 0.999 {
-                        resources.videos.load_with_policy(
-                            src,
-                            t1,
-                            fps,
-                            *looped,
-                            resources.security,
-                        )?
-                    } else {
-                        let img1 = resources.videos.load_with_policy(
-                            src,
-                            t1,
-                            fps,
-                            *looped,
-                            resources.security,
-                        )?;
-
-                        let p0 = Pixmap::from_vec(
-                            img0.as_raw().clone(),
-                            tiny_skia::IntSize::from_wh(img0.width(), img0.height()).unwrap(),
-                        );
-                        let p1 = Pixmap::from_vec(
-                            img1.as_raw().clone(),
-                            tiny_skia::IntSize::from_wh(img1.width(), img1.height()).unwrap(),
-                        );
-
-                        // Frames of one video share a size; if they ever do not, show the
-                        // nearer source frame instead of mixing unrelated pixel coordinates.
-                        let nearest = if alpha < 0.5 {
-                            img0.clone()
-                        } else {
-                            img1.clone()
-                        };
-                        match (p0, p1) {
-                            (Some(px0), Some(px1)) => {
-                                match crate::time_remap::OpticalFlowEngine::interpolate_frames(
-                                    &px0,
-                                    &px1,
-                                    alpha,
-                                    *interpolation,
-                                ) {
-                                    Ok(interpolated) => {
-                                        let rgba = image::RgbaImage::from_raw(
-                                            interpolated.width(),
-                                            interpolated.height(),
-                                            interpolated.take(),
-                                        )
-                                        .unwrap();
-                                        std::sync::Arc::new(rgba)
-                                    }
-                                    Err(_) => nearest,
-                                }
-                            }
-                            _ => img0,
-                        }
-                    }
-                }
-            };
+            let source = video_picture(
+                resources.videos,
+                src,
+                eff_time,
+                *interpolation,
+                resources.sampling_fps,
+                *looped,
+                resources.security,
+            )?;
 
             draw_video_media(
                 pixmap,
@@ -464,7 +438,9 @@ pub(crate) fn render_node(
                 return Ok(());
             }
 
-            let path = build_circle(*cx, *cy, *r);
+            let Some(path) = build_circle(*cx, *cy, *r) else {
+                return Ok(());
+            };
 
             let sk_stops: Vec<tiny_skia::GradientStop> = stops
                 .iter()
@@ -501,7 +477,7 @@ pub(crate) fn render_node(
             children,
             ..
         } => {
-            let new_transform = transform.post_concat(group_transform.to_tiny_skia());
+            let new_transform = transform.pre_concat(group_transform.to_tiny_skia());
             let new_opacity = opacity * group_opacity;
             render_nodes(pixmap, children, new_transform, new_opacity, resources)?;
         }
@@ -656,51 +632,19 @@ pub(crate) fn render_node(
             font_sources,
             font_weight,
         } => {
-            let has_emoji = content.chars().any(crate::emoji::is_emoji_char);
-            if has_emoji {
-                // `measure_text_width` below reads through a shared cache that
-                // has no policy, so check the sources against this one first.
+            if content.chars().any(crate::emoji::is_emoji_char) {
+                // The runs are measured through a shared cache that has no
+                // policy, so check the sources against this one first.
                 resources.font.font_chain(font_sources)?;
-                let runs = crate::emoji::split_text_and_emojis(content);
-                let mut pen_x = *x;
-                for run in runs {
-                    match run {
-                        crate::emoji::TextRun::Text(text_part) => {
-                            if text_part.is_empty() {
-                                continue;
-                            }
-                            let part_width = crate::font::measure_text_width(
-                                &text_part,
-                                *font_size,
-                                font_sources,
-                            )
-                            .unwrap_or_else(|_| {
-                                text_part.chars().count() as f32 * *font_size * 0.5
-                            });
-                            let sub_node = SceneNode::Text {
-                                x: pen_x,
-                                y: *y,
-                                content: text_part,
-                                font_size: *font_size,
-                                color: *color,
-                                font_weight: *font_weight,
-                                font_sources: font_sources.clone(),
-                            };
-                            render_node(pixmap, &sub_node, transform, opacity, resources)?;
-                            pen_x += part_width;
-                        }
-                        crate::emoji::TextRun::Emoji(emoji_str) => {
-                            let emoji_node = SceneNode::Emoji {
-                                emoji: emoji_str,
-                                x: pen_x,
-                                y: *y - *font_size * 0.85,
-                                size: *font_size,
-                                opacity: 1.0,
-                            };
-                            render_node(pixmap, &emoji_node, transform, opacity, resources)?;
-                            pen_x += *font_size * 1.08;
-                        }
-                    }
+                for run in split_emoji_runs(
+                    content,
+                    (*x, *y),
+                    *font_size,
+                    *color,
+                    *font_weight,
+                    font_sources,
+                ) {
+                    render_node(pixmap, &run, transform, opacity, resources)?;
                 }
                 return Ok(());
             }
@@ -969,7 +913,7 @@ pub(crate) fn render_node(
             color,
             opacity: node_opacity,
         } => {
-            let eff_opacity = opacity * node_opacity;
+            let eff_opacity = (opacity * node_opacity).min(1.0);
             if eff_opacity <= 0.0 || *progress <= 0.0 || stroke.points.is_empty() {
                 return Ok(());
             }
@@ -1034,7 +978,7 @@ pub(crate) fn render_node(
             stroke_width,
             opacity: node_opacity,
         } => {
-            let eff_opacity = opacity * node_opacity;
+            let eff_opacity = (opacity * node_opacity).min(1.0);
             if eff_opacity <= 0.0 {
                 return Ok(());
             }
@@ -1117,7 +1061,7 @@ pub(crate) fn render_node(
             scene,
             opacity: node_opacity,
         } => {
-            let eff_opacity = opacity * node_opacity;
+            let eff_opacity = (opacity * node_opacity).min(1.0);
             if eff_opacity > 0.0 {
                 crate::scene3d::render_scene3d_software(
                     scene,
@@ -1217,7 +1161,12 @@ pub(crate) fn render_clip_mask(
                 });
             };
             if *corner_radius > 0.0 {
-                build_rounded_rect(*x, *y, *w, *h, *corner_radius)
+                let Some(p) = build_rounded_rect(*x, *y, *w, *h, *corner_radius) else {
+                    return Mask::new(width, height).ok_or_else(|| {
+                        RasterError::Scene("failed to allocate empty clip mask".into())
+                    });
+                };
+                p
             } else {
                 PathBuilder::from_rect(rect)
             }

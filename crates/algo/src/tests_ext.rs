@@ -1190,6 +1190,38 @@ fn gallery_blurs_follow_their_geometry() {
     assert!((pb.pixel(20, 10)[0] - 1.0).abs() < 1e-5 && pb.pixel(20, 11)[0] < 1e-5);
 }
 
+/// A path's weights cancel out only approximately, so a length that is a whole
+/// number of sample steps must not take one more sample on some pixels.
+#[test]
+fn path_blur_takes_the_same_samples_along_a_uniform_path() {
+    let mut columns = Surface::new(fmt(SampleType::F32));
+    for y in R.y0..R.y1 {
+        for x in R.x0..R.x1 {
+            let v = if x % 3 == 0 { 1.0 } else { 0.0 };
+            columns.write_pixel(x, y, &[v, v, v, 1.0]);
+        }
+    }
+    let out = run(
+        &columns,
+        &FilterParams::PathBlur {
+            paths: vec![BlurPath {
+                points: vec![[0.0, 0.5], [1.0, 0.5]],
+                speed: 30.0,
+                taper: 0.0,
+            }],
+        },
+    );
+    for y in R.y0 + 1..R.y1 {
+        for x in R.x0..R.x1 {
+            let (got, first) = (out.pixel(x, y)[0], out.pixel(x, R.y0)[0]);
+            assert!(
+                (got - first).abs() < 1e-4,
+                "({x}, {y}): {got} instead of {first}"
+            );
+        }
+    }
+}
+
 #[test]
 fn custom_kernel_shifts_and_offsets() {
     let s = pattern(SampleType::F32, R);

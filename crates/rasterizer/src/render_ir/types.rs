@@ -16,8 +16,57 @@ pub(crate) const KERNEL_SEPARABLE_BOX_BLUR_V: &str = "separable_box_blur_v";
 pub(crate) const KERNEL_COLOR_MATRIX: &str = "color_matrix";
 /// Built-in compute kernel identifier for 3D LUT color transform.
 pub(crate) const KERNEL_LUT_3D: &str = "lut_3d";
+pub(crate) const KERNEL_CHANNEL_TABLE: &str = "channel_table";
+pub(crate) const KERNEL_POINT_COLOR: &str = "point_color";
+pub(crate) const KERNEL_PHOTO_FILTER: &str = "photo_filter";
 /// Built-in compute kernel identifier for 2D image resampling (bilinear or Catmull-Rom bicubic).
 pub(crate) const KERNEL_RESAMPLE: &str = "resample";
+/// Built-in compute kernel identifier for applying an alpha/luminance mask surface to a color layer.
+pub(crate) const KERNEL_APPLY_MASK: &str = "apply_mask";
+/// Built-in compute kernel identifier for tinting a layer's alpha into a premultiplied drop-shadow buffer.
+pub(crate) const KERNEL_SHADOW_TINT: &str = "shadow_tint";
+/// Built-in compute kernel identifier for directional RGB chromatic aberration.
+pub(crate) const KERNEL_CHROMATIC_ABERRATION: &str = "chromatic_aberration";
+/// Built-in compute kernel identifier for distortion remaps (`Twirl`, `Pinch`, `Spherize`, `Ripple`).
+pub(crate) const KERNEL_DISTORT: &str = "distort";
+/// Built-in compute kernel identifier for spin/zoom radial blur.
+pub(crate) const KERNEL_RADIAL_BLUR: &str = "radial_blur";
+/// Built-in compute kernel identifier for directional/camera motion blur.
+pub(crate) const KERNEL_MOTION_BLUR: &str = "motion_blur";
+/// Built-in compute kernel identifier for Brown-Conrady lens distortion & vignetting.
+pub(crate) const KERNEL_LENS_CORRECTION: &str = "lens_correction";
+/// Built-in compute kernel identifier for RGBA displacement map warping.
+pub(crate) const KERNEL_DISPLACEMENT_MAP: &str = "displacement_map";
+/// Built-in compute kernel identifier for extracting optical glow highlights.
+pub(crate) const KERNEL_OPTICAL_GLOW_EXTRACT: &str = "optical_glow_extract";
+/// Built-in compute kernel identifier for accumulating scaled optical glow octaves.
+pub(crate) const KERNEL_OPTICAL_GLOW_ACC: &str = "optical_glow_acc";
+/// Built-in compute kernel identifier for tinting and blending optical glow onto the source.
+pub(crate) const KERNEL_OPTICAL_GLOW_BLEND: &str = "optical_glow_blend";
+/// Built-in compute kernel identifier for procedural analog film grain.
+pub(crate) const KERNEL_FILM_GRAIN: &str = "film_grain";
+/// Built-in compute kernel identifier for extracting film halation highlights.
+pub(crate) const KERNEL_HALATION_EXTRACT: &str = "halation_extract";
+/// Built-in compute kernel identifier for edge-truncated separable box blur (film halation).
+pub(crate) const KERNEL_HALATION_BLUR: &str = "halation_blur";
+/// Built-in compute kernel identifier for blending film halation glow onto the source.
+pub(crate) const KERNEL_HALATION_BLEND: &str = "halation_blend";
+
+/// Header length in `f32` elements for [`KERNEL_DISPLACEMENT_MAP`] parameters.
+/// The map follows it, four bytes per element, as raw bits.
+pub(crate) const DISPLACEMENT_HEADER_LEN: usize = 8;
+
+/// Mode selectors passed as `params[0]` for [`KERNEL_DISTORT`].
+pub(crate) const DISTORT_MODE_TWIRL: f32 = 0.0;
+pub(crate) const DISTORT_MODE_PINCH: f32 = 1.0;
+pub(crate) const DISTORT_MODE_SPHERIZE: f32 = 2.0;
+pub(crate) const DISTORT_MODE_RIPPLE: f32 = 3.0;
+
+/// Mask mode selector passed as `params[0]` for [`KERNEL_APPLY_MASK`].
+pub(crate) const MASK_MODE_ALPHA: f32 = 0.0;
+pub(crate) const MASK_MODE_ALPHA_INVERTED: f32 = 1.0;
+pub(crate) const MASK_MODE_LUMINANCE: f32 = 2.0;
+pub(crate) const MASK_MODE_LUMINANCE_INVERTED: f32 = 3.0;
 
 /// Resample filter selector passed as `params[0]` for [`KERNEL_RESAMPLE`].
 pub(crate) const RESAMPLE_MODE_BILINEAR: f32 = 0.0;
@@ -333,6 +382,13 @@ impl CapabilityFlags {
     pub(crate) const RASTER_EXTENDED: Self = Self(1 << 13);
     /// Generates [`PassOp::FractalNoise`] itself, so noise nodes need no CPU island.
     pub(crate) const PROCEDURAL_NOISE: Self = Self(1 << 14);
+    /// Implements every built-in compute kernel. [`Self::COMPUTE_PASS`] alone only
+    /// promises the box blur, colour matrix and 3D LUT kernels, so lowering keeps
+    /// effects that need any other kernel, or repeated box blur edges, on the CPU.
+    pub(crate) const EXTENDED_KERNELS: Self = Self(1 << 15);
+    /// Implements the channel-table and point-colour kernels, so colour filters
+    /// run on a composited layer instead of on the CPU.
+    pub(crate) const COLOR_KERNELS: Self = Self(1 << 16);
     /// Draws [`PassOp::Scene3D`] itself, so 3D viewports need no CPU island.
     pub(crate) const SCENE_3D: Self = Self(1 << 24);
 
@@ -363,6 +419,8 @@ impl CapabilityFlags {
             (CapabilityFlags::OFFSCREEN_COMPOSITE, "offscreen_composite"),
             (CapabilityFlags::PATH_MASK, "path_mask"),
             (CapabilityFlags::SHADER_PASS, "shader_pass"),
+            (CapabilityFlags::EXTENDED_KERNELS, "extended_kernels"),
+            (CapabilityFlags::COLOR_KERNELS, "color_kernels"),
             (CapabilityFlags::COMPUTE_PASS, "compute_pass"),
             (CapabilityFlags::COPY_OP, "copy_op"),
             (CapabilityFlags::CPU_ISLAND, "cpu_island"),
@@ -409,25 +467,18 @@ pub(crate) enum PassOp {
         source: ResourceId,
         dst_origin: [u32; 2],
     },
-    /// Execute a custom WGSL/procedural shader region onto a color target.
-    Shader {
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        source: String,
-        time: f32,
-        params: [f32; 4],
-        opacity: f32,
-        clear: ClearOp,
-    },
     /// Generate fractal noise into a color target. Target pixel `p` takes pixel
     /// `p + origin` of the `size` image [`crate::vfx::generate_fractal_noise_pixmap`]
-    /// makes from `config`; pixels outside that image are transparent.
+    /// makes from `config`; pixels outside that image are transparent. When `transform`
+    /// is `Some([sx, ky, kx, sy, tx, ty])`, the generated `size` image is placed using
+    /// that forward 2D affine transform (matching `tiny_skia::Transform::from_row` with
+    /// nearest-neighbor sampling).
     FractalNoise {
         config: crate::vfx::FractalNoise,
         origin: [i32; 2],
         size: [u32; 2],
+        #[serde(default)]
+        transform: Option<[f32; 6]>,
     },
     /// Draw the crop of one 3D viewport into a single-sample target of the same size, as
     /// [`crate::scene3d::raster::render`] draws it.
@@ -451,7 +502,6 @@ impl PassOp {
             Self::Composite { .. } => "composite",
             Self::Compute { .. } => "compute",
             Self::Copy { .. } => "copy",
-            Self::Shader { .. } => "shader",
             Self::FractalNoise { .. } => "fractal_noise",
             Self::Scene3D { .. } => "scene_3d",
             Self::CpuIsland { .. } => "cpu_island",

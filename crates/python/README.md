@@ -9,7 +9,7 @@ Zero Chromium. Zero Puppeteer. Zero Node.js. 100% Pure Rust Native Speed.
 pip install rust-motion
 ```
 
-*(No FFmpeg needed for H.264 MP4 output. VP9, AV1, ProRes and GIF need a build with the optional `ffmpeg-cli` feature; the PyPI wheels are built without it.)*
+*(No FFmpeg needed or used. Built-in codecs cover H.264 MP4, RMLC lossless, and macOS VideoToolbox H.265.)*
 
 ## Quick Start
 
@@ -69,16 +69,6 @@ comp = rust_motion.Composition("HelloWorld", width=1920, height=1080, duration=1
 comp.render("output.mp4")
 comp.render_still(frame=0, output="cover.png")
 ```
-
-## Performance Comparison (vs Remotion)
-
-| Metric | Remotion (Node.js + Chromium) | **Rust Motion Python SDK** | Advantage |
-|:---|:---:|:---:|:---:|
-| **Runtime Dependencies** | Node.js, Chromium, X11, Mesa | **Pure Rust binary (FFmpeg optional)** | Zero Browser Overhead |
-| **Memory Footprint (RSS)** | 1,800 ~ 2,500 MB | **400 ~ 900 MB** | **4x ~ 6x Less RAM** |
-| **720p Render Time** | 11.04 s | **0.35 s** | **31x Faster** |
-| **1080p Shorts Render Time** | ~12.0 s | **0.39 s (230 FPS)** | **30x Faster** |
-| **AWS Lambda 10k Cost** | $4.60 | **$0.15** | **96.8% Cost Savings** |
 
 ## License
 

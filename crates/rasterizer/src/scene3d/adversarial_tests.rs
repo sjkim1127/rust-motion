@@ -1359,8 +1359,10 @@ fn huge_geometry_never_panics() {
         Scene3DCamera::perspective(Vec3::new(0.0, 300.0, 400.0), Vec3::default(), 45.0),
         Scene3DCamera::orthographic(Vec3::new(10.0, 20.0, 30.0), Vec3::default(), 40.0),
     ];
-    let mut sun = Scene3DLight::default();
-    sun.casts_shadows = true;
+    let sun = Scene3DLight {
+        casts_shadows: true,
+        ..Scene3DLight::default()
+    };
     for camera in cameras {
         for exponent in [2, 5, 9, 12, 18, 30, 36] {
             let scale = 10.0f32.powi(exponent);
@@ -1616,8 +1618,10 @@ fn lights_beyond_the_shadow_view_limit_stay_unshadowed() {
         light.casts_shadows = true;
         light
     };
-    let mut sun = Scene3DLight::default();
-    sun.casts_shadows = true;
+    let sun = Scene3DLight {
+        casts_shadows: true,
+        ..Scene3DLight::default()
+    };
     let mut scene = floor_scene(vec![small_cube()], point(-20.0));
     for light in [point(0.0), point(20.0), sun, point(40.0)] {
         scene.add_light(light);

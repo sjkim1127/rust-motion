@@ -59,7 +59,7 @@ impl GifFrameCache {
 
         // Fast path: already cached
         {
-            let guard = self.inner.read().unwrap();
+            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
             if let Some(frames) = guard.get(&key) {
                 return Ok(Arc::clone(frames));
             }
@@ -86,7 +86,10 @@ impl GifFrameCache {
         }
 
         let frames = Arc::new(frames);
-        self.inner.write().unwrap().insert(key, Arc::clone(&frames));
+        self.inner
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, Arc::clone(&frames));
         Ok(frames)
     }
 
@@ -244,5 +247,27 @@ mod tests {
                 .map(|(i, _)| i),
             None
         );
+    }
+
+    #[test]
+    fn gif_cache_recovers_from_poisoned_lock() {
+        let cache = Arc::new(GifFrameCache::new());
+        let cache_clone = Arc::clone(&cache);
+        let _ = std::thread::spawn(move || {
+            let _guard = cache_clone.inner.write().unwrap();
+            panic!("poison gif cache lock");
+        })
+        .join();
+        assert!(cache.inner.is_poisoned());
+        // A real file, so that loading gets as far as the lock.
+        let path =
+            std::env::temp_dir().join(format!("rust-motion-poisoned-{}.gif", std::process::id()));
+        image::codecs::gif::GifEncoder::new(std::fs::File::create(&path).unwrap())
+            .encode_frame(image::Frame::new(image::RgbaImage::new(2, 2)))
+            .unwrap();
+        let policy = crate::security::MediaSecurityPolicy::Permissive;
+        let frames = cache.load_frames_with_policy(path.to_str().unwrap(), &policy);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(frames.expect("frames").len(), 1);
     }
 }

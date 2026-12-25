@@ -32,9 +32,32 @@ pub(super) const FONT_SEARCH_PATHS: &[&str] = &[
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 pub(super) const FONT_SEARCH_PATHS: &[&str] = &[];
 
+enum DefaultFonts {
+    /// Built-in default font generated lazily on first text shaping/rendering
+    /// so non-text backends do not pay TTF synthesis and parsing at startup.
+    LazyBuiltIn(OnceLock<Vec<Arc<LoadedFont>>>),
+    Loaded(Vec<Arc<LoadedFont>>),
+}
+
+impl DefaultFonts {
+    fn is_loaded(&self) -> bool {
+        match self {
+            Self::LazyBuiltIn(_) => true,
+            Self::Loaded(fonts) => !fonts.is_empty(),
+        }
+    }
+
+    fn get(&self) -> &[Arc<LoadedFont>] {
+        match self {
+            Self::LazyBuiltIn(cell) => cell.get_or_init(|| vec![built_in::regular_font()]),
+            Self::Loaded(fonts) => fonts,
+        }
+    }
+}
+
 /// A loaded, ready-to-use font.
 pub struct FontCache {
-    fonts: Vec<Arc<LoadedFont>>,
+    fonts: DefaultFonts,
     path: Option<String>,
     assets: Mutex<HashMap<String, Arc<LoadedFont>>>,
     pub(super) rasterized: Mutex<HashMap<TextRasterKey, Arc<RenderedText>>>,
@@ -56,7 +79,6 @@ pub(super) struct TextRasterKey {
 
 pub(crate) struct LoadedFont {
     pub(crate) raster: FontVec,
-    pub(crate) data: Arc<Vec<u8>>,
     /// Set for fonts that Rust Motion draws itself.
     pub(super) built_in: Option<BuiltIn>,
 }
@@ -141,10 +163,9 @@ impl LoadedFont {
 
     pub(super) fn from_bytes(bytes: Vec<u8>) -> Result<Self, FontDataError> {
         let decoded = super::webfont::decode_webfont(bytes)?;
-        let raster = FontVec::try_from_vec(decoded.clone()).map_err(FontDataError::InvalidFont)?;
+        let raster = FontVec::try_from_vec(decoded).map_err(FontDataError::InvalidFont)?;
         Ok(Self {
             raster,
-            data: Arc::new(decoded),
             built_in: None,
         })
     }
@@ -254,7 +275,7 @@ impl FontCache {
                     if let Ok(font) = LoadedFont::from_bytes(bytes) {
                         tracing::debug!(font_path = %path, "Loaded system font");
                         return Self::with_default_fonts(
-                            vec![Arc::new(font)],
+                            DefaultFonts::Loaded(vec![Arc::new(font)]),
                             Some(path.to_string()),
                         );
                     }
@@ -267,7 +288,7 @@ impl FontCache {
         Self::bundled()
     }
 
-    fn with_default_fonts(fonts: Vec<Arc<LoadedFont>>, path: Option<String>) -> Self {
+    fn with_default_fonts(fonts: DefaultFonts, path: Option<String>) -> Self {
         Self {
             fonts,
             path,
@@ -346,7 +367,10 @@ impl FontCache {
             font_count = fonts.len(),
             "Loaded fonts from RUST_MOTION_FONT_PATH"
         );
-        Some(Self::with_default_fonts(fonts, Some(raw.to_string())))
+        Some(Self::with_default_fonts(
+            DefaultFonts::Loaded(fonts),
+            Some(raw.to_string()),
+        ))
     }
 
     /// Return a `FontCache` loaded with the built-in typeface.
@@ -355,16 +379,19 @@ impl FontCache {
     /// directly uses the font drawn by the binary itself. Useful for tests that
     /// need a deterministic font independent of the host machine.
     pub fn bundled() -> Self {
-        Self::with_default_fonts(vec![built_in::regular_font()], Some(BUILT_IN_FONT.into()))
+        Self::with_default_fonts(
+            DefaultFonts::LazyBuiltIn(OnceLock::new()),
+            Some(BUILT_IN_FONT.into()),
+        )
     }
 
     /// Create a FontCache with no font loaded (for tests that verify tofu-box rendering).
     pub fn headless() -> Self {
-        Self::with_default_fonts(Vec::new(), None)
+        Self::with_default_fonts(DefaultFonts::Loaded(Vec::new()), None)
     }
 
     pub fn is_loaded(&self) -> bool {
-        !self.fonts.is_empty()
+        self.fonts.is_loaded()
     }
 
     pub fn font_path(&self) -> Option<&str> {
@@ -700,7 +727,7 @@ impl FontCache {
             .map(|font| built_in::in_weight(font, weight))
             .collect();
         // A cache without default fonts draws only what `sources` can draw.
-        if !self.fonts.is_empty() && needs_hangul_font(text, &fonts) {
+        if self.fonts.is_loaded() && needs_hangul_font(text, &fonts) {
             fonts.push(built_in::hangul_font(text, &fonts, weight));
         }
         Ok(fonts)
@@ -711,11 +738,16 @@ impl FontCache {
         &self,
         sources: &[String],
     ) -> Result<Vec<Arc<LoadedFont>>, FontLoadError> {
-        let mut fonts = Vec::with_capacity(sources.len() + self.fonts.len());
+        let default_fonts = if self.fonts.is_loaded() {
+            self.fonts.get()
+        } else {
+            &[]
+        };
+        let mut fonts = Vec::with_capacity(sources.len() + default_fonts.len());
         for source in sources {
             fonts.push(self.load_asset(source)?);
         }
-        fonts.extend(self.fonts.iter().cloned());
+        fonts.extend(default_fonts.iter().cloned());
         Ok(fonts)
     }
 
@@ -999,5 +1031,23 @@ mod missing_glyph_tests {
             Err(error) => error.to_string(),
         };
         assert!(error.contains("exceeds"), "{error}");
+    }
+
+    #[test]
+    fn bundled_font_is_lazy_until_first_use() {
+        let cache = FontCache::bundled();
+        assert!(cache.is_loaded());
+        assert_eq!(cache.font_path(), Some(BUILT_IN_FONT));
+        match &cache.fonts {
+            DefaultFonts::LazyBuiltIn(cell) => assert!(cell.get().is_none()),
+            DefaultFonts::Loaded(_) => panic!("bundled font should start lazily"),
+        }
+        assert!(cache.atlas.get().is_none());
+        let fonts = cache.font_chain(&[]).expect("lazy bundled font");
+        assert_eq!(fonts.len(), 1);
+        match &cache.fonts {
+            DefaultFonts::LazyBuiltIn(cell) => assert!(cell.get().is_some()),
+            DefaultFonts::Loaded(_) => unreachable!(),
+        }
     }
 }

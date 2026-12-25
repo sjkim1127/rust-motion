@@ -88,7 +88,12 @@ impl FloatImage {
     }
 
     pub fn to_pixmap(&self) -> Pixmap {
-        let mut out = Pixmap::new(self.width, self.height).unwrap();
+        let Some(mut out) = Pixmap::new(self.width.max(1), self.height.max(1)) else {
+            return Pixmap::new(1, 1).expect("1x1 pixmap allocation");
+        };
+        if self.width == 0 || self.height == 0 {
+            return out;
+        }
         for (dst, &[r, g, b, a]) in out.pixels_mut().iter_mut().zip(self.pixels.iter()) {
             let alpha = a.clamp(0.0, 1.0);
             let out_a = (alpha * 255.0).round() as u8;
@@ -501,4 +506,15 @@ pub fn stitch_sequence(images: &[Pixmap], options: &PanoramaOptions) -> Result<P
     }
 
     Ok(current)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn float_image_to_pixmap_handles_zero_dimensions() {
+        let out = FloatImage::new(0, 0).to_pixmap();
+        assert_eq!((out.width(), out.height()), (1, 1));
+    }
 }

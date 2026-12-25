@@ -1,6 +1,6 @@
 //! Section 10 End-to-End Unified Creative Engine Milestone Test:
 //! 3D geometry + procedural HDR landscape + PBR materials + deterministic particle
-//! simulation + 2D compositing + audio synchronization + CPU/GPU rendering + zero-FFmpeg MP4 export.
+//! simulation + 2D compositing + audio synchronization + CPU/GPU rendering + built-in MP4 export.
 
 use std::sync::Arc;
 
@@ -257,7 +257,7 @@ fn unified_3d_procedural_sim_compositing_audio_mp4_e2e() {
         volume_keyframes: Vec::new(),
     };
 
-    // Pure-Rust CPU + H.264 native MP4 export (zero FFmpeg)
+    // Pure-Rust CPU + H.264 native MP4 export
     let mut cpu_pipe = PipeConfig::new(WIDTH, HEIGHT, FPS, FRAMES, &cpu_mp4_path)
         .with_codec(VideoCodec::H264)
         .with_hw_accel(HwAccel::Disabled)
@@ -306,28 +306,5 @@ fn unified_3d_procedural_sim_compositing_audio_mp4_e2e() {
 
         let metal_demux = Mp4Demuxer::open(std::fs::File::open(&metal_mp4_path).unwrap()).unwrap();
         assert_eq!(metal_demux.video_tracks()[0].samples.len(), FRAMES as usize);
-
-        #[cfg(feature = "ffmpeg-cli")]
-        if std::process::Command::new("ffprobe")
-            .arg("-version")
-            .output()
-            .is_ok_and(|o| o.status.success())
-        {
-            let out = std::process::Command::new("ffprobe")
-                .args([
-                    "-v",
-                    "error",
-                    "-show_entries",
-                    "stream=codec_type",
-                    "-of",
-                    "csv=p=0",
-                ])
-                .arg(&metal_mp4_path)
-                .output()
-                .unwrap();
-            let s = String::from_utf8_lossy(&out.stdout);
-            assert!(s.lines().any(|l| l == "video"));
-            assert!(s.lines().any(|l| l == "audio"));
-        }
     }
 }

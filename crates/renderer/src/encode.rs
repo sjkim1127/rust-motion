@@ -1,5 +1,5 @@
 //! Video encoding — stitches rendered frame PNGs into a video file with the built-in pure-Rust
-//! H.264 encoder. With the optional `ffmpeg-cli` feature an external FFmpeg is tried first.
+//! H.264 encoder.
 
 use crate::render_frames::RenderError;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ pub struct EncodeConfig {
     pub preset: String,
     /// Video codec name (e.g., `"libx264"`). The built-in encoder only produces H.264.
     pub codec: String,
-    /// Pixel format (e.g., `"yuv420p"`); only used with the `ffmpeg-cli` feature.
+    /// Pixel format (e.g., `"yuv420p"`); retained for config compatibility.
     pub pixel_format: String,
     /// Video width in pixels (optional).
     pub width: Option<u32>,
@@ -69,138 +69,15 @@ impl EncodeConfig {
     }
 }
 
-/// Constructs FFmpeg CLI argument list from an [`EncodeConfig`] (`ffmpeg-cli` feature).
-#[cfg(feature = "ffmpeg-cli")]
-pub fn build_ffmpeg_args(config: &EncodeConfig) -> Vec<String> {
-    let pattern_file = if config.frames_dir.join("frame-000000.png").exists() {
-        "frame-%06d.png"
-    } else {
-        "frame_%06d.png"
-    };
-
-    let input_pattern = config
-        .frames_dir
-        .join(pattern_file)
-        .to_string_lossy()
-        .to_string();
-
-    let mut args = vec![
-        "-y".to_string(),
-        "-framerate".to_string(),
-        config.fps.to_string(),
-        "-i".to_string(),
-        input_pattern,
-        "-c:v".to_string(),
-        config.codec.clone(),
-        "-crf".to_string(),
-        config.crf.to_string(),
-        "-preset".to_string(),
-        config.preset.clone(),
-        "-pix_fmt".to_string(),
-        config.pixel_format.clone(),
-    ];
-
-    if let (Some(w), Some(h)) = (config.width, config.height) {
-        args.push("-s".to_string());
-        args.push(format!("{w}x{h}"));
-    }
-
-    // FFmpeg converts RGB PNGs with BT.601 by default. Convert with BT.709 / limited range
-    // instead and tag the stream accordingly, matching the pure-Rust fallback encoder. Only
-    // applies to limited-range YUV outputs (`yuvj*` is full range, RGB has no matrix).
-    let bt709_yuv =
-        config.pixel_format.starts_with("yuv") && !config.pixel_format.starts_with("yuvj");
-    args.push("-vf".to_string());
-    if bt709_yuv {
-        // `setparams` is needed for the tags to reach the encoder; the `-color_*` output
-        // flags alone leave primaries/transfer unset.
-        args.push(
-            "scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=bt709:out_range=tv,\
-             setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
-                .to_string(),
-        );
-    } else {
-        args.push("scale=trunc(iw/2)*2:trunc(ih/2)*2".to_string());
-    }
-
-    if !config.movflags.is_empty() {
-        args.push("-movflags".to_string());
-        args.push(config.movflags.clone());
-    }
-
-    args.push(config.output.to_string_lossy().to_string());
-    args
-}
-
-/// Encode rendered PNG frames into a video file.
-///
-/// Without the `ffmpeg-cli` feature this always uses the built-in pure-Rust H.264 encoder and
-/// rejects any other codec with an error. With the feature it first runs
-/// `ffmpeg -y -framerate <fps> -i <frames_dir>/frame_%06d.png -c:v <codec> ...` and falls back to
-/// the built-in encoder (H.264 only) when FFmpeg is missing or fails.
+/// Encode rendered PNG frames into a video file using the built-in pure-Rust H.264 encoder.
+/// Rejects any other codec with an error.
 pub async fn encode_mp4(config: &EncodeConfig) -> Result<(), RenderError> {
     if config.codec == "pure-rust" || config.codec == "h264enc" {
         tracing::info!("Using the built-in pure-Rust H.264 encoder");
         return encode_h264_pure_rust(config);
     }
 
-    #[cfg(not(feature = "ffmpeg-cli"))]
-    {
-        fallback_encode(
-            config,
-            "this build has no FFmpeg support (optional `ffmpeg-cli` feature)",
-        )
-    }
-
-    #[cfg(feature = "ffmpeg-cli")]
-    {
-        encode_mp4_with_ffmpeg(config).await
-    }
-}
-
-#[cfg(feature = "ffmpeg-cli")]
-async fn encode_mp4_with_ffmpeg(config: &EncodeConfig) -> Result<(), RenderError> {
-    let args = build_ffmpeg_args(config);
-    let cmd_line = format!("ffmpeg {}", args.join(" "));
-
-    tracing::info!("Invoking FFmpeg CLI: {cmd_line}");
-
-    let res = tokio::process::Command::new("ffmpeg")
-        .args(&args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .await;
-
-    let output = match res {
-        Ok(out) => out,
-        Err(e) => {
-            tracing::warn!("FFmpeg not available ({e}), falling back to pure-Rust H.264 encoder");
-            return fallback_encode(config, &format!("FFmpeg not available: {e}"));
-        }
-    };
-
-    let stderr_text = String::from_utf8_lossy(&output.stderr);
-
-    if !output.status.success() {
-        tracing::warn!(
-            "FFmpeg failed ({}). Falling back to pure-Rust H.264 encoder...\nStderr:\n{}",
-            output.status,
-            stderr_text
-        );
-        return fallback_encode(config, &format!("FFmpeg failed ({})", output.status));
-    }
-
-    if !stderr_text.is_empty() {
-        tracing::info!("FFmpeg output:\n{}", stderr_text);
-    }
-    tracing::info!("Encode complete → {}", config.output.display());
-
-    if config.cleanup_after_encode {
-        cleanup_frames(&config.frames_dir)?;
-    }
-
-    Ok(())
+    fallback_encode(config, "only the built-in H.264 encoder is available")
 }
 
 /// Codec names the pure-Rust fallback can honor (it only produces H.264).
@@ -211,7 +88,7 @@ fn fallback_supports_codec(codec: &str) -> bool {
     )
 }
 
-/// Run the pure-Rust encoder after FFmpeg was unavailable, failed or not compiled in, refusing to silently
+/// Run the pure-Rust encoder for an H.264 request made under another name, refusing to silently
 /// produce a different codec than the one requested.
 fn fallback_encode(config: &EncodeConfig, reason: &str) -> Result<(), RenderError> {
     if !fallback_supports_codec(&config.codec) {
@@ -496,80 +373,6 @@ mod tests {
         0xec, 0xdf, 0x61, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
     ];
 
-    #[cfg(feature = "ffmpeg-cli")]
-    #[test]
-    fn test_build_ffmpeg_args_default() {
-        let frames_dir = PathBuf::from("/tmp/frames");
-        let output = PathBuf::from("/tmp/output.mp4");
-        let config = EncodeConfig::h264(&frames_dir, &output, 30.0);
-
-        let args = build_ffmpeg_args(&config);
-        let input_pattern = frames_dir.join("frame_%06d.png");
-        let input_pattern = input_pattern.to_string_lossy();
-        assert_eq!(
-            args,
-            vec![
-                "-y",
-                "-framerate",
-                "30",
-                "-i",
-                input_pattern.as_ref(),
-                "-c:v",
-                "libx264",
-                "-crf",
-                "18",
-                "-preset",
-                "fast",
-                "-pix_fmt",
-                "yuv420p",
-                "-vf",
-                "scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=bt709:out_range=tv,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
-                "-movflags",
-                "+faststart",
-                "/tmp/output.mp4"
-            ]
-        );
-    }
-
-    #[cfg(feature = "ffmpeg-cli")]
-    #[test]
-    fn test_build_ffmpeg_args_with_resolution() {
-        let frames_dir = PathBuf::from("/tmp/frames");
-        let output = PathBuf::from("/tmp/output.mp4");
-        let config = EncodeConfig::h264(&frames_dir, &output, 60.0)
-            .with_resolution(1920, 1080)
-            .with_preset("medium");
-
-        let args = build_ffmpeg_args(&config);
-        let input_pattern = frames_dir.join("frame_%06d.png");
-        let input_pattern = input_pattern.to_string_lossy();
-        assert_eq!(
-            args,
-            vec![
-                "-y",
-                "-framerate",
-                "60",
-                "-i",
-                input_pattern.as_ref(),
-                "-c:v",
-                "libx264",
-                "-crf",
-                "18",
-                "-preset",
-                "medium",
-                "-pix_fmt",
-                "yuv420p",
-                "-s",
-                "1920x1080",
-                "-vf",
-                "scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=bt709:out_range=tv,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
-                "-movflags",
-                "+faststart",
-                "/tmp/output.mp4"
-            ]
-        );
-    }
-
     #[test]
     fn test_cleanup_frames() {
         let temp_dir = std::env::temp_dir().join(format!(
@@ -715,7 +518,7 @@ mod tests {
         let mut config = EncodeConfig::h264(&frames_dir, &output, 30.0).with_resolution(64, 64);
         config.codec = "libx265".to_string();
 
-        assert!(fallback_encode(&config, "ffmpeg missing").is_err());
+        assert!(fallback_encode(&config, "unsupported codec").is_err());
         assert!(encode_h264_pure_rust(&config).is_err());
         assert!(!output.exists());
         let _ = fs::remove_dir_all(&temp_dir);
@@ -754,23 +557,5 @@ mod tests {
         rgba_to_yuv420(&red, &mut y, &mut u, &mut v);
         assert_eq!(y[0], 63); // 16 + 219 * 0.2126
         assert!(v[0] > 200 && u[0] < 128);
-    }
-
-    #[cfg(feature = "ffmpeg-cli")]
-    #[test]
-    fn test_build_ffmpeg_args_color_tagging_only_for_limited_range_yuv() {
-        let mk = |fmt: &str| {
-            let mut c = EncodeConfig::h264("/tmp/frames", "/tmp/o.mp4", 30.0);
-            c.pixel_format = fmt.to_string();
-            build_ffmpeg_args(&c)
-        };
-        let tagged = |args: &Vec<String>| args.iter().any(|a| a.contains("setparams="));
-        assert!(tagged(&mk("yuv420p")));
-        assert!(tagged(&mk("yuv444p")));
-        for fmt in ["yuvj420p", "rgb24", "gbrp"] {
-            let args = mk(fmt);
-            assert!(!args.iter().any(|a| a.contains("setparams=")), "{fmt}");
-            assert!(args.contains(&"scale=trunc(iw/2)*2:trunc(ih/2)*2".to_string()));
-        }
     }
 }

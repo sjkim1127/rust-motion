@@ -1,6 +1,8 @@
 //! GPU-side asset access: decoded pixels, image/video textures and the text atlas.
 
 use super::*;
+use crate::time_remap::FrameInterpolationMode;
+use crate::tiny_skia_backend::media::video_picture;
 
 impl WgpuBackend {
     pub(crate) fn gpu_pixels(
@@ -56,17 +58,10 @@ impl WgpuBackend {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         // The CPU backend resamples media with a smooth filter; nearest
         // sampling would leave hard pixel steps wherever the image is scaled.
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("image_sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        let bind_group = self.image_bind_group(&view, &sampler, "image_bg");
+        let bind_group = self.image_bind_group(&view, &self.ctx.linear_sampler, "image_bg");
         let resource = Arc::new(GpuImageResource {
             _texture: texture,
             _view: view,
-            _sampler: sampler,
             bind_group,
             width: decoded.width(),
             height: decoded.height(),
@@ -93,6 +88,56 @@ impl WgpuBackend {
         cache.bytes = cache.bytes.saturating_add(bytes);
         cache.trim_to_budget();
         Ok(resource)
+    }
+
+    /// Records the draw of a shader into a texture of its own, sampled like
+    /// an image by the passes recorded after it.
+    pub(crate) fn gpu_shader(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &str,
+        time: f32,
+        params: [f32; 4],
+        (width, height): (u32, u32),
+    ) -> Result<Arc<GpuImageResource>, RasterError> {
+        let width = width.min(self.ctx.max_texture_dimension_2d);
+        let height = height.min(self.ctx.max_texture_dimension_2d);
+        let device = &self.ctx.device;
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("shader_texture"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: RENDER_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.shader_runner.record(
+            encoder,
+            &view,
+            width,
+            height,
+            crate::shader::ShaderRenderParams {
+                time,
+                params,
+                source,
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            },
+        )?;
+        let bind_group = self.image_bind_group(&view, &self.ctx.linear_sampler, "shader_bg");
+        Ok(Arc::new(GpuImageResource {
+            _texture: texture,
+            _view: view,
+            bind_group,
+            width,
+            height,
+        }))
     }
 
     pub(crate) fn gpu_image(&self, src: &str) -> Result<Arc<GpuImageResource>, RasterError> {
@@ -244,27 +289,38 @@ impl WgpuBackend {
         &self,
         src: &str,
         time: f64,
+        interpolation: FrameInterpolationMode,
         sampling_fps: f64,
         looped: bool,
     ) -> Result<Arc<GpuImageResource>, RasterError> {
         let policy = self.fallback.security_policy();
         let decode_start = Instant::now();
-        let frame = self
-            .video_cache
-            .load_with_policy(src, time, sampling_fps, looped, policy)?;
+        let frame = video_picture(
+            &self.video_cache,
+            src,
+            time,
+            interpolation,
+            sampling_fps,
+            looped,
+            policy,
+        )?;
         self.video_decode_ns
             .fetch_add(decode_start.elapsed().as_nanos() as u64, Ordering::Relaxed);
-        let frame_index =
-            self.video_cache
-                .frame_index_for(src, time, sampling_fps, looped, policy)?;
+        // A repeated frame is one of the source's; a mixed one depends on the
+        // exact time.
+        let picture = if interpolation == FrameInterpolationMode::FrameRepeat {
+            let index =
+                self.video_cache
+                    .frame_index_for(src, time, sampling_fps, looped, policy)?;
+            index.to_string()
+        } else {
+            format!("{interpolation:?}:{looped}:{}", time.to_bits())
+        };
         // VideoFrameCache canonicalizes local paths, so the GPU cache must use
         // the same identity. Otherwise `clip.mkv` and `file:///.../clip.mkv`
         // decode to the same frame but upload duplicate GPU textures.
         let canonical = canonical_local_path_with_policy(src, policy)?;
-        let key = format!(
-            "video:{}:{sampling_fps:.6}:{frame_index}",
-            canonical.display()
-        );
+        let key = format!("video:{}:{sampling_fps:.6}:{picture}", canonical.display());
         self.gpu_pixels(&key, &frame)
     }
 

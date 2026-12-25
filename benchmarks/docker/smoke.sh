@@ -16,11 +16,9 @@ docker run --rm --platform "$PLATFORM" \
   --width 320 --height 180 --fps 30 --duration 16 \
   --codec h264 --backend native --timeout-seconds 60
 
-ffprobe -v error \
-  -select_streams v:0 \
-  -show_entries stream=codec_name,width,height,nb_frames \
-  -show_entries format=duration,size \
-  -of default=noprint_wrappers=1 "$OUTPUT"
+docker run --rm --platform "$PLATFORM" \
+  -v "$(pwd)/$OUT_DIR:/work/out" \
+  "$IMAGE" probe /work/out/hello-world.mp4
 
 test -s "$OUTPUT"
 echo "container smoke passed: $OUTPUT"

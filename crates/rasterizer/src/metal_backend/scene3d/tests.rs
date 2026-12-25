@@ -91,7 +91,7 @@ fn draw_metal(
     scene3d: &MetalScene3d,
     frame: &Scene3DFrame,
 ) -> Vec<u8> {
-    let target = executor.create_shared_texture(frame.width, frame.height, COLOR_FORMAT);
+    let target = executor.new_shared_texture(frame.width, frame.height, COLOR_FORMAT);
     let cmd = executor.queue.new_command_buffer();
     scene3d
         .encode_frame(&executor.device, cmd, &target, frame)
@@ -792,7 +792,7 @@ fn a_target_of_the_wrong_size_is_rejected() {
     let Some(executor) = executor() else {
         return;
     };
-    let target = executor.create_shared_texture(32, 32, COLOR_FORMAT);
+    let target = executor.new_shared_texture(32, 32, COLOR_FORMAT);
     let cmd = executor.queue.new_command_buffer();
     let result = executor.scene3d.encode(
         &executor.device,

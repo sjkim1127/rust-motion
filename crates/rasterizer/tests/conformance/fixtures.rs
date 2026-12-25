@@ -531,17 +531,23 @@ pub fn all() -> Vec<Fixture> {
                 ])
             }
         ),
-        fixture!("transform", "null_object_parenting", Cpu, EDGES, |f, _| {
-            scene(vec![
-                base(),
-                SceneNode::NullObject {
-                    id: Some("parent".into()),
-                    transform: Transform2D::translate(40.0 + shift(f), 24.0),
-                    opacity: 0.7,
-                    children: vec![rect(0.0, 0.0, 64.0, 64.0, Color::rgb(60, 190, 90))],
-                },
-            ])
-        }),
+        fixture!(
+            "transform",
+            "null_object_parenting",
+            Native,
+            EDGES,
+            |f, _| {
+                scene(vec![
+                    base(),
+                    SceneNode::NullObject {
+                        id: Some("parent".into()),
+                        transform: Transform2D::translate(40.0 + shift(f), 24.0),
+                        opacity: 0.7,
+                        children: vec![rect(0.0, 0.0, 64.0, 64.0, Color::rgb(60, 190, 90))],
+                    },
+                ])
+            }
+        ),
         fixture!("clipping", "rect_clip", Native, EDGES, |f, _| {
             scene(vec![
                 base(),
@@ -574,13 +580,13 @@ pub fn all() -> Vec<Fixture> {
             MaskMode::Alpha,
             f
         )),
-        fixture!("mask", "inverted_alpha_mask", Cpu, EDGES, |f, _| {
+        fixture!("mask", "inverted_alpha_mask", Native, EDGES, |f, _| {
             masked(MaskMode::AlphaInverted, f)
         }),
         fixture!("mask", "luminance_mask", Native, COLOR, |f, _| {
             masked(MaskMode::Luminance, f)
         }),
-        fixture!("mask", "track_matte", Cpu, EDGES, |f, _| {
+        fixture!("mask", "track_matte", Native, EDGES, |f, _| {
             scene(vec![
                 base(),
                 SceneNode::TrackMatte {
@@ -609,7 +615,7 @@ pub fn all() -> Vec<Fixture> {
                 ),
             ])
         }),
-        fixture!("alpha", "nested_layer_opacity", Cpu, EXACT, |f, _| {
+        fixture!("alpha", "nested_layer_opacity", Native, EXACT, |f, _| {
             scene(vec![
                 base(),
                 Layer {
@@ -639,23 +645,29 @@ pub fn all() -> Vec<Fixture> {
             BlendMode::Lighten,
             f
         )),
-        fixture!("blend", "nested_multiply_in_screen", Cpu, COLOR, |f, _| {
-            scene(vec![
-                base(),
-                Layer {
-                    blend_mode: BlendMode::Screen,
-                    ..Layer::default()
-                }
-                .wrap(vec![
-                    rect(16.0, 16.0, 128.0, 96.0, Color::rgb(90, 60, 140)),
+        fixture!(
+            "blend",
+            "nested_multiply_in_screen",
+            Native,
+            COLOR,
+            |f, _| {
+                scene(vec![
+                    base(),
                     Layer {
-                        blend_mode: BlendMode::Multiply,
+                        blend_mode: BlendMode::Screen,
                         ..Layer::default()
                     }
-                    .wrap(swatches(f)),
-                ]),
-            ])
-        }),
+                    .wrap(vec![
+                        rect(16.0, 16.0, 128.0, 96.0, Color::rgb(90, 60, 140)),
+                        Layer {
+                            blend_mode: BlendMode::Multiply,
+                            ..Layer::default()
+                        }
+                        .wrap(swatches(f)),
+                    ]),
+                ])
+            }
+        ),
         fixture!("blend", "overlay", Native, COLOR, |f, _| blended(
             BlendMode::Overlay,
             f
@@ -797,7 +809,7 @@ pub fn all() -> Vec<Fixture> {
                 f,
             )
         }),
-        fixture!("effect", "layer_shadow", Cpu, SAMPLING, |f, _| {
+        fixture!("effect", "layer_shadow", Native, SAMPLING, |f, _| {
             scene(vec![
                 base(),
                 Layer {
@@ -812,16 +824,22 @@ pub fn all() -> Vec<Fixture> {
                 .wrap(swatches(f)),
             ])
         }),
-        fixture!("effect", "chromatic_aberration", Cpu, SAMPLING, |f, _| {
-            filtered(
-                SceneFilter::ChromaticAberration {
-                    offset_x: 3.0,
-                    offset_y: 0.0,
-                    angle_rad: 0.0,
-                },
-                f,
-            )
-        }),
+        fixture!(
+            "effect",
+            "chromatic_aberration",
+            Native,
+            SAMPLING,
+            |f, _| {
+                filtered(
+                    SceneFilter::ChromaticAberration {
+                        offset_x: 3.0,
+                        offset_y: 0.0,
+                        angle_rad: 0.0,
+                    },
+                    f,
+                )
+            }
+        ),
         fixture!("image", "fit_cover", Native, SAMPLING, |f, a| image_fit(
             ImageFit::Cover,
             f,

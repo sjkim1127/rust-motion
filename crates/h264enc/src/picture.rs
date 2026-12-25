@@ -278,8 +278,52 @@ impl RefPic {
     ) {
         let xi = x as isize + (mv.x as isize >> 3);
         let yi = y as isize + (mv.y as isize >> 3);
-        let fx = (mv.x & 7) as u32;
-        let fy = (mv.y & 7) as u32;
+        let fx = (mv.x & 7) as u16;
+        let fy = (mv.y & 7) as u16;
+        if fx == 0 && fy == 0 {
+            for (p, out) in [(&self.frame.u, out_u), (&self.frame.v, out_v)] {
+                let s = p.stride;
+                let i0 = p.idx(xi, yi);
+                for r in 0..h {
+                    out[r * ostride..r * ostride + w]
+                        .copy_from_slice(&p.data[i0 + r * s..i0 + r * s + w]);
+                }
+            }
+            return;
+        }
+        if fy == 0 {
+            let w0 = 8 - fx;
+            let w1 = fx;
+            for (p, out) in [(&self.frame.u, out_u), (&self.frame.v, out_v)] {
+                let s = p.stride;
+                let i0 = p.idx(xi, yi);
+                for r in 0..h {
+                    let a = &p.data[i0 + r * s..i0 + r * s + w + 1];
+                    let o = &mut out[r * ostride..r * ostride + w];
+                    for i in 0..w {
+                        o[i] = ((w0 * a[i] as u16 + w1 * a[i + 1] as u16 + 4) >> 3) as u8;
+                    }
+                }
+            }
+            return;
+        }
+        if fx == 0 {
+            let w0 = 8 - fy;
+            let w1 = fy;
+            for (p, out) in [(&self.frame.u, out_u), (&self.frame.v, out_v)] {
+                let s = p.stride;
+                let i0 = p.idx(xi, yi);
+                for r in 0..h {
+                    let a = &p.data[i0 + r * s..i0 + r * s + w];
+                    let b = &p.data[i0 + (r + 1) * s..i0 + (r + 1) * s + w];
+                    let o = &mut out[r * ostride..r * ostride + w];
+                    for i in 0..w {
+                        o[i] = ((w0 * a[i] as u16 + w1 * b[i] as u16 + 4) >> 3) as u8;
+                    }
+                }
+            }
+            return;
+        }
         let w00 = (8 - fx) * (8 - fy);
         let w01 = fx * (8 - fy);
         let w10 = (8 - fx) * fy;
@@ -292,10 +336,10 @@ impl RefPic {
                 let b = &p.data[i0 + (r + 1) * s..i0 + (r + 1) * s + w + 1];
                 let o = &mut out[r * ostride..r * ostride + w];
                 for i in 0..w {
-                    o[i] = ((w00 * a[i] as u32
-                        + w01 * a[i + 1] as u32
-                        + w10 * b[i] as u32
-                        + w11 * b[i + 1] as u32
+                    o[i] = ((w00 * a[i] as u16
+                        + w01 * a[i + 1] as u16
+                        + w10 * b[i] as u16
+                        + w11 * b[i + 1] as u16
                         + 32)
                         >> 6) as u8;
                 }
@@ -309,5 +353,75 @@ impl RefPic {
 pub fn avg_into(dst: &mut [u8], src: &[u8]) {
     for (d, &s) in dst.iter_mut().zip(src) {
         *d = ((*d as u16 + s as u16 + 1) >> 1) as u8;
+    }
+}
+
+#[cfg(test)]
+mod mc_chroma_tests {
+    use super::*;
+
+    #[test]
+    fn mc_chroma_fast_paths_match_bilinear_reference() {
+        let mut frame = Frame::new(32, 32);
+        let mut seed = 17u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+            (seed >> 16) as u8
+        };
+        for p in [&mut frame.u, &mut frame.v] {
+            for b in &mut p.data {
+                *b = next();
+            }
+        }
+        let hpel = build_hpel(&frame.y, None);
+        let rp = RefPic {
+            frame,
+            hpel,
+            mbs: Vec::new(),
+            poc: 0,
+            id: 0,
+        };
+        let ref_chroma = |mv: Mv, w: usize, h: usize| {
+            let xi = 4isize + (mv.x as isize >> 3);
+            let yi = 4isize + (mv.y as isize >> 3);
+            let fx = (mv.x & 7) as u32;
+            let fy = (mv.y & 7) as u32;
+            let w00 = (8 - fx) * (8 - fy);
+            let w01 = fx * (8 - fy);
+            let w10 = (8 - fx) * fy;
+            let w11 = fx * fy;
+            let mut u = [0u8; 64];
+            let mut v = [0u8; 64];
+            for (p, out) in [(&rp.frame.u, &mut u), (&rp.frame.v, &mut v)] {
+                let s = p.stride;
+                let i0 = p.idx(xi, yi);
+                for r in 0..h {
+                    for i in 0..w {
+                        out[r * 8 + i] = ((w00 * p.data[i0 + r * s + i] as u32
+                            + w01 * p.data[i0 + r * s + i + 1] as u32
+                            + w10 * p.data[i0 + (r + 1) * s + i] as u32
+                            + w11 * p.data[i0 + (r + 1) * s + i + 1] as u32
+                            + 32)
+                            >> 6) as u8;
+                    }
+                }
+            }
+            (u, v)
+        };
+        for mv in [
+            Mv::new(0, 0),
+            Mv::new(8, 16),
+            Mv::new(3, 0),
+            Mv::new(0, 5),
+            Mv::new(3, 5),
+            Mv::new(-5, -3),
+        ] {
+            let mut u = [0u8; 64];
+            let mut v = [0u8; 64];
+            rp.mc_chroma(4, 4, mv, 8, 8, &mut u, &mut v, 8);
+            let (ru, rv) = ref_chroma(mv, 8, 8);
+            assert_eq!(u, ru, "U mismatch for mv=({}, {})", mv.x, mv.y);
+            assert_eq!(v, rv, "V mismatch for mv=({}, {})", mv.x, mv.y);
+        }
     }
 }

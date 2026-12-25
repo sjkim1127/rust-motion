@@ -6,7 +6,7 @@
 //! Each test:
 //!   1. Spawns `rust-motion render …` as a subprocess via `std::process::Command`
 //!   2. Asserts the process exit code
-//!   3. Inspects the produced file's byte headers and/or runs `ffprobe` for codec metadata
+//!   3. Inspects the produced file's byte headers and, where it matters, `rust-motion probe`
 
 use std::fs;
 use std::path::PathBuf;
@@ -33,18 +33,6 @@ fn tmp_dir(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("rust_motion_e2e_{}_{}", label, nanos));
     fs::create_dir_all(&dir).unwrap();
     dir
-}
-
-/// Returns `true` if `ffprobe` is available on `$PATH`. Cross-checks against FFprobe only run in
-/// the optional `ffmpeg-cli` test job; the default suite validates files with the built-in probe.
-#[allow(dead_code)]
-fn ffprobe_available() -> bool {
-    cfg!(feature = "ffmpeg-cli")
-        && Command::new("ffprobe")
-            .arg("-version")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
 }
 
 // ── Positive path tests ───────────────────────────────────────────────────────
@@ -101,13 +89,63 @@ fn e2e_hello_world_mp4() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Codecs the built-in encoder cannot produce fail with a clear error, exit code 3, and no output
-/// file. GIF, VP9, AV1 and ProRes need the optional `ffmpeg-cli` feature.
-#[cfg(not(feature = "ffmpeg-cli"))]
 #[test]
-fn e2e_unsupported_codecs_fail_clearly_without_ffmpeg_cli() {
+fn e2e_gif_render_writes_an_animation() {
+    use image::AnimationDecoder;
+
+    let dir = tmp_dir("gif");
+    let output = dir.join("out.gif");
+    let result = Command::new(cli_bin())
+        .args([
+            "render",
+            "--composition",
+            "HelloWorld",
+            "--output",
+            output.to_str().unwrap(),
+            "--width",
+            "64",
+            "--height",
+            "36",
+            "--fps",
+            "10",
+            "--duration",
+            "5",
+            "--codec",
+            "gif",
+        ])
+        .output()
+        .expect("Failed to spawn rust-motion CLI");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+
+    let file = std::io::BufReader::new(fs::File::open(&output).expect("GIF output"));
+    let frames = image::codecs::gif::GifDecoder::new(file)
+        .expect("a GIF header")
+        .into_frames()
+        .collect_frames()
+        .expect("GIF frames");
+    assert_eq!(frames[0].buffer().dimensions(), (64, 36));
+    // Identical frames share one image, so the duration is the thing to check.
+    let milliseconds: u32 = frames
+        .iter()
+        .map(|frame| {
+            let (numerator, denominator) = frame.delay().numer_denom_ms();
+            numerator / denominator
+        })
+        .sum();
+    assert_eq!(milliseconds, 500);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Codecs the built-in encoder cannot produce fail with a clear error, exit code 3, and no output
+/// file.
+#[test]
+fn e2e_unsupported_codecs_fail_clearly() {
     for (codec, file_name) in [
-        ("gif", "out.gif"),
         ("vp9", "out.webm"),
         ("av1", "out_av1.webm"),
         ("prores", "out.mov"),
@@ -141,58 +179,12 @@ fn e2e_unsupported_codecs_fail_clearly_without_ffmpeg_cli() {
             "{codec} should exit with EXIT_MISSING_DEPENDENCY: {stderr}"
         );
         assert!(
-            stderr.contains("ffmpeg-cli"),
-            "{codec} error should name the missing feature: {stderr}"
+            stderr.contains("not supported by the built-in codecs"),
+            "{codec} error should explain why the codec is unavailable: {stderr}"
         );
         assert!(!output.exists(), "{codec} left an output file behind");
         let _ = fs::remove_dir_all(&dir);
     }
-}
-
-/// Full pipeline: HelloWorld composition → GIF output (needs the `ffmpeg-cli` feature).
-/// Asserts exit code 0 and valid `GIF89a` magic header.
-#[cfg(feature = "ffmpeg-cli")]
-#[test]
-fn e2e_gif_output() {
-    let dir = tmp_dir("gif_output");
-    let output = dir.join("out.gif");
-
-    let status = Command::new(cli_bin())
-        .args([
-            "render",
-            "--composition",
-            "HelloWorld",
-            "--output",
-            output.to_str().unwrap(),
-            "--width",
-            "320",
-            "--height",
-            "180",
-            "--fps",
-            "15",
-            "--duration",
-            "15",
-            "--codec",
-            "gif",
-        ])
-        .status()
-        .expect("Failed to spawn rust-motion CLI");
-
-    assert!(
-        status.success(),
-        "rust-motion gif render exited with non-zero status: {status}"
-    );
-    assert!(output.exists(), "Output GIF was not created at {output:?}");
-
-    let bytes = fs::read(&output).unwrap();
-    assert!(bytes.len() > 6, "Output GIF is too small");
-    assert_eq!(
-        &bytes[0..6],
-        b"GIF89a",
-        "GIF file missing 'GIF89a' magic header"
-    );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Single-frame still: HelloWorld composition → PNG.
@@ -242,111 +234,6 @@ fn e2e_still_png_output() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// ffprobe metadata validation: Rendered MP4 must report:
-///   - `codec_name` = "h264"
-///   - `width` = 640, `height` = 360
-///   - at least 1 video stream
-///
-/// Compiled only with the `ffmpeg-cli` feature; skipped if `ffprobe` is not on PATH.
-#[cfg(feature = "ffmpeg-cli")]
-#[test]
-fn e2e_ffprobe_video_stream_metadata() {
-    if !ffprobe_available() {
-        eprintln!("Skipping e2e_ffprobe_video_stream_metadata: ffprobe not found on PATH");
-        return;
-    }
-
-    let dir = tmp_dir("ffprobe_meta");
-    let output = dir.join("probe.mp4");
-
-    let render_status = Command::new(cli_bin())
-        .args([
-            "render",
-            "--composition",
-            "HelloWorld",
-            "--output",
-            output.to_str().unwrap(),
-            "--width",
-            "640",
-            "--height",
-            "360",
-            "--fps",
-            "30",
-            "--duration",
-            "30",
-            "--codec",
-            "h264",
-            "--preset",
-            "ultrafast",
-            "--crf",
-            "28",
-        ])
-        .status()
-        .expect("Failed to spawn rust-motion CLI for ffprobe test");
-
-    assert!(
-        render_status.success(),
-        "rust-motion render failed before ffprobe could run: {render_status}"
-    );
-
-    let ffprobe_out = Command::new("ffprobe")
-        .args([
-            "-v",
-            "quiet",
-            "-print_format",
-            "json",
-            "-show_streams",
-            output.to_str().unwrap(),
-        ])
-        .output()
-        .expect("ffprobe command failed to execute");
-
-    assert!(
-        ffprobe_out.status.success(),
-        "ffprobe exited with error: {}",
-        String::from_utf8_lossy(&ffprobe_out.stderr)
-    );
-
-    let json_str = String::from_utf8_lossy(&ffprobe_out.stdout);
-    let probe: serde_json::Value =
-        serde_json::from_str(&json_str).expect("ffprobe output is not valid JSON");
-
-    let streams = probe["streams"]
-        .as_array()
-        .expect("ffprobe JSON missing 'streams' array");
-
-    assert!(
-        !streams.is_empty(),
-        "ffprobe found 0 streams in rendered MP4"
-    );
-
-    let video_stream = streams
-        .iter()
-        .find(|s| s["codec_type"].as_str() == Some("video"))
-        .expect("No video stream found in rendered MP4");
-
-    assert_eq!(
-        video_stream["codec_name"].as_str(),
-        Some("h264"),
-        "Expected h264 codec, got: {}",
-        video_stream["codec_name"]
-    );
-    assert_eq!(
-        video_stream["width"].as_u64(),
-        Some(640),
-        "Expected width=640, got: {}",
-        video_stream["width"]
-    );
-    assert_eq!(
-        video_stream["height"].as_u64(),
-        Some(360),
-        "Expected height=360, got: {}",
-        video_stream["height"]
-    );
-
-    let _ = fs::remove_dir_all(&dir);
-}
-
 // ── Negative path tests (must exit non-zero) ──────────────────────────────────
 
 /// Mismatched codec/extension: `--codec h264` with `.gif` output must fail validation.
@@ -384,7 +271,7 @@ fn e2e_invalid_codec_extension_fails() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Zero duration must be rejected before FFmpeg is spawned.
+/// Zero duration must be rejected before an encoder is started.
 #[test]
 fn e2e_zero_duration_fails() {
     let dir = tmp_dir("zero_duration");
@@ -485,11 +372,11 @@ fn e2e_odd_resolution_fails() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// P0/P1 verification: with an empty PATH (zero external FFmpeg/FFprobe available),
+/// P0/P1 verification: with an empty PATH (no external program available),
 /// `doctor --json` reports ok=true and `render` produces valid faststart MP4s via both
 /// explicit `--encoder native` and default `--encoder auto` fallback.
 #[test]
-fn e2e_ffmpeg_free_doctor_and_mp4_render() {
+fn e2e_doctor_and_mp4_render_need_no_external_program() {
     let doctor = Command::new(cli_bin())
         .args(["doctor", "--json"])
         .env("PATH", "")
@@ -497,14 +384,12 @@ fn e2e_ffmpeg_free_doctor_and_mp4_render() {
         .expect("Failed to spawn rust-motion doctor with empty PATH");
     assert!(
         doctor.status.success(),
-        "doctor should succeed without FFmpeg: stderr={}",
+        "doctor should succeed with an empty PATH: stderr={}",
         String::from_utf8_lossy(&doctor.stderr)
     );
     let doc_json: serde_json::Value =
         serde_json::from_slice(&doctor.stdout).expect("doctor --json must return valid JSON");
     assert_eq!(doc_json["ok"], true);
-    assert_eq!(doc_json["ffmpeg"]["available"], false);
-    assert_eq!(doc_json["ffmpeg_cli"], cfg!(feature = "ffmpeg-cli"));
     assert!(
         doc_json["native_encoders"]
             .as_array()
@@ -527,7 +412,7 @@ fn e2e_ffmpeg_free_doctor_and_mp4_render() {
         doc_json["native_encoders"]
     );
 
-    let dir = tmp_dir("ffmpeg_free_render");
+    let dir = tmp_dir("no_external_program");
     for (mode, encoder_arg) in [("auto", "auto"), ("native", "native")] {
         let output = dir.join(format!("out_{mode}.mp4"));
         let res = Command::new(cli_bin())
@@ -559,7 +444,7 @@ fn e2e_ffmpeg_free_doctor_and_mp4_render() {
             .expect("Failed to spawn rust-motion render with empty PATH");
         assert!(
             res.status.success(),
-            "FFmpeg-free render ({mode}) failed: stderr={}",
+            "render ({mode}) failed with an empty PATH: stderr={}",
             String::from_utf8_lossy(&res.stderr)
         );
         let bytes = fs::read(&output).unwrap();
@@ -567,27 +452,10 @@ fn e2e_ffmpeg_free_doctor_and_mp4_render() {
         let moov = bytes.windows(4).position(|w| w == b"moov").unwrap();
         let mdat = bytes.windows(4).position(|w| w == b"mdat").unwrap();
         assert!(moov < mdat);
+        // The `avcC` box only exists inside an H.264 sample entry.
+        assert!(bytes.windows(4).any(|w| w == b"avcC"));
 
-        if ffprobe_available() {
-            let probe = Command::new("ffprobe")
-                .args([
-                    "-v",
-                    "error",
-                    "-show_entries",
-                    "stream=codec_name,width,height,nb_frames",
-                    "-of",
-                    "default=noprint_wrappers=1",
-                ])
-                .arg(&output)
-                .output()
-                .unwrap();
-            assert!(probe.status.success());
-            let txt = String::from_utf8_lossy(&probe.stdout);
-            assert!(txt.contains("codec_name=h264"), "{txt}");
-            assert!(txt.contains("nb_frames=6"), "{txt}");
-        }
-
-        // P2 verification: probe, probe --full, and inspect succeed with empty PATH (zero ffprobe).
+        // P2 verification: probe, probe --full, and inspect succeed with an empty PATH.
         let native_probe = Command::new(cli_bin())
             .env("PATH", "")
             .args(["probe", output.to_str().unwrap()])
@@ -595,7 +463,7 @@ fn e2e_ffmpeg_free_doctor_and_mp4_render() {
             .expect("Failed to spawn rust-motion probe");
         assert!(
             native_probe.status.success(),
-            "FFprobe-free probe ({mode}) failed: stderr={}",
+            "probe ({mode}) failed with an empty PATH: stderr={}",
             String::from_utf8_lossy(&native_probe.stderr)
         );
         let probe_json: serde_json::Value =
@@ -653,11 +521,12 @@ fn e2e_ffmpeg_free_doctor_and_mp4_render() {
             .expect("Failed to spawn VideoToolbox HEVC native render with empty PATH");
         assert!(
             res.status.success(),
-            "FFmpeg-free VideoToolbox HEVC render failed: stderr={}",
+            "VideoToolbox HEVC render failed with an empty PATH: stderr={}",
             String::from_utf8_lossy(&res.stderr)
         );
         let bytes = fs::read(&vt_hevc_output).unwrap();
         assert_eq!(&bytes[4..8], b"ftyp");
+        assert!(bytes.windows(4).any(|w| w == b"hvcC"));
         assert!(bytes.windows(4).any(|w| w == b"hvc1"));
 
         let hevc_probe = Command::new(cli_bin())
@@ -671,25 +540,6 @@ fn e2e_ffmpeg_free_doctor_and_mp4_render() {
         assert_eq!(hevc_json["height"], 96);
         assert_eq!(hevc_json["fps"], 24.0);
         assert_eq!(hevc_json["duration_in_frames"], 6);
-
-        if ffprobe_available() {
-            let probe = Command::new("ffprobe")
-                .args([
-                    "-v",
-                    "error",
-                    "-show_entries",
-                    "stream=codec_name,width,height,nb_frames",
-                    "-of",
-                    "default=noprint_wrappers=1",
-                ])
-                .arg(&vt_hevc_output)
-                .output()
-                .unwrap();
-            assert!(probe.status.success());
-            let txt = String::from_utf8_lossy(&probe.stdout);
-            assert!(txt.contains("codec_name=hevc"), "{txt}");
-            assert!(txt.contains("nb_frames=6"), "{txt}");
-        }
     }
 
     #[cfg(all(target_os = "macos", feature = "metal"))]
@@ -724,7 +574,7 @@ fn e2e_ffmpeg_free_doctor_and_mp4_render() {
             .expect("Failed to spawn Metal HEVC native render with empty PATH");
         assert!(
             res.status.success(),
-            "FFmpeg-free Metal HEVC render failed: stderr={}",
+            "Metal HEVC render failed with an empty PATH: stderr={}",
             String::from_utf8_lossy(&res.stderr)
         );
         let bytes = fs::read(&metal_output).unwrap();
@@ -733,4 +583,69 @@ fn e2e_ffmpeg_free_doctor_and_mp4_render() {
     }
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// A project with one second of silence as its audio asset, and nothing else to load.
+fn project_with_audio(dir: &std::path::Path) -> PathBuf {
+    let samples = 8_000u32;
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + samples * 2).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    // PCM, one channel, 8 kHz, 16 bit.
+    wav.extend_from_slice(&[1, 0, 1, 0]);
+    wav.extend_from_slice(&8_000u32.to_le_bytes());
+    wav.extend_from_slice(&16_000u32.to_le_bytes());
+    wav.extend_from_slice(&[2, 0, 16, 0]);
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(samples * 2).to_le_bytes());
+    wav.resize(wav.len() + samples as usize * 2, 0);
+    fs::write(dir.join("silence.wav"), wav).unwrap();
+    let project = dir.join("project.json");
+    fs::write(
+        &project,
+        r#"{
+            "version": 1,
+            "composition": "HelloWorld",
+            "settings": { "width": 64, "height": 64, "fps": 10, "duration": 5 },
+            "assets": [{ "id": "music", "kind": "audio", "path": "silence.wav" }]
+        }"#,
+    )
+    .unwrap();
+    project
+}
+
+#[test]
+fn e2e_render_project_reads_media_only_inside_its_sandbox() {
+    let dir = tmp_dir("project_sandbox");
+    let elsewhere = tmp_dir("project_sandbox_elsewhere");
+    let project = project_with_audio(&dir);
+    let output = dir.join("out.mp4");
+    let render = |extra: &[&str]| {
+        Command::new(cli_bin())
+            .arg("render-project")
+            .arg(&project)
+            .arg("--output")
+            .arg(&output)
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+
+    let confined = render(&["--sandbox-root", elsewhere.to_str().unwrap()]);
+    let stderr = String::from_utf8_lossy(&confined.stderr);
+    assert!(!confined.status.success(), "{stderr}");
+    assert!(stderr.contains("sandbox"), "{stderr}");
+
+    for extra in [&[][..], &["--permissive"][..]] {
+        let result = render(extra);
+        assert!(
+            result.status.success(),
+            "{extra:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let _ = fs::remove_dir_all(dir);
+    let _ = fs::remove_dir_all(elsewhere);
 }

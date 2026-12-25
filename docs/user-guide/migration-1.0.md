@@ -22,7 +22,7 @@ Rust Motion 1.0 marks the transition from rapid experimentation to a stable, lon
   - `0`: Success (`EXIT_SUCCESS`)
   - `1`: General runtime error (`EXIT_GENERAL_ERROR`)
   - `2`: Invalid flags/arguments (`EXIT_INVALID_ARGUMENTS`)
-  - `3`: Missing dependency like FFmpeg (`EXIT_MISSING_DEPENDENCY`)
+  - `3`: Missing capability, such as Node.js or an unsupported codec (`EXIT_MISSING_DEPENDENCY`)
   - `4`: Preflight schema/script/asset validation failure (`EXIT_VALIDATION_ERROR`)
   - `5`: Timeout or cancellation (`EXIT_TIMEOUT_OR_CANCELLED`)
 

@@ -53,7 +53,7 @@ def profile_process_tree(cmd: List[str], interval_sec: float = 0.05, env: Dict[s
                 current_tree_rss += main_mem.rss
                 current_tree_vms += main_mem.vms
 
-                # Children recursively (Chromium processes, ffmpeg, etc.)
+                # Children recursively (Chromium processes, for example)
                 children = proc.children(recursive=True)
                 child_count = len(children)
                 for child in children:

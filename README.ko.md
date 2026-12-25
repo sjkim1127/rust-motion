@@ -20,8 +20,8 @@
 <p align="center">
   <a href="https://github.com/rust-motion/rust-motion/actions/workflows/ci.yml"><img src="https://github.com/rust-motion/rust-motion/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="#라이선스"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-4ec9b0?style=flat-square" alt="License" /></a>
-  <img src="https://img.shields.io/badge/version-1.3.0-6c63ff?style=flat-square" alt="Version 1.3.0" />
-  <a href="docs/specifications/stability.md"><img src="https://img.shields.io/badge/API-SemVer%201.x-22c55e?style=flat-square" alt="SemVer 1.x" /></a>
+  <img src="https://img.shields.io/badge/version-2.0.0-6c63ff?style=flat-square" alt="Version 2.0.0" />
+  <a href="docs/specifications/stability.md"><img src="https://img.shields.io/badge/API-SemVer%202.x-22c55e?style=flat-square" alt="SemVer 2.x" /></a>
 </p>
 
 <p align="center">
@@ -44,7 +44,7 @@ Rust Motion은 프레임 번호의 함수를 영상으로 바꿉니다. 웹 브�
 - **병렬입니다.** 프레임을 여러 스레드에서 동시에 래스터화하고 순서대로 인코딩합니다. 선택 사항으로 `wgpu` GPU 백엔드와 하드웨어 인코더(VideoToolbox, NVENC)를 사용할 수 있습니다.
 - **여러 프런트엔드, 하나의 엔진.** Rust, Rhai 스크립트, Python, WebAssembly가 모두 같은 `Scene` IR을 만들어 냅니다. 기존 Remotion 프로젝트는 선택적 위임 브리지를 사용합니다.
 - **기능이 풍부합니다.** 애니메이션(보간, 스프링, 이징), 전환 효과, 노이즈, 도형과 SVG 경로, 텍스트 맞춤과 레이아웃, 자막(SRT/VTT/Whisper/ASS), 오디오 DSP, 차트, 색상 도구가 이 워크스페이스의 별도 crate로 제공됩니다.
-- **에이전트 친화적인 CLI.** JSON 출력 모드, 안정적인 종료 코드, 미디어 에셋용 샌드박스, `validate` / `inspect` / `doctor` 명령을 제공합니다. [CLI & Agent Reference](docs/user-guide/cli.md)를 참고하세요.
+- **에이전트 친화적인 CLI.** JSON 출력 모드, 안정적인 종료 코드, 미디어 에셋용 샌드박스, `validate` / `inspect` / `doctor` 명령을 제공합니다. [CLI & Agent Reference](docs/user-guide/cli.md)를 참고하세요. `rust-motion skill install`을 실행하면 코딩 에이전트가 사용법을 익힙니다.
 
 ### Remotion과의 비교
 
@@ -55,16 +55,48 @@ Rust Motion은 Remotion을 그대로 대체하는 제품이 아닙니다. 두 �
 | 렌더링 | React가 DOM을 렌더링하고 헤드리스 Chromium이 프레임을 캡처 | 씬 그래프를 네이티브로 래스터화(CPU, 선택적으로 GPU) |
 | 그릴 수 있는 것 | 브라우저가 그릴 수 있는 모든 것: 전체 CSS, SVG, Canvas, 웹 폰트, React 라이브러리 | Scene IR이 지원하는 것: 도형, 경로, 텍스트, 이미지, 비디오, 레이어, 필터, 블렌드 모드, Flexbox/Grid 레이아웃 |
 | 작성 방식 | TSX / React 컴포넌트 | Rust, Rhai, Python 또는 WebAssembly. 기존 Remotion 프로젝트는 선택적 위임 브리지로 실행 |
-| 런타임 규모 | Node + Chromium | 네이티브 바이너리 하나(FFmpeg는 선택적 추가 포맷용) |
+| 런타임 규모 | Node + Chromium | 네이티브 바이너리 하나 |
 | 생태계 | 큼(Studio, Lambda, 템플릿, 커뮤니티) | 아직 젊고 작음 |
 
 임의의 웹 콘텐츠나 React 생태계가 필요하다면 Remotion을 선택하세요. 장면을 Rust Motion의 씬 그래프로 표현할 수 있고, 메모리, 시작 시간, 결정성, 한 머신에서 여러 렌더링을 돌리는 것이 중요하다면 Rust Motion을 선택하세요. 기존 Remotion 프로젝트는 선택적 [Remotion 호환 브리지](docs/user-guide/remotion-compat.md)로 거의 그대로 실행할 수 있으며, 이 모드에서만 Node.js와 Chromium을 사용합니다. 무엇을 측정했고 무엇을 측정하지 않았는지는 [벤치마크](#벤치마크)를 참고하세요.
 
 ---
 
+## 갤러리
+
+### 지금 Rust Motion으로 만든 작품
+
+<p align="center">
+  <img src="./assets/luna-moth-collage.jpg" alt="부채꼴 무늬 하늘과 꽃밭 사이, 돌 아치 위에 날개에 눈이 있는 달나방이 떠 있는 콜라주" width="480" />
+</p>
+
+WGSL 셰이더를 담은 Rhai 스크립트 하나([`examples/luna-moth-collage.rhai`](examples/luna-moth-collage.rhai))로 만들었으며, 이미지 파일은 쓰지 않습니다. 셰이더는 GPU에서만 실행되므로 `--backend gpu`가 필요합니다. 이 저장소를 체크아웃한 디렉터리에서 실행하세요.
+
+```bash
+cargo run --release -p rust-motion-cli --features gpu -- render \
+  --script examples/luna-moth-collage.rhai --backend gpu \
+  --width 1080 --height 1350 --fps 30 --duration 120 -o luna-moth.mp4
+```
+
+결과물은 1080x1350 크기의 4초짜리 영상이며, 위 이미지는 첫 프레임을 축소한 것입니다.
+
+### 실험적 3D 목표 이미지
+
+아래 이미지는 앞으로의 3D 작업이 목표로 삼는 이미지입니다. [`examples/3d-art`](examples/3d-art)의 프로토타입 렌더러가 렌더링한 것이며 **아직 Rust Motion 엔진이 렌더링한 것이 아닙니다**. 이미지, 텍스처, 메시 파일은 쓰지 않습니다.
+
+| 하트 | 퀼링 | 젤리 |
+|---|---|---|
+| ![줄지어 놓인 윤기 나는 입체 하트](assets/3d-art/hearts.jpg) | ![돌돌 말린 종이 코일과 리본](assets/3d-art/quill.jpg) | ![체리를 올린 무지갯빛 젤리 돔](assets/3d-art/jelly.jpg) |
+| **유리** | **꽃 뭉치** | **장난감 생물** |
+| ![공중에 떠 있는 투명한 유리 도형](assets/3d-art/glass.jpg) | ![윤기 나는 장난감 꽃과 블록 뭉치](assets/3d-art/flower-cluster.jpg) | ![막대사탕을 든 작은 장난감 생물](assets/3d-art/toy-creature.jpg) |
+
+각 프로젝트 실행 방법: [하트와 퀼링](examples/3d-art/hearts-quill/README.md), [젤리와 유리](examples/3d-art/jelly-glass/README.md), [꽃 뭉치와 장난감 생물](examples/3d-art/toys/README.md).
+
+---
+
 ## 상태
 
-Rust Motion은 [SemVer 1.x](docs/specifications/stability.md)를 따릅니다.
+Rust Motion은 [SemVer 2.x](docs/specifications/stability.md)를 따릅니다.
 
 **안정(Stable):** `Scene` / `SceneNode` 타입, `SceneEmitter`와 시간 컨테이너(`SceneSequence`, `SceneSeries`, `SceneLoop`, `SceneTransitionSeries`), 프로젝트 스키마, 렌더러 API, CLI 명령 `render`, `render-project`, `validate`, `inspect`, `doctor`, `probe`, `serve`, 그리고 Python 바인딩.
 
@@ -78,7 +110,7 @@ Rust Motion은 [SemVer 1.x](docs/specifications/stability.md)를 따릅니다.
 
 ## 설치
 
-FFmpeg나 FFprobe는 필요 없습니다. H.264 비디오(AAC 오디오 포함)는 내장 코드로 인코딩되며, H.264 및 HEVC MP4 파일도 내장 코드로 디코딩됩니다(progressive 8-bit 4:2:0 H.264; 제한 사항은 [코덱 및 컨테이너 지원](docs/user-guide/media-support.md) 참고). 무손실 RGBA8 RMLC 출력(`--codec lossless`, `.rmlc`)도 내장되어 있으며, 외부 플레이어는 아직 읽지 못합니다. 재생은 [RMLC v1 명세](docs/specifications/rmlc-v1.md)를 바탕으로 한 업스트림 FFmpeg 디먹서/디코더로 계획되어 있습니다. VP9, AV1, ProRes, GIF, WebM/MKV 및 macOS 외 플랫폼의 H.265 출력에는 선택 기능 `ffmpeg-cli`를 켜서 빌드한 바이너리와 `PATH`상의 FFmpeg가 필요하며, 이 기능이 없으면 이를 알리는 오류로 실패합니다. [코덱 및 컨테이너 지원](docs/user-guide/media-support.md)을 참고하고 `rust-motion doctor`로 환경을 확인하세요.
+외부 미디어 도구는 필요하지 않으며 사용되지 않습니다. H.264 비디오(AAC 오디오 포함)는 내장 코드로 인코딩되며, H.264 및 HEVC MP4 파일도 내장 코드로 디코딩됩니다(progressive 8-bit 4:2:0 H.264; 제한 사항은 [코덱 및 컨테이너 지원](docs/user-guide/media-support.md) 참고). 애니메이션 GIF 출력(`--codec gif`, `.gif`)과 무손실 RGBA8 RMLC 출력(`--codec lossless`, `.rmlc`)도 내장되어 있습니다. 외부 플레이어는 RMLC를 읽지 못하며, 형식은 [RMLC v1 명세](docs/specifications/rmlc-v1.md)에 기술되어 있습니다. VP9, AV1, ProRes 출력, WebM/MKV 컨테이너 및 macOS 외 플랫폼의 H.265 출력은 지원되지 않습니다. [코덱 및 컨테이너 지원](docs/user-guide/media-support.md)을 참고하고 `rust-motion doctor`로 환경을 확인하세요.
 
 ### CLI
 
@@ -92,8 +124,6 @@ cargo install --locked rust-motion-cli
 # Homebrew (macOS, Linux x86-64)
 brew install rust-motion/tap/rust-motion
 ```
-
-> **1.3.0에는 아직 없습니다:** `--codec lossless`, `rust-motion remotion`, `rust-motion vector`, 폰트 폴백 목록은 `main`에 있으며 다음 릴리스에 포함됩니다. 지금 쓰려면 소스에서 빌드하세요: `cargo install --locked --git https://github.com/rust-motion/rust-motion rust-motion-cli`.
 
 ### 라이브러리
 
@@ -315,7 +345,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
                                      ▼  ordered frames
  ┌────────────────────────────────────────────────────────────────────────┐
  │ Encoder: built-in pure-Rust H.264 + MP4 (VideoToolbox H.264/HEVC on    │
- │ macOS); optional `ffmpeg-cli` feature: FFmpeg for VP9/AV1/ProRes/GIF   │
+ │ macOS), animated GIF (.gif) and RMLC lossless (.rmlc)                  │
  │ Stills: PNG, JPEG, WebP                                                │
  └────────────────────────────────────────────────────────────────────────┘
 ```
@@ -340,7 +370,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 | [`rust-motion-media`](crates/media) | 미디어 프로빙, 샘플 추출, 오디오 시각화 |
 | [`rust-motion-audio-dsp`](crates/audio-dsp) | 오디오 이펙트와 다이내믹스 |
 | [`rust-motion-charts`](crates/charts) | 애니메이션 막대, 선, 원형 차트 |
-| [`rust-motion-renderer`](crates/renderer) | 프레임을 영상으로 인코딩(순수 Rust H.264, 선택적 FFmpeg), 정적 서버 |
+| [`rust-motion-renderer`](crates/renderer) | 프레임을 영상으로 인코딩(순수 Rust H.264), 정적 서버 |
 | [`rust-motion-h264enc`](crates/h264enc) / [`h264dec`](crates/h264dec) / [`hevc`](crates/hevc) | 순수 Rust H.264 인코더. H.264 및 HEVC 디코더 |
 | [`rust-motion-aacenc`](crates/aacenc) | MP4 오디오용 순수 Rust AAC-LC 인코더 |
 | [`rust-motion-project`](crates/project) | `.rust_motion.json` 프로젝트 스키마([형식](docs/specifications/project-format.md)) |
@@ -353,17 +383,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
 
 ## 벤치마크
 
-측정 결과는 [`benchmarks/`](benchmarks/)에 있으며 그곳의 스크립트로 재현할 수 있습니다. 여기에는 실제로 측정한 값만 인용합니다. 방법론과 주의 사항(Apple Silicon, macOS)은 [`BATTLE_REPORT.md`](benchmarks/BATTLE_REPORT.md)를 참고하세요.
-
-| 워크로드 | Remotion | Rust Motion |
-|---|---|---|
-| 720p 스프링 씬, 4 워커/스레드 — GitHub 호스팅 `ubuntu-24.04`(4 vCPU), Remotion 4.0.547 | 16.949 s | 1.288 s (≈13.16배 빠름, 5회 쌍 실행의 중앙값) |
-| 720p 스프링 씬, 4 워커/스레드 — Apple M4 Pro, Remotion 4.0.495 (이전 측정) | 11.041 s | 2.192 s (≈5.04배 빠름, 3회 쌍 실행의 중앙값) |
-| 720p 스프링 씬 — 최대 RSS | 측정하지 않음 | 143.84 MB |
-| 1080p 텍스트/VFX 씬(180프레임) — 렌더링 시간 | 측정하지 않음 | 9.683 s (≈18.6 FPS) |
-| 1080p 텍스트/VFX 씬 — 최대 RSS | 측정하지 않음 | 277.77 MB |
-
-처음 두 행은 같은 워크로드(사각형 32개, 워밍업 후 렌더링과 인코딩)이며, 비율은 머신과 Remotion 버전에 크게 좌우되므로 일반적인 속도 향상 주장이 아니라 참고용으로 받아들이세요. 첫 번째 행은 **Benchmark** 워크플로로 재현할 수 있습니다. 보고서의 서버리스 비용 수치는 가정한 입력에서 나온 모델 출력이지 측정값이 아닙니다. 실제 Remotion 구현과 비교한 스프링 커널 마이크로 벤치마크는 [`benchmarks/README.md`](benchmarks/README.md)에 있습니다.
+각 crate에는 마이크로 벤치마크(`cargo bench -p <crate> --bench micro`)가 있고, **Benchmark** 워크플로는 변경 전후의 `gpu_profile` 시간을 비교합니다. 성능 노트는 [`docs/performance/`](docs/performance/)에, 이전의 측정 스크립트는 [`benchmarks/`](benchmarks/)에 있습니다. 여기에 실었던 Remotion 비교 수치는 이를 만든 FFmpeg 기반 스크립트와 함께 삭제했습니다.
 
 ---
 

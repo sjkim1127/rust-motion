@@ -36,7 +36,7 @@ All invocations return stable, predictable exit codes:
 | **0** | `EXIT_SUCCESS` | Command completed successfully. | Proceed to next task. |
 | **1** | `EXIT_GENERAL_ERROR` | Unhandled error during execution. | Inspect error message in log/JSON. |
 | **2** | `EXIT_INVALID_ARGUMENTS`| Flag, option, or argument parse failure. | Correct command flags according to `--help`. |
-| **3** | `EXIT_MISSING_DEPENDENCY`| A required capability is missing (an optional tool such as Node, or a codec or container that needs a build with the `ffmpeg-cli` feature and FFmpeg). | Use a supported codec (see [media support](media-support.md)), install the tool, or rebuild with `--features ffmpeg-cli`. |
+| **3** | `EXIT_MISSING_DEPENDENCY`| A required capability is missing (an optional tool such as Node, or an unsupported codec/container). | Use a supported built-in codec (see [media support](media-support.md)) or install the required tool. |
 | **4** | `EXIT_VALIDATION_ERROR` | Preflight schema, script, or asset validation error. | Fix asset paths or schema errors reported in JSON details. |
 | **5** | `EXIT_TIMEOUT_OR_CANCELLED`| Execution exceeded `--timeout-seconds` or was cancelled. | Increase timeout or adjust complexity. |
 
@@ -55,7 +55,7 @@ All structured outputs and error payloads conform to valid JSON schemas.
 ## 3. Subcommands
 
 ### 3.1 `doctor`
-Inspects the host environment, optional tools (`node`; `ffmpeg` and `ffprobe` only in builds with the `ffmpeg-cli` feature, otherwise they are never run), temp directory permissions, hardware acceleration, and supported codecs. The JSON report has an `ffmpeg_cli` boolean that says whether the build includes that feature.
+Inspects the host environment, optional `node` runtime, temp directory permissions, hardware acceleration, and supported codecs.
 
 ```bash
 rust-motion doctor [--json]
@@ -119,7 +119,7 @@ rust-motion render [OPTIONS]
   - `--props <PATH>`: JSON props file.
 - **Output**:
   - `-o, --output <PATH>`: Output media path (default: `out.mp4`).
-  - `--codec <CODEC>`: `h264`, `hevc`, `vp9`, `av1`, `prores`, `gif`, `lossless` (alias `rmlc`, writes `.rmlc`), `png`, `jpeg`, `webp`.
+  - `--codec <CODEC>`: `h264`, `hevc`, `vp9`, `av1`, `prores`, `gif` (looping animation, at most 50 fps), `lossless` (alias `rmlc`, writes `.rmlc`), `png`, `jpeg`, `webp`. See [media support](media-support.md) for which of these the built-in encoders write.
   - `--backend <BACKEND>`: `native` (default), `gpu`, `browser`.
 - **Dimensions & Timing**:
   - `--width <U32>` (default: 1920)
@@ -133,7 +133,7 @@ rust-motion render [OPTIONS]
   - `--concurrency <N>`: Worker thread count (default: CPU cores)
   - `--crf <U32>`: Quality CRF (default: 18)
   - `--preset <NAME>`: Encoder preset (default: "fast")
-  - `--encoder <MODE>`: `auto`, `native` (built-in encoder) or `ffmpeg` (needs the `ffmpeg-cli` feature)
+  - `--encoder <MODE>`: `auto` or `native` (both use the built-in encoder)
   - `--hw-accel <MODE>`: `auto`, `none`, `videotoolbox`, `vaapi`, `nvenc`, `qsv`, `d3d11va`
   - `--timeout-seconds <SECS>`: Abort render after timeout
   - `--profile`: Output telemetry and pipeline stage timings table
@@ -211,10 +211,38 @@ See [VEX vector IR](vector-ir.md) and the [VEX v1 specification](../specificatio
 ---
 
 ### 3.10 `font`
-Writes the built-in typeface to a TrueType file, in any weight from 100 to 900 and any width from 60 to 140 percent. The file has Latin, Greek, Cyrillic, Hangul and common symbols and can be installed or used in other programs. Rendering does not need it; scripts choose a style with [`weight` and `typeface`](rhai.md#weight-and-width).
+`font build` writes the built-in typeface to a TrueType file, in any weight from 100 to 900 and any width from 60 to 140 percent. The file has Latin, Greek, Cyrillic, Hangul and common symbols and can be installed or used in other programs. Rendering does not need it; scripts choose a style with [`weight` and `typeface`](rhai.md#weight-and-width).
 
 ```bash
 rust-motion font build --weight 700 --width 90 --name "My Font" --output MyFont.ttf
 ```
 
 With `--json`, the result has `output`, `name`, `weight`, `width` and `bytes`.
+
+`font convert` turns a `.ttf`, `.otf`, `.ttc`, `.otc`, `.woff` or `.woff2` file into a TrueType file, and can keep only the characters that a video needs. A 55 MB Korean system font reduced to a short text takes about 170 KB, small enough to keep next to a script.
+
+```bash
+rust-motion font convert input.otf --output MyFont.ttf
+rust-motion font convert input.ttc --face 2 --text "안녕하세요" --output MyFont.ttf
+rust-motion font convert input.woff2 --text-file video.rhai --text-file props.json --output MyFont.ttf
+```
+
+- `--text` and `--text-file` keep the characters in a text or in UTF-8 files, together with their kerning and ligatures. The command compares the text in both fonts and fails if it would look different. Characters that the font does not have are listed.
+- `--face` chooses a font of a collection, counted from 0. The output lists the fonts of the collection.
+- CFF outlines (most `.otf` files) become TrueType outlines that differ by about 1/2000 of the font size.
+- A variable font that is reduced or has CFF outlines keeps only its default style. Fonts that have only pictures, such as emoji fonts, are errors.
+
+Make sure that the licence of the font allows converting it. A note appears if the font is marked as not to be embedded. With `--json`, the result has `output`, `name`, `face`, `faces` (names), `characters` (count), `missing`, `embedding`, `input_bytes` and `bytes`.
+
+---
+
+### 3.11 `skill`
+Teaches coding agents to make videos with this command. The skill is a Markdown file with a workflow, a complete script, the drawing functions and common errors, and it matches the installed version.
+
+```bash
+rust-motion skill install                        # .claude/skills/rust-motion/SKILL.md
+rust-motion skill install --dir .agents/skills   # for agents that read another folder
+rust-motion skill show                           # print it
+```
+
+`install` does nothing if the same skill is there, and needs `--force` to replace a different one. Run it again after updating `rust-motion`.

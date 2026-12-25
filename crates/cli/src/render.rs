@@ -14,6 +14,7 @@ use crate::composition::{
 use crate::composition_shim::{
     uses_project_timeline, BrowserComposition, ProjectTimelineComposition,
 };
+use crate::gpu_retry::{cpu_retry_reason, remaining_timeout};
 use crate::validate::{
     validate_composition_source, validate_render_options, validate_render_params_for_codec,
 };
@@ -212,6 +213,40 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
     time_events: TimeEventSchedule,
     control: rust_motion_rasterizer::RenderControl,
 ) -> anyhow::Result<()> {
+    let started = std::time::Instant::now();
+    let outcome = render_request(
+        request,
+        registry,
+        time_events.clone(),
+        control.clone(),
+        None,
+    )
+    .await;
+    let retry = outcome
+        .as_ref()
+        .err()
+        .and_then(|error| cpu_retry_reason(request.backend, control.strict_gpu(), error));
+    let Some(reason) = retry else {
+        return outcome;
+    };
+    // The failed attempt wrote to a temporary file, so nothing is left to remove.
+    eprintln!("rust-motion: {reason}");
+    let control = match remaining_timeout(request.timeout_seconds, started.elapsed()) {
+        Some(left) => control.with_timeout(left),
+        None => control,
+    };
+    render_request(request, registry, time_events, control, Some(reason)).await
+}
+
+/// One attempt at a render. `gpu_failure` is why an earlier attempt on the GPU
+/// failed; with it, `--backend auto` stays on the native backend.
+async fn render_request(
+    request: &RenderRequest,
+    registry: &CompositionRegistry,
+    time_events: TimeEventSchedule,
+    control: rust_motion_rasterizer::RenderControl,
+    gpu_failure: Option<String>,
+) -> anyhow::Result<()> {
     let render_started = std::time::Instant::now();
     validate_composition_source(request.composition.as_deref(), request.script.as_ref())?;
     validate_render_params_for_codec(
@@ -272,10 +307,12 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
     // would render, and says so when it settles for the CPU instead. An explicit
     // `--backend gpu` never degrades silently: it fails if no adapter works.
     #[cfg(feature = "gpu")]
-    let (effective_backend, backend_fallback_reason, mut preinit_gpu) =
-        prefer_gpu(request.backend, effective_backend);
+    let (effective_backend, backend_fallback_reason, mut preinit_gpu) = match gpu_failure {
+        Some(reason) => (effective_backend, Some(reason), None),
+        None => prefer_gpu(request.backend, effective_backend),
+    };
     #[cfg(not(feature = "gpu"))]
-    let backend_fallback_reason: Option<String> = None;
+    let backend_fallback_reason: Option<String> = gpu_failure;
 
     if control.strict_gpu() && effective_backend != RenderBackend::Gpu {
         let why = backend_fallback_reason
@@ -341,7 +378,7 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
 
     let prepared = composition.prepare_with_time_events(&props, context, time_events.clone())?;
 
-    // Validate the first frame before starting FFmpeg. Dynamic compositions
+    // Validate the first frame before starting the encoder. Dynamic compositions
     // therefore report syntax, type, and API errors without creating an output.
     let first_scene = prepared.render(0)?;
     let mut audio_tracks = match prepared.audio_tracks()? {
@@ -350,7 +387,7 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
             && request.codec.still_format().is_none()
             && request.codec != RenderCodec::Gif =>
         {
-            // FFmpeg's input layout is fixed before frame rendering starts, so
+            // The output's track layout is fixed before frame rendering starts, so
             // legacy scene-derived audio must be collected across the timeline.
             // Lossless output has no audio track, so any collected track makes it
             // fail with an error instead of dropping the audio silently.
@@ -364,6 +401,12 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
         }
         None => first_scene.audio_tracks(),
     };
+    // A GIF has no sound, like a still, so a composition with music can still be rendered to
+    // one. An explicit `--audio` has already been refused by the request validation.
+    if request.codec == RenderCodec::Gif && !audio_tracks.is_empty() {
+        tracing::warn!("GIF has no audio; the composition's audio tracks are left out");
+        audio_tracks.clear();
+    }
     audio_tracks.extend(
         request.audio.iter().map(|path| {
             rust_motion_rasterizer::AudioTrack::new(path.to_string_lossy().into_owned())
@@ -568,8 +611,15 @@ async fn execute_render_command_with_registry_and_time_events_and_control(
                 #[cfg(all(target_os = "macos", feature = "metal"))]
                 if request.codec.still_format().is_none() && !control.strict_gpu() {
                     let video_codec = request.codec.video_codec().expect("video codec validated");
-                    let use_metal_zero_copy = request.hw_accel
-                        == rust_motion_rasterizer::HwAccel::VideoToolbox
+                    let first_scene_metal_native = first_scene_cache
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .as_ref()
+                        .is_some_and(
+                            rust_motion_rasterizer::MetalComputeExecutor::supports_native_scene,
+                        );
+                    let use_metal_zero_copy = first_scene_metal_native
+                        && request.hw_accel == rust_motion_rasterizer::HwAccel::VideoToolbox
                         && matches!(
                             video_codec,
                             rust_motion_rasterizer::VideoCodec::H264

@@ -97,7 +97,7 @@ fn failed_render_preserves_existing_output() {
 }
 
 #[test]
-fn native_h264_streaming_pipe_renders_valid_faststart_mp4_without_ffmpeg() {
+fn native_h264_streaming_pipe_renders_valid_faststart_mp4() {
     let temp = unique_temp_dir("native_h264_mp4");
     std::fs::create_dir_all(&temp).unwrap();
     let output = temp.join("native.mp4");
@@ -146,42 +146,6 @@ fn native_h264_streaming_pipe_renders_valid_faststart_mp4_without_ffmpeg() {
     assert!(bytes.windows(4).any(|w| w == b"colr"));
     assert!(bytes.windows(4).any(|w| w == b"nclx"));
     assert!(bytes.windows(4).any(|w| w == b"avcC"));
-
-    #[cfg(feature = "ffmpeg-cli")]
-    if ffmpeg_available() {
-        let probe = Command::new("ffprobe")
-            .args([
-                "-v",
-                "error",
-                "-show_entries",
-                "stream=codec_name,width,height,nb_frames,color_primaries",
-                "-of",
-                "default=noprint_wrappers=1",
-            ])
-            .arg(&output)
-            .output()
-            .unwrap();
-        assert!(probe.status.success());
-        let probe_text = String::from_utf8_lossy(&probe.stdout);
-        assert!(probe_text.contains("codec_name=h264"), "{probe_text}");
-        assert!(probe_text.contains("width=160"), "{probe_text}");
-        assert!(probe_text.contains("height=96"), "{probe_text}");
-        assert!(probe_text.contains("nb_frames=12"), "{probe_text}");
-        assert!(probe_text.contains("color_primaries=bt709"), "{probe_text}");
-
-        let decode = Command::new("ffmpeg")
-            .args(["-v", "error", "-i"])
-            .arg(&output)
-            .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
-            .output()
-            .unwrap();
-        assert!(
-            decode.status.success(),
-            "ffmpeg decode failed: {}",
-            String::from_utf8_lossy(&decode.stderr)
-        );
-        assert_eq!(decode.stdout.len(), 12 * 160 * 96 * 3);
-    }
 
     std::fs::remove_dir_all(temp).unwrap();
 }
@@ -242,7 +206,7 @@ fn native_h264_respects_cancellation_and_rejects_unsupported_inputs() {
 }
 
 #[test]
-fn native_mp4_mixes_and_encodes_audio_tracks_without_ffmpeg() {
+fn native_mp4_mixes_and_encodes_audio_tracks() {
     let temp = unique_temp_dir("native_av_mux");
     std::fs::create_dir_all(&temp).unwrap();
 
@@ -277,33 +241,6 @@ fn native_mp4_mixes_and_encodes_audio_tracks_without_ffmpeg() {
     // Decode the muxed AAC with the pure-Rust symphonia decoder: the mix must be audible.
     let rms = decode_mp4_audio_rms(&out_mp4);
     assert!(rms > 0.05, "expected audible mixed audio, RMS = {rms}");
-
-    #[cfg(feature = "ffmpeg-cli")]
-    if ffmpeg_available() {
-        let dec = Command::new("ffmpeg")
-            .args(["-v", "error", "-i"])
-            .arg(&out_mp4)
-            .args(["-vn", "-f", "f32le", "-acodec", "pcm_f32le", "-"])
-            .output()
-            .unwrap();
-        assert!(
-            dec.status.success(),
-            "ffmpeg failed to decode native MP4 AAC track: {}",
-            String::from_utf8_lossy(&dec.stderr)
-        );
-        let rms: f64 = dec
-            .stdout
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|b| {
-                let s = f64::from(f32::from_le_bytes(*b));
-                s * s
-            })
-            .sum::<f64>()
-            / ((dec.stdout.len() / 4).max(1) as f64);
-        assert!(rms.sqrt() > 0.05, "expected audible mixed audio RMS > 0.05");
-    }
 
     std::fs::remove_dir_all(temp).unwrap();
 }

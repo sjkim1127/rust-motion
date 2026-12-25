@@ -3,7 +3,9 @@
 //! The differential fixtures compare against the CPU backend, so a bug shared by
 //! both sides would pass them. These cases do not depend on any renderer.
 
-use rust_motion_rasterizer::{BlendMode, Color, GradientStop, Scene, SceneFilter, SceneNode};
+use rust_motion_rasterizer::{
+    BlendMode, Color, GradientStop, Scene, SceneFilter, SceneNode, Transform2D,
+};
 
 use crate::fixtures::{background, rect, Layer, HEIGHT, WIDTH};
 
@@ -57,6 +59,29 @@ fn filter(name: &'static str, filter: SceneFilter, inside: [u8; 4]) -> Golden {
     over_dst(name, node, inside, 1)
 }
 
+fn group(transform: Transform2D, child: SceneNode) -> SceneNode {
+    SceneNode::Group {
+        transform,
+        opacity: 1.0,
+        children: vec![child],
+    }
+}
+
+/// `node` over DST, with SRC expected at `inside` and DST at `outside`.
+fn placed(name: &'static str, node: SceneNode, inside: (u32, u32), outside: (u32, u32)) -> Golden {
+    Golden {
+        name,
+        scene: Scene {
+            nodes: vec![background(DST), node],
+        },
+        probes: vec![
+            (inside.0, inside.1, [SRC.r, SRC.g, SRC.b, 255]),
+            (outside.0, outside.1, [DST.r, DST.g, DST.b, 255]),
+        ],
+        tolerance: 0,
+    }
+}
+
 pub fn all() -> Vec<Golden> {
     // Half of SRC plus half of DST, with alpha 128/255 for the color case.
     let half = [150, 150, 140, 255];
@@ -93,6 +118,42 @@ pub fn all() -> Vec<Golden> {
             "brightness_half",
             SceneFilter::Brightness { amount: 0.5 },
             [100, 50, 20, 255],
+        ),
+        // (0..16, 0..16) * 2 + (32, 16) = (32..64, 16..48)
+        placed(
+            "group_scales_then_moves",
+            group(
+                Transform2D::translate(32.0, 16.0).with_scale_uniform(2.0),
+                rect(0.0, 0.0, 16.0, 16.0, SRC),
+            ),
+            (40, 24),
+            (80, 56),
+        ),
+        // (0..10, 0..20) * (4, 1) = (0..40, 0..20), turned by 90 degrees = (-20..0, 0..40),
+        // + (100, 20) = (80..100, 20..60)
+        placed(
+            "group_scales_then_turns_then_moves",
+            group(
+                Transform2D::translate(100.0, 20.0)
+                    .with_scale(4.0, 1.0)
+                    .with_rotate(90.0),
+                rect(0.0, 0.0, 10.0, 20.0, SRC),
+            ),
+            (90, 50),
+            (110, 30),
+        ),
+        // The inner group gives (10..30, 0..20); the outer one * 2 + (20, 20) = (40..80, 20..60)
+        placed(
+            "nested_groups_apply_the_inner_transform_first",
+            group(
+                Transform2D::translate(20.0, 20.0).with_scale_uniform(2.0),
+                group(
+                    Transform2D::translate(10.0, 0.0),
+                    rect(0.0, 0.0, 20.0, 20.0, SRC),
+                ),
+            ),
+            (75, 30),
+            (35, 30),
         ),
         // Stops interpolate in sRGB, so the middle of black to white is mid gray.
         Golden {

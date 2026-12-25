@@ -6,10 +6,12 @@
 //! with premultiplied sRGB alpha blending — zero CPU pixmap allocation and zero
 //! texture upload.
 
+use std::sync::Mutex;
+
 use metal::{
-    CommandBufferRef, Device, MTLLoadAction, MTLPixelFormat, MTLPrimitiveType, MTLResourceOptions,
-    MTLStoreAction, RenderPassDescriptor, RenderPipelineDescriptor, RenderPipelineState,
-    TextureRef,
+    Buffer, CommandBufferRef, Device, MTLLoadAction, MTLPixelFormat, MTLPrimitiveType,
+    MTLResourceOptions, MTLStoreAction, RenderPassDescriptor, RenderPipelineDescriptor,
+    RenderPipelineState, TextureRef,
 };
 use tiny_skia::Transform;
 
@@ -388,14 +390,12 @@ fn compile_recursive(
                 if !(*group_opacity).is_finite() {
                     return None;
                 }
-                let next_t = transform.post_concat(t.to_tiny_skia());
-                compile_recursive(
-                    children,
-                    next_t,
-                    opacity * group_opacity.clamp(0.0, 1.0),
-                    out,
-                )?;
+                let next_t = transform.pre_concat(t.to_tiny_skia());
+                // Unclamped: `MetalRasterInstance::base` clamps the product.
+                compile_recursive(children, next_t, opacity * group_opacity, out)?;
             }
+            // A layer of one child, or one that does not fade, is exact via
+            // opacity multiplication.
             SceneNode::Layer {
                 opacity: layer_opacity,
                 blend_mode: BlendMode::Normal,
@@ -405,24 +405,14 @@ fn compile_recursive(
                 shadow: None,
                 children,
                 ..
-            } if filters.is_empty() && *layer_opacity >= 1.0 => {
-                compile_recursive(children, transform, opacity, out)?;
-            }
-            // Non-overlapping single-child normal opacity layer is exact via opacity multiplication.
-            SceneNode::Layer {
-                opacity: layer_opacity,
-                blend_mode: BlendMode::Normal,
-                clip: None,
-                mask: None,
-                filters,
-                shadow: None,
-                children,
-                ..
-            } if filters.is_empty() && children.len() == 1 && (*layer_opacity).is_finite() => {
+            } if filters.is_empty()
+                && layer_opacity.is_finite()
+                && (children.len() == 1 || *layer_opacity >= 1.0) =>
+            {
                 compile_recursive(
                     children,
                     transform,
-                    opacity * layer_opacity.clamp(0.0, 1.0),
+                    crate::render_ir::layer_opacity(opacity, *layer_opacity),
                     out,
                 )?;
             }
@@ -432,9 +422,13 @@ fn compile_recursive(
     Some(())
 }
 
+const MAX_INLINE_INSTANCE_BYTES: u64 = 4096;
+const MAX_POOLED_INSTANCE_BUFFERS: usize = 8;
+
 /// Native Metal analytic 2D render pipeline state.
 pub(crate) struct MetalRaster2dPipeline {
     pso: RenderPipelineState,
+    buffer_pool: Mutex<Vec<Buffer>>,
 }
 
 impl MetalRaster2dPipeline {
@@ -468,7 +462,33 @@ impl MetalRaster2dPipeline {
         let pso = device
             .new_render_pipeline_state(&desc)
             .map_err(|e| RasterError::Init(format!("Metal Raster2D PSO creation failed: {e}")))?;
-        Ok(Self { pso })
+        Ok(Self {
+            pso,
+            buffer_pool: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn acquire_instance_buffer(&self, device: &Device, needed_bytes: u64) -> Buffer {
+        if let Ok(mut pool) = self.buffer_pool.lock() {
+            if let Some(pos) = pool.iter().position(|b| b.length() >= needed_bytes) {
+                return pool.swap_remove(pos);
+            }
+        }
+        let alloc_bytes = needed_bytes.next_power_of_two().max(4096);
+        device.new_buffer(alloc_bytes, MTLResourceOptions::StorageModeShared)
+    }
+
+    pub(crate) fn release_instance_buffers(&self, buffers: Vec<Buffer>) {
+        if buffers.is_empty() {
+            return;
+        }
+        if let Ok(mut pool) = self.buffer_pool.lock() {
+            for buf in buffers {
+                if pool.len() < MAX_POOLED_INSTANCE_BUFFERS && buf.length() <= 16 * 1024 * 1024 {
+                    pool.push(buf);
+                }
+            }
+        }
     }
 
     pub(crate) fn encode(
@@ -480,7 +500,7 @@ impl MetalRaster2dPipeline {
         height: u32,
         clear: ClearOp,
         instances: &[MetalRasterInstance],
-    ) {
+    ) -> Option<Buffer> {
         let pass_desc = RenderPassDescriptor::new();
         let att = pass_desc.color_attachments().object_at(0).unwrap();
         att.set_texture(Some(target));
@@ -504,6 +524,7 @@ impl MetalRaster2dPipeline {
             }
         }
 
+        let mut used_buffer = None;
         let enc = cmd.new_render_command_encoder(pass_desc);
         if !instances.is_empty() {
             enc.set_render_pipeline_state(&self.pso);
@@ -517,16 +538,28 @@ impl MetalRaster2dPipeline {
                 (&globals as *const MetalGlobals).cast(),
             );
             let inst_bytes = std::mem::size_of_val(instances) as u64;
-            // Unified memory shared buffer (zero copy on Apple Silicon).
-            let inst_buf = device.new_buffer_with_data(
-                instances.as_ptr().cast(),
-                inst_bytes,
-                MTLResourceOptions::StorageModeShared,
-            );
-            enc.set_vertex_buffer(1, Some(&inst_buf), 0);
-            enc.set_fragment_buffer(1, Some(&inst_buf), 0);
+            if inst_bytes <= MAX_INLINE_INSTANCE_BYTES {
+                enc.set_vertex_bytes(1, inst_bytes, instances.as_ptr().cast());
+                enc.set_fragment_bytes(1, inst_bytes, instances.as_ptr().cast());
+            } else {
+                // Unified memory shared pooled buffer (zero copy on Apple Silicon).
+                let inst_buf = self.acquire_instance_buffer(device, inst_bytes);
+                // SAFETY: `inst_buf` has `StorageModeShared` and capacity >= `inst_bytes`;
+                // it is exclusively owned until submitted and only recycled after completion.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        instances.as_ptr().cast::<u8>(),
+                        inst_buf.contents().cast::<u8>(),
+                        inst_bytes as usize,
+                    );
+                }
+                enc.set_vertex_buffer(1, Some(&inst_buf), 0);
+                enc.set_fragment_buffer(1, Some(&inst_buf), 0);
+                used_buffer = Some(inst_buf);
+            }
             enc.draw_primitives_instanced(MTLPrimitiveType::Triangle, 0, 6, instances.len() as u64);
         }
         enc.end_encoding();
+        used_buffer
     }
 }

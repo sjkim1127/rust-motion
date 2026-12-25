@@ -1,4 +1,4 @@
-//! Ordered-frame streaming, pipe-config validation, frame scaling and FFmpeg process waiting.
+//! Ordered-frame streaming, pipe-config validation, and frame scaling.
 
 use super::*;
 
@@ -77,6 +77,46 @@ where
     })
 }
 
+/// Runs `produce` here and `sink` on a thread of its own, so the sink encodes
+/// one frame while the next one is rendered. `produce` hands its frames, in
+/// order, to the sink it is given.
+pub(super) fn consume_on_thread<S, P>(sink: &mut S, produce: P) -> Result<(), RasterError>
+where
+    S: FrameSink + Send,
+    P: FnOnce(&mut dyn FrameSink) -> Result<(), RasterError>,
+{
+    // One frame waits while another is consumed; a slower sink holds back the
+    // producer.
+    let (frames, incoming) = std::sync::mpsc::sync_channel::<(u32, Vec<u8>)>(1);
+    let (spent, spare) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::scope(|scope| {
+        let consumer = scope.spawn(move || -> Result<(), RasterError> {
+            for (frame, rgba) in incoming {
+                sink.consume(frame, &rgba)?;
+                // The producer may have finished and dropped its end.
+                let _ = spent.send(rgba);
+            }
+            Ok(())
+        });
+        let mut forward = move |frame: u32, rgba: &[u8]| {
+            let mut buffer = spare.try_recv().unwrap_or_default();
+            buffer.clear();
+            buffer.extend_from_slice(rgba);
+            frames
+                .send((frame, buffer))
+                .map_err(|_| RasterError::Init("the frame consumer stopped".into()))
+        };
+        let produced = produce(&mut forward);
+        // Closes the channel, so the consumer ends once it has drained it.
+        drop(forward);
+        match consumer.join() {
+            // A failing sink is why the producer failed, so it comes first.
+            Ok(consumed) => consumed.and(produced),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
+}
+
 pub(super) fn validate_pipe_config(config: &PipeConfig) -> Result<(), RasterError> {
     let (output_width, output_height) = config.output_dimensions()?;
     if config.width == 0 || config.height == 0 {
@@ -147,18 +187,20 @@ pub(super) fn scale_rgba_frame(
     height: u32,
     output_width: u32,
     output_height: u32,
-) -> Result<Vec<u8>, RasterError> {
+) -> Result<std::borrow::Cow<'_, [u8]>, RasterError> {
     if width == output_width && height == output_height {
-        return Ok(rgba.to_vec());
+        return Ok(std::borrow::Cow::Borrowed(rgba));
     }
     let image = image::RgbaImage::from_raw(width, height, rgba.to_vec()).ok_or_else(|| {
         RasterError::ImageEncode("rendered RGBA buffer has an invalid length".into())
     })?;
-    Ok(image::imageops::resize(
-        &image,
-        output_width,
-        output_height,
-        image::imageops::FilterType::Lanczos3,
-    )
-    .into_raw())
+    Ok(std::borrow::Cow::Owned(
+        image::imageops::resize(
+            &image,
+            output_width,
+            output_height,
+            image::imageops::FilterType::Lanczos3,
+        )
+        .into_raw(),
+    ))
 }

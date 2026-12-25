@@ -84,6 +84,19 @@ impl Post {
     }
 }
 
+/// The tables [`Transform::eval_fast`] interpolates, for evaluating it elsewhere
+/// (a shader, say). The inputs are clamped to 0..1 and interpolated in `grid`
+/// as [`Clut::eval`] does.
+#[derive(Debug, Clone, Copy)]
+pub struct TransformTables<'a> {
+    /// The grid of nodes.
+    pub grid: &'a Clut,
+    /// One table per output channel, or `None` if the grid already holds the
+    /// outputs. An interpolated value `x` of channel `k` maps to table `k`,
+    /// interpolated linearly at `x.clamp(0, 1).sqrt().sqrt()` of its length.
+    pub output_curves: Option<&'a [Vec<f32>]>,
+}
+
 /// A colour transform from one profile's device space to another's.
 ///
 /// Build once (it precomputes lookup tables) and apply to any number of buffers from any
@@ -302,6 +315,18 @@ impl Transform {
     /// The exact evaluation pipeline.
     pub fn pipeline(&self) -> &Pipeline {
         &self.pipeline
+    }
+
+    /// The tables behind [`Transform::eval_fast`], or `None` if it evaluates
+    /// the transform without a grid.
+    pub fn tables(&self) -> Option<TransformTables<'_>> {
+        match &self.core {
+            Core::Grid(grid) => Some(TransformTables {
+                grid,
+                output_curves: self.post.as_ref().map(|post| post.tables.as_slice()),
+            }),
+            Core::Exact | Core::Shaper { .. } => None,
+        }
     }
 
     /// Exact evaluation of one colour (`inputs` → `outputs` normalised values).

@@ -158,21 +158,61 @@ pub(super) fn median(a: i16, b: i16, c: i16) -> i16 {
 }
 
 pub(super) fn decimate_score(levels: &[i16]) -> u32 {
-    const T: [u32; 16] = [3, 2, 2, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const T: [u32; 6] = [3, 2, 2, 1, 1, 1];
     let mut score = 0;
     let mut run = 0usize;
     for &l in levels {
         if l == 0 {
             run += 1;
-            continue;
-        }
-        if l.unsigned_abs() > 1 {
+        } else if l.unsigned_abs() > 1 {
             return 64;
+        } else {
+            if run < T.len() {
+                score += T[run];
+            }
+            run = 0;
         }
-        score += T[run.min(15)];
-        run = 0;
     }
     score
+}
+
+#[cfg(test)]
+mod decimate_tests {
+    use super::decimate_score;
+
+    fn decimate_score_ref(levels: &[i16]) -> u32 {
+        const T: [u32; 16] = [3, 2, 2, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let mut score = 0;
+        let mut run = 0usize;
+        for &l in levels {
+            if l == 0 {
+                run += 1;
+                continue;
+            }
+            if l.unsigned_abs() > 1 {
+                return 64;
+            }
+            score += T[run.min(15)];
+            run = 0;
+        }
+        score
+    }
+
+    #[test]
+    fn decimate_score_matches_reference() {
+        let cases: &[&[i16]] = &[
+            &[],
+            &[0; 16],
+            &[1, -1, 0, 1, 0, 0, -1, 0, 0, 0, 1],
+            &[0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, -1],
+            &[0, 0, 2, 0],
+            &[0, -2, 1],
+            &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+        ];
+        for case in cases {
+            assert_eq!(decimate_score(case), decimate_score_ref(case), "{case:?}");
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -7,7 +7,7 @@ Get up and running with Rust Motion in under 5 minutes.
 ## 1. System Requirements
 
 - **Rust**: Not required for the prebuilt binary. Building from source needs Rust 1.92 or newer.
-- **FFmpeg & FFprobe**: Not required. H.264 MP4 output and H.264/HEVC MP4 input are built in. Only the optional `ffmpeg-cli` build uses them, for VP9, AV1, ProRes, GIF and WebM/MKV (see [Codec and container support](media-support.md)).
+- **External media tools**: Not required. H.264 MP4 output, animated GIF output, RMLC lossless (`.rmlc`) output, and H.264/HEVC MP4 input are built in. See [Codec and container support](media-support.md).
 - **Node.js**: (Optional) 18+ only if using the experimental `--backend browser`.
 
 ---
@@ -64,9 +64,6 @@ Example output:
 ```json
 {
   "ok": true,
-  "ffmpeg_cli": false,
-  "ffmpeg": { "available": false, "path": null, "version": null },
-  "ffprobe": { "available": false, "path": null, "version": null },
   "node": { "available": false, "path": null, "version": null },
   "temp_dir": {
     "path": "/tmp",

@@ -117,31 +117,28 @@ pub use vfx::{
 };
 
 pub use backend::{
-    BackendCapabilities, BackendRenderStats, FrameConfig, FrameSink, RasterError, RasterizerBackend,
+    BackendCapabilities, BackendRenderStats, FrameConfig, FrameSink, RasterError,
+    RasterizerBackend, NOT_BUILT_IN,
 };
 pub use font::{
     built_in_font_source, create_rounded_text_box, create_rounded_text_box_from_measurements,
     fill_text_box, fit_text, fit_text_on_n_lines, layout_text_box, layout_text_box_with_policy,
     measure_text_line_with_policy, measure_text_width, measure_text_width_with_font,
-    synthetic_bold_radius, text_outline_path_with_policy, FitTextOnNLinesOptions, FontCache,
-    LayoutError, PositionedTextLine, RoundedTextBoxOptions, TextAlign, TextBox, TextBoxLayout,
-    TextFitResult, TextHorizontalAlign, TextLineDimension, TextMetrics, TextOverflow,
-    TextVerticalAlign,
+    synthetic_bold_radius, text_outline_path_with_policy, unpack_web_font, FitTextOnNLinesOptions,
+    FontCache, LayoutError, PositionedTextLine, RoundedTextBoxOptions, TextAlign, TextBox,
+    TextBoxLayout, TextFitResult, TextHorizontalAlign, TextLineDimension, TextMetrics,
+    TextOverflow, TextVerticalAlign,
 };
 pub use frame_cache::{
     CacheMetrics, CachedFrame, FrameCacheConfig, FrameCacheKey, FrameCacheManager,
     DEFAULT_MAX_CACHE_BYTES,
 };
-#[cfg(feature = "ffmpeg-cli")]
-pub use render::build_pipe_ffmpeg_args;
 pub use render::{
     make_cancel_signal, render_all_frames, render_frame_timed, render_parallel,
-    render_still_fallible, render_still_fallible_scaled, render_to_ffmpeg_pipe,
-    render_to_ffmpeg_pipe_fallible, render_to_video, render_to_video_fallible,
-    render_web_to_ffmpeg_pipe_fallible, render_web_to_video_fallible, save_frame, CancelSignal,
-    EncoderBackend, EncodingProgress, HwAccel, NativeRenderConfig, PipeConfig,
-    RenderCancellationToken, RenderControl, RenderDiagnostics, RenderProgress, StillImageFormat,
-    VideoCodec,
+    render_still_fallible, render_still_fallible_scaled, render_to_video, render_to_video_fallible,
+    render_web_to_video_fallible, save_frame, CancelSignal, EncoderBackend, EncodingProgress,
+    HwAccel, NativeRenderConfig, PipeConfig, RenderCancellationToken, RenderControl,
+    RenderDiagnostics, RenderProgress, StillImageFormat, VideoCodec,
 };
 pub use web::{
     WebFrameDriftReport, WebFrameRequest, WebFrameResponse, WebFrameTiming, WebTimeEvent,

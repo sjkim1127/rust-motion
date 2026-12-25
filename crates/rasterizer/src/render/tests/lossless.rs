@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn moving_scene(frame: u32) -> Scene {
+pub(super) fn moving_scene(frame: u32) -> Scene {
     let mut scene = Scene::new();
     scene.push(SceneNode::Rect {
         x: frame as f32 * 3.0,
@@ -27,7 +27,7 @@ fn moving_scene(frame: u32) -> Scene {
     scene
 }
 
-fn expected_frames(width: u32, height: u32, fps: f64, frames: u32) -> Vec<Vec<u8>> {
+pub(super) fn expected_frames(width: u32, height: u32, fps: f64, frames: u32) -> Vec<Vec<u8>> {
     let backend = TinySkiaBackend::headless();
     (0..frames)
         .map(|frame| {
@@ -73,7 +73,7 @@ fn lossless_pipe_roundtrips_rendered_frames_bit_exactly() {
 }
 
 #[test]
-fn lossless_pipe_rejects_wrong_extension_audio_and_ffmpeg_backend() {
+fn lossless_pipe_rejects_wrong_extension_and_audio() {
     let temp = unique_temp_dir("lossless_errors");
     std::fs::create_dir_all(&temp).unwrap();
     let backend = TinySkiaBackend::headless();
@@ -84,14 +84,6 @@ fn lossless_pipe_rejects_wrong_extension_audio_and_ffmpeg_backend() {
     let error = render_to_video(&backend, &config, moving_scene).unwrap_err();
     assert!(error.to_string().contains(".rmlc"), "{error}");
     assert!(!wrong_extension.exists());
-
-    let ffmpeg_backend = temp.join("clip.rmlc");
-    let config = PipeConfig::new(16, 16, 10.0, 1, &ffmpeg_backend)
-        .with_codec(VideoCodec::Lossless)
-        .with_encoder_backend(EncoderBackend::Ffmpeg);
-    let error = render_to_video(&backend, &config, moving_scene).unwrap_err();
-    assert!(error.to_string().contains("FFmpeg"), "{error}");
-    assert!(!ffmpeg_backend.exists());
 
     let audio_output = temp.join("audio.rmlc");
     let config = PipeConfig::new(16, 16, 10.0, 1, &audio_output)

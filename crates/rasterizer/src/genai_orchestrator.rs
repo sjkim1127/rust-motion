@@ -201,7 +201,9 @@ impl GaussianSplatCloud {
     ) -> Pixmap {
         let w = width.max(1);
         let h = height.max(1);
-        let mut out = Pixmap::new(w, h).unwrap();
+        let Some(mut out) = Pixmap::new(w, h) else {
+            return Pixmap::new(1, 1).expect("1x1 pixmap allocation");
+        };
         let mut accum = vec![[0.02f32, 0.03, 0.05, 1.0]; (w * h) as usize];
 
         let mut indexed: Vec<(f32, &GaussianSplat3D)> = self

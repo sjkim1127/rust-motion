@@ -3,7 +3,7 @@
 //! multiple slices, dependent slice segments, long-term reference pictures and reference list
 //! modification. A small CABAC encoder (9.3.5, informative) writes the slice data. The expected output
 //! is known exactly where the in-loop filters leave the samples alone, and every stream is also checked
-//! against ffmpeg (with the test-only `ffmpeg-cli` feature).
+//! Synthetic HEVC stream tests.
 
 use crate::cabac::{init_contexts, Contexts, NEXT_STATE, RANGE_TAB_LPS};
 use crate::spec_tables::*;
@@ -588,68 +588,7 @@ fn as_u8(p: &crate::Plane) -> &[u8] {
     p.as_u8().expect("8-bit output")
 }
 
-/// Compare with ffmpeg's decode of the same stream (skipped when ffmpeg is absent).
-#[cfg(feature = "ffmpeg-cli")]
-fn check_ffmpeg(name: &str, stream: &[u8], pics: &[crate::Picture]) {
-    let ff = match which_ffmpeg() {
-        Some(f) => f,
-        None => return,
-    };
-    let dir = std::env::temp_dir();
-    let src = dir.join(format!("synth_{name}_{}.hevc", std::process::id()));
-    let yuv = dir.join(format!("synth_{name}_{}.yuv", std::process::id()));
-    if std::fs::write(&src, stream).is_err() {
-        return;
-    }
-    let st = std::process::Command::new(ff)
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
-        .arg(&src)
-        .args([
-            "-fps_mode",
-            "passthrough",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "yuv420p",
-        ])
-        .arg(&yuv)
-        .status();
-    if let Ok(st) = st {
-        if st.success() {
-            if let Ok(r) = std::fs::read(&yuv) {
-                let fs = W * H * 3 / 2;
-                if r.len() == fs * pics.len() {
-                    for (i, p) in pics.iter().enumerate() {
-                        let f = &r[i * fs..(i + 1) * fs];
-                        let mut ours = as_u8(&p.y).to_vec();
-                        ours.extend_from_slice(as_u8(&p.u));
-                        ours.extend_from_slice(as_u8(&p.v));
-                        if ours != f {
-                            let k = ours.iter().zip(f).position(|(a, b)| a != b).unwrap_or(0);
-                            panic!(
-                                "{name}: picture {i} differs from ffmpeg at byte {k}: {} vs {}",
-                                ours[k], f[k]
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let _ = std::fs::remove_file(&yuv);
-    let _ = std::fs::remove_file(&src);
-}
-
-#[cfg(feature = "ffmpeg-cli")]
-fn which_ffmpeg() -> Option<std::path::PathBuf> {
-    std::process::Command::new("ffmpeg")
-        .arg("-version")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|_| std::path::PathBuf::from("ffmpeg"))
-}
-
+/// Decode a synthetic stream and compare it with the pictures it was built from.
 fn run(name: &str, tiles: Tiles, pcm_lf_disabled: bool, segments: Vec<Segment>) {
     let (stream, expect) = sequence(&tiles, pcm_lf_disabled, segments);
     if let Ok(d) = std::env::var("HEVC_SYNTH_DUMP") {
@@ -667,10 +606,6 @@ fn run(name: &str, tiles: Tiles, pcm_lf_disabled: bool, segments: Vec<Segment>) 
                     "{name}: picture {i} chroma"
                 );
             }
-        }
-        #[cfg(feature = "ffmpeg-cli")]
-        if threads == 1 {
-            check_ffmpeg(name, &stream, &pics);
         }
     }
 }

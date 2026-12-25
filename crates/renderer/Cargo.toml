@@ -35,8 +35,6 @@ harness = false
 
 [features]
 default = []
-# Try an external FFmpeg first when stitching frames (other codecs, pixel formats).
-ffmpeg-cli = []
 
 [lints]
 workspace = true

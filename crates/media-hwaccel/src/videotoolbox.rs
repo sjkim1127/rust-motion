@@ -170,6 +170,9 @@ extern "C" {
     static kCVImageBufferColorPrimaries_ITU_R_2020: CFStringRef;
     static kCVImageBufferColorPrimaries_SMPTE_C: CFStringRef;
     static kCVImageBufferTransferFunction_ITU_R_709_2: CFStringRef;
+    static kCVImageBufferTransferFunction_sRGB: CFStringRef;
+    static kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ: CFStringRef;
+    static kCVImageBufferTransferFunction_ITU_R_2100_HLG: CFStringRef;
     static kCVImageBufferYCbCrMatrix_ITU_R_709_2: CFStringRef;
     static kCVImageBufferYCbCrMatrix_ITU_R_601_4: CFStringRef;
     static kCVImageBufferYCbCrMatrix_ITU_R_2020: CFStringRef;
@@ -181,6 +184,12 @@ extern "C" {
         pixel_format_type: OSType,
         pixel_buffer_attributes: CFDictionaryRef,
         pixel_buffer_out: *mut CVPixelBufferRef,
+    ) -> CVReturn;
+    fn CVPixelBufferPoolCreate(
+        allocator: CFAllocatorRef,
+        pool_attributes: CFDictionaryRef,
+        pixel_buffer_attributes: CFDictionaryRef,
+        pool_out: *mut CVPixelBufferPoolRef,
     ) -> CVReturn;
     fn CVPixelBufferPoolCreatePixelBuffer(
         allocator: CFAllocatorRef,
@@ -484,12 +493,128 @@ struct EncodeOutputState {
     first_error: Option<String>,
 }
 
+struct OwnedPixelBufferPool {
+    pool: CVPixelBufferPoolRef,
+    width: u32,
+    height: u32,
+    full_range: bool,
+}
+
+// SAFETY: `CVPixelBufferPoolRef` is thread-safe for `CVPixelBufferPoolCreatePixelBuffer`
+// and retained exclusively by this wrapper until `Drop`.
+unsafe impl Send for OwnedPixelBufferPool {}
+
+impl Drop for OwnedPixelBufferPool {
+    fn drop(&mut self) {
+        if !self.pool.is_null() {
+            // SAFETY: `self.pool` is uniquely owned and released once here.
+            unsafe {
+                CFRelease(self.pool.cast());
+            }
+            self.pool = null_mut();
+        }
+    }
+}
+
+impl OwnedPixelBufferPool {
+    fn create_nv12(width: u32, height: u32, full_range: bool) -> Result<Self, MediaError> {
+        if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+            return Err(MediaError::InvalidConfig(format!(
+                "NV12 pixel buffer pool requires non-zero even dimensions, got {width}x{height}"
+            )));
+        }
+        let os_type = if full_range {
+            K_CV_PIXEL_FORMAT_TYPE_420_YP_CB_CR_8_BI_PLANAR_FULL_RANGE
+        } else {
+            K_CV_PIXEL_FORMAT_TYPE_420_YP_CB_CR_8_BI_PLANAR_VIDEO_RANGE
+        };
+        let mut pool: CVPixelBufferPoolRef = null_mut();
+        // SAFETY: Valid CoreFoundation dictionaries specifying IOSurface + Metal NV12 buffers.
+        unsafe {
+            let empty_dict = cf_dict(&[])?;
+            let fmt_num = cf_num_i32(os_type as i32)?;
+            let width_num = cf_num_i32(width as i32)?;
+            let height_num = cf_num_i32(height as i32)?;
+            let attrs = cf_dict(&[
+                (kCVPixelBufferPixelFormatTypeKey, fmt_num.as_ptr()),
+                (kCVPixelBufferWidthKey, width_num.as_ptr()),
+                (kCVPixelBufferHeightKey, height_num.as_ptr()),
+                (kCVPixelBufferIOSurfacePropertiesKey, empty_dict.as_ptr()),
+                (kCVPixelBufferMetalCompatibilityKey, kCFBooleanTrue),
+            ])?;
+            let rc = CVPixelBufferPoolCreate(null(), null(), attrs.as_ptr(), &mut pool);
+            if rc != 0 || pool.is_null() {
+                return Err(MediaError::Codec(format!(
+                    "CVPixelBufferPoolCreate(NV12, {width}x{height}) failed with CVReturn {rc}"
+                )));
+            }
+        }
+        Ok(Self {
+            pool,
+            width,
+            height,
+            full_range,
+        })
+    }
+
+    fn acquire(&self) -> Result<OwnedPixelBuffer, MediaError> {
+        let mut pb: CVPixelBufferRef = null_mut();
+        // SAFETY: `self.pool` is a valid retained CVPixelBufferPoolRef.
+        let rc = unsafe { CVPixelBufferPoolCreatePixelBuffer(null(), self.pool, &mut pb) };
+        if rc != 0 || pb.is_null() {
+            return Err(MediaError::Codec(format!(
+                "CVPixelBufferPoolCreatePixelBuffer(NV12) failed with CVReturn {rc}"
+            )));
+        }
+        tag_bt709_attachments(pb);
+        let format = if self.full_range {
+            crate::HardwarePixelFormat::Nv12FullRange
+        } else {
+            crate::HardwarePixelFormat::Nv12VideoRange
+        };
+        Ok(OwnedPixelBuffer {
+            pb,
+            width: self.width,
+            height: self.height,
+            format,
+        })
+    }
+}
+
+fn tag_bt709_attachments(pb: CVPixelBufferRef) {
+    // Tag bi-planar buffers explicitly as BT.709 so VideoToolbox does not assume
+    // BT.601 at SD resolutions (<= 480p/576p).
+    const K_CV_ATTACHMENT_MODE_SHOULD_PROPAGATE: u32 = 1;
+    // SAFETY: `pb` is a valid non-null CVPixelBufferRef and keys/values are framework constants.
+    unsafe {
+        CVBufferSetAttachment(
+            pb,
+            kCVImageBufferColorPrimariesKey,
+            kCVImageBufferColorPrimaries_ITU_R_709_2,
+            K_CV_ATTACHMENT_MODE_SHOULD_PROPAGATE,
+        );
+        CVBufferSetAttachment(
+            pb,
+            kCVImageBufferTransferFunctionKey,
+            kCVImageBufferTransferFunction_ITU_R_709_2,
+            K_CV_ATTACHMENT_MODE_SHOULD_PROPAGATE,
+        );
+        CVBufferSetAttachment(
+            pb,
+            kCVImageBufferYCbCrMatrixKey,
+            kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+            K_CV_ATTACHMENT_MODE_SHOULD_PROPAGATE,
+        );
+    }
+}
+
 /// Apple VideoToolbox hardware video encoder (`H.264` and `HEVC`).
 pub struct VtEncoder {
     codec: VideoCodecId,
     atom_name: &'static str,
     session: Option<VTCompressionSessionRef>,
     state: *mut Mutex<EncodeOutputState>,
+    nv12_pool: Mutex<Option<OwnedPixelBufferPool>>,
     timescale: i32,
     width: u32,
     height: u32,
@@ -511,6 +636,7 @@ impl VtEncoder {
             atom_name,
             session: None,
             state,
+            nv12_pool: Mutex::new(None),
             timescale: 0,
             width: 0,
             height: 0,
@@ -535,6 +661,9 @@ impl VtEncoder {
         }
 
         self.teardown_session();
+        if let Ok(mut guard) = self.nv12_pool.lock() {
+            *guard = None;
+        }
         self.codec = config.codec;
         self.atom_name = atom_name;
         self.width = config.width;
@@ -636,12 +765,7 @@ impl VtEncoder {
                 MatrixCoefficients::Bt601 => kCVImageBufferYCbCrMatrix_ITU_R_601_4,
                 _ => kCVImageBufferYCbCrMatrix_ITU_R_709_2,
             };
-            let transfer = match config.color.transfer {
-                TransferCharacteristics::Bt709 | TransferCharacteristics::Srgb => {
-                    kCVImageBufferTransferFunction_ITU_R_709_2
-                }
-                _ => kCVImageBufferTransferFunction_ITU_R_709_2,
-            };
+            let transfer = transfer_function_key(config.color.transfer);
             let _ =
                 VTSessionSetProperty(session, kVTCompressionPropertyKey_ColorPrimaries, primaries);
             let _ = VTSessionSetProperty(
@@ -710,6 +834,71 @@ impl VtEncoder {
         self.drain_packets()
     }
 
+    /// Encode a borrowed RGBA8 frame directly into a pooled `CVPixelBuffer`
+    /// without cloning into an owned `VideoFrameBuffer::CpuRgba`.
+    pub fn encode_rgba(
+        &mut self,
+        rgba: &[u8],
+        pts: i64,
+        duration: i64,
+    ) -> Result<Vec<EncodedPacket>, MediaError> {
+        let session = self.session.ok_or_else(|| {
+            MediaError::InvalidConfig("VtEncoder::configure must be called first".into())
+        })?;
+        let w = self.width as usize;
+        let h = self.height as usize;
+        let expected = w.saturating_mul(h).saturating_mul(4);
+        if rgba.len() < expected {
+            return Err(MediaError::InvalidConfig(
+                "RGBA frame buffer smaller than configured dimensions".into(),
+            ));
+        }
+
+        let pixel_buf = self.acquire_bgra_pixel_buffer(session)?;
+        let _pb_guard = CfGuard::from_owned(pixel_buf.cast());
+        // SAFETY: `pixel_buf` is a freshly acquired CVPixelBuffer of size `w x h`.
+        unsafe {
+            let lock_rc = CVPixelBufferLockBaseAddress(pixel_buf, 0);
+            if lock_rc != 0 {
+                return Err(MediaError::Codec(format!(
+                    "CVPixelBufferLockBaseAddress failed with CVReturn {lock_rc}"
+                )));
+            }
+            let bpr = CVPixelBufferGetBytesPerRow(pixel_buf);
+            let base = CVPixelBufferGetBaseAddress(pixel_buf) as *mut u8;
+            if base.is_null() || bpr < w * 4 {
+                CVPixelBufferUnlockBaseAddress(pixel_buf, 0);
+                return Err(MediaError::Codec(
+                    "invalid CVPixelBuffer base address or stride".into(),
+                ));
+            }
+            let dst = std::slice::from_raw_parts_mut(base, bpr * h);
+            copy_rgba_to_bgra(rgba, dst, w, h, bpr);
+            CVPixelBufferUnlockBaseAddress(pixel_buf, 0);
+        }
+
+        let pts_t = CMTime::new(pts, self.timescale);
+        let dur_t = CMTime::new(duration.max(1), self.timescale);
+        // SAFETY: Passing valid session and unlocked `CVPixelBuffer` with finite CMTime.
+        let status = unsafe {
+            VTCompressionSessionEncodeFrame(
+                session,
+                pixel_buf,
+                pts_t,
+                dur_t,
+                null(),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        if status != 0 {
+            return Err(MediaError::Codec(format!(
+                "VTCompressionSessionEncodeFrame failed with OSStatus {status}"
+            )));
+        }
+        self.drain_packets()
+    }
+
     pub fn acquire_pixel_buffer(&self) -> Result<OwnedPixelBuffer, MediaError> {
         let session = self.session.ok_or_else(|| {
             MediaError::InvalidConfig("VtEncoder::configure must be called first".into())
@@ -721,6 +910,32 @@ impl VtEncoder {
             height: self.height,
             format: crate::HardwarePixelFormat::Bgra8,
         })
+    }
+
+    pub fn acquire_nv12_pixel_buffer(
+        &self,
+        full_range: bool,
+    ) -> Result<OwnedPixelBuffer, MediaError> {
+        if self.session.is_none() {
+            return Err(MediaError::InvalidConfig(
+                "VtEncoder::configure must be called first".into(),
+            ));
+        }
+        let mut guard = self
+            .nv12_pool
+            .lock()
+            .map_err(|_| MediaError::Codec("NV12 pixel buffer pool lock poisoned".into()))?;
+        let needs_create = guard.as_ref().is_none_or(|p| {
+            p.width != self.width || p.height != self.height || p.full_range != full_range
+        });
+        if needs_create {
+            *guard = Some(OwnedPixelBufferPool::create_nv12(
+                self.width,
+                self.height,
+                full_range,
+            )?);
+        }
+        guard.as_ref().expect("pool initialized").acquire()
     }
 
     pub fn encode_pixel_buffer(
@@ -838,6 +1053,41 @@ impl VtEncoder {
         let w = self.width as usize;
         let h = self.height as usize;
 
+        // Validate caller-supplied CPU plane lengths and strides before locking the pixel buffer
+        // so malformed inputs never panic or skip CVPixelBufferUnlockBaseAddress.
+        match &frame.buffer {
+            VideoFrameBuffer::CpuRgba(rgba) => {
+                let expected = w
+                    .checked_mul(h)
+                    .and_then(|px| px.checked_mul(4))
+                    .ok_or_else(|| {
+                        MediaError::InvalidConfig("RGBA frame dimensions overflow".into())
+                    })?;
+                if rgba.len() < expected {
+                    return Err(MediaError::InvalidConfig(
+                        "RGBA frame buffer smaller than configured dimensions".into(),
+                    ));
+                }
+            }
+            VideoFrameBuffer::CpuYuv420 {
+                y: y_plane,
+                u: u_plane,
+                v: v_plane,
+                y_stride,
+                uv_stride,
+            } => {
+                validate_yuv420_planes(
+                    w,
+                    h,
+                    y_plane.len(),
+                    u_plane.len(),
+                    v_plane.len(),
+                    *y_stride,
+                    *uv_stride,
+                )?;
+            }
+        }
+
         // SAFETY: Lock pixel buffer base address exclusively for CPU write, then always unlock.
         unsafe {
             let lock_rc = CVPixelBufferLockBaseAddress(pb, 0);
@@ -858,36 +1108,7 @@ impl VtEncoder {
 
             match &frame.buffer {
                 VideoFrameBuffer::CpuRgba(rgba) => {
-                    let expected = w * h * 4;
-                    if rgba.len() < expected {
-                        CVPixelBufferUnlockBaseAddress(pb, 0);
-                        return Err(MediaError::InvalidConfig(
-                            "RGBA frame buffer smaller than configured dimensions".into(),
-                        ));
-                    }
-                    for y in 0..h {
-                        let src_row = &rgba[y * w * 4..(y + 1) * w * 4];
-                        let dst_row = &mut dst[y * bpr..y * bpr + w * 4];
-                        for (s, d) in src_row
-                            .as_chunks::<4>()
-                            .0
-                            .iter()
-                            .zip(dst_row.as_chunks_mut::<4>().0.iter_mut())
-                        {
-                            let a = s[3];
-                            if a == 255 {
-                                d[0] = s[2];
-                                d[1] = s[1];
-                                d[2] = s[0];
-                            } else {
-                                let af = u16::from(a);
-                                d[0] = ((u16::from(s[2]) * af + 127) / 255) as u8;
-                                d[1] = ((u16::from(s[1]) * af + 127) / 255) as u8;
-                                d[2] = ((u16::from(s[0]) * af + 127) / 255) as u8;
-                            }
-                            d[3] = 255;
-                        }
-                    }
+                    copy_rgba_to_bgra(rgba, dst, w, h, bpr);
                 }
                 VideoFrameBuffer::CpuYuv420 {
                     y: y_plane,
@@ -968,6 +1189,9 @@ impl Drop for VtEncoder {
     }
 }
 
+// SAFETY: Called by VideoToolbox with the `output_callback_ref_con` passed to
+// `VTCompressionSessionCreate` (a `Box<Mutex<EncodeOutputState>>` kept alive until after
+// `VTCompressionSessionInvalidate` returns) and a valid `sample_buffer` for the callback duration.
 unsafe extern "C" fn vt_compression_output_callback(
     output_callback_ref_con: *mut c_void,
     _source_frame_refcon: *mut c_void,
@@ -978,6 +1202,7 @@ unsafe extern "C" fn vt_compression_output_callback(
     if output_callback_ref_con.is_null() {
         return;
     }
+    // SAFETY: Non-null refcon points to the live `Mutex<EncodeOutputState>` owned by `VtEncoder`.
     let state_mutex = &*(output_callback_ref_con as *const Mutex<EncodeOutputState>);
     let Ok(mut state) = state_mutex.lock() else {
         return;
@@ -1004,9 +1229,12 @@ unsafe extern "C" fn vt_compression_output_callback(
                 if let Ok(key) = cf_string(state.atom_name) {
                     let atom_data = CFDictionaryGetValue(atoms, key.as_ptr());
                     if !atom_data.is_null() {
-                        let len = CFDataGetLength(atom_data) as usize;
+                        let raw_len = CFDataGetLength(atom_data);
                         let ptr = CFDataGetBytePtr(atom_data);
-                        if len > 0 && !ptr.is_null() {
+                        if raw_len > 0 && !ptr.is_null() {
+                            let len = raw_len as usize;
+                            // SAFETY: `raw_len > 0` checked before casting signed `CFIndex`;
+                            // `ptr` is non-null and valid for `len` bytes while `sample_buffer` lives.
                             state.codec_config = std::slice::from_raw_parts(ptr, len).to_vec();
                         }
                     }
@@ -1298,6 +1526,9 @@ impl Drop for VtDecoder {
     }
 }
 
+// SAFETY: Called by VideoToolbox with the `decompression_output_ref_con` passed to
+// `VTDecompressionSessionCreate` (a `Box<Mutex<DecodeOutputState>>` kept alive until after
+// `VTDecompressionSessionInvalidate` returns) and a valid `image_buffer` for the callback duration.
 unsafe extern "C" fn vt_decompression_output_callback(
     decompression_output_ref_con: *mut c_void,
     _source_frame_ref_con: *mut c_void,
@@ -1310,6 +1541,7 @@ unsafe extern "C" fn vt_decompression_output_callback(
     if decompression_output_ref_con.is_null() {
         return;
     }
+    // SAFETY: Non-null refcon points to the live `Mutex<DecodeOutputState>` owned by `VtDecoder`.
     let state_mutex = &*(decompression_output_ref_con as *const Mutex<DecodeOutputState>);
     let Ok(mut state) = state_mutex.lock() else {
         return;
@@ -1339,6 +1571,8 @@ unsafe extern "C" fn vt_decompression_output_callback(
     let base = CVPixelBufferGetBaseAddress(image_buffer) as *const u8;
 
     let frame_result = if !base.is_null() && w > 0 && h > 0 && bpr >= w * 4 {
+        // SAFETY: `image_buffer` is locked read-only above, `base` is non-null, and CoreVideo
+        // guarantees at least `bpr * h` readable bytes while locked.
         let src = std::slice::from_raw_parts(base, bpr * h);
         let mut rgba = vec![0u8; w * h * 4];
         for y in 0..h {
@@ -1459,27 +1693,7 @@ impl OwnedPixelBuffer {
                 )));
             }
             if !matches!(format, crate::HardwarePixelFormat::Bgra8) {
-                // Tag bi-planar buffers explicitly as BT.709 so VideoToolbox does not assume
-                // BT.601 at SD resolutions (<= 480p/576p).
-                const K_CV_ATTACHMENT_MODE_SHOULD_PROPAGATE: u32 = 1;
-                CVBufferSetAttachment(
-                    pb,
-                    kCVImageBufferColorPrimariesKey,
-                    kCVImageBufferColorPrimaries_ITU_R_709_2,
-                    K_CV_ATTACHMENT_MODE_SHOULD_PROPAGATE,
-                );
-                CVBufferSetAttachment(
-                    pb,
-                    kCVImageBufferTransferFunctionKey,
-                    kCVImageBufferTransferFunction_ITU_R_709_2,
-                    K_CV_ATTACHMENT_MODE_SHOULD_PROPAGATE,
-                );
-                CVBufferSetAttachment(
-                    pb,
-                    kCVImageBufferYCbCrMatrixKey,
-                    kCVImageBufferYCbCrMatrix_ITU_R_709_2,
-                    K_CV_ATTACHMENT_MODE_SHOULD_PROPAGATE,
-                );
+                tag_bt709_attachments(pb);
             }
         }
         Ok(Self {
@@ -1690,5 +1904,208 @@ impl Drop for MetalTextureCache {
             }
             self.cache = null_mut();
         }
+    }
+}
+
+#[inline]
+fn copy_rgba_to_bgra_scalar(src_row: &[u8], dst_row: &mut [u8]) {
+    for (s, d) in src_row
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dst_row.as_chunks_mut::<4>().0.iter_mut())
+    {
+        let a = s[3];
+        if a == 255 {
+            d[0] = s[2];
+            d[1] = s[1];
+            d[2] = s[0];
+        } else {
+            let af = u16::from(a);
+            d[0] = ((u16::from(s[2]) * af + 127) / 255) as u8;
+            d[1] = ((u16::from(s[1]) * af + 127) / 255) as u8;
+            d[2] = ((u16::from(s[0]) * af + 127) / 255) as u8;
+        }
+        d[3] = 255;
+    }
+}
+
+/// Swizzle straight RGBA8 rows into premultiplied opaque BGRA8 rows.
+///
+/// Uses a 16-pixel-wide NEON `vld4q_u8`/`vst4q_u8` fast path on `aarch64` when
+/// all 16 pixels in a chunk are opaque (`vminvq_u8(a) == 255`), falling back
+/// to the exact integer premultiply for translucent chunks and tails.
+fn copy_rgba_to_bgra(rgba: &[u8], dst: &mut [u8], w: usize, h: usize, bpr: usize) {
+    for y in 0..h {
+        let src_row = &rgba[y * w * 4..(y + 1) * w * 4];
+        let dst_row = &mut dst[y * bpr..y * bpr + w * 4];
+        #[cfg(target_arch = "aarch64")]
+        {
+            use std::arch::aarch64::{uint8x16x4_t, vld4q_u8, vminvq_u8, vst4q_u8};
+            let chunks = src_row.len() / 64;
+            for i in 0..chunks {
+                let off = i * 64;
+                // SAFETY: `off + 64 <= src_row.len() == dst_row.len()` because
+                // `chunks == src_row.len() / 64` and `dst_row.len() == src_row.len()`.
+                unsafe {
+                    let px = vld4q_u8(src_row.as_ptr().add(off));
+                    if vminvq_u8(px.3) == 255 {
+                        vst4q_u8(
+                            dst_row.as_mut_ptr().add(off),
+                            uint8x16x4_t(px.2, px.1, px.0, px.3),
+                        );
+                    } else {
+                        copy_rgba_to_bgra_scalar(
+                            &src_row[off..off + 64],
+                            &mut dst_row[off..off + 64],
+                        );
+                    }
+                }
+            }
+            let tail = chunks * 64;
+            if tail < src_row.len() {
+                copy_rgba_to_bgra_scalar(&src_row[tail..], &mut dst_row[tail..]);
+            }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            copy_rgba_to_bgra_scalar(src_row, dst_row);
+        }
+    }
+}
+
+// SAFETY: CoreVideo framework `kCVImageBufferTransferFunction_*` symbols are valid static
+// `CFStringRef` constants for the lifetime of the process.
+unsafe fn transfer_function_key(transfer: TransferCharacteristics) -> CFStringRef {
+    match transfer {
+        TransferCharacteristics::Srgb => kCVImageBufferTransferFunction_sRGB,
+        TransferCharacteristics::Pq => kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ,
+        TransferCharacteristics::Hlg => kCVImageBufferTransferFunction_ITU_R_2100_HLG,
+        TransferCharacteristics::Bt709 | TransferCharacteristics::Unspecified => {
+            kCVImageBufferTransferFunction_ITU_R_709_2
+        }
+    }
+}
+
+fn validate_yuv420_planes(
+    w: usize,
+    h: usize,
+    y_len: usize,
+    u_len: usize,
+    v_len: usize,
+    y_stride: usize,
+    uv_stride: usize,
+) -> Result<(), MediaError> {
+    if w == 0 || h == 0 {
+        return Ok(());
+    }
+    let cw = w.div_ceil(2);
+    let ch = h.div_ceil(2);
+    if y_stride < w {
+        return Err(MediaError::InvalidConfig(format!(
+            "YUV420 y_stride ({y_stride}) smaller than width ({w})"
+        )));
+    }
+    if uv_stride < cw {
+        return Err(MediaError::InvalidConfig(format!(
+            "YUV420 uv_stride ({uv_stride}) smaller than chroma width ({cw})"
+        )));
+    }
+    let y_required = (h - 1)
+        .checked_mul(y_stride)
+        .and_then(|o| o.checked_add(w))
+        .ok_or_else(|| MediaError::InvalidConfig("YUV420 Y plane size overflow".into()))?;
+    let uv_required = (ch - 1)
+        .checked_mul(uv_stride)
+        .and_then(|o| o.checked_add(cw))
+        .ok_or_else(|| MediaError::InvalidConfig("YUV420 UV plane size overflow".into()))?;
+    if y_len < y_required {
+        return Err(MediaError::InvalidConfig(format!(
+            "YUV420 Y plane too small: got {y_len}, need at least {y_required}"
+        )));
+    }
+    if u_len < uv_required || v_len < uv_required {
+        return Err(MediaError::InvalidConfig(format!(
+            "YUV420 chroma plane too small: got (u={u_len}, v={v_len}), need at least {uv_required}"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod swizzle_tests {
+    use super::*;
+
+    #[test]
+    fn validate_yuv420_planes_accepts_exact_and_rejects_undersized_or_bad_strides() {
+        // Exact 5x3 frame: chroma is 3x2.
+        assert!(validate_yuv420_planes(5, 3, 2 * 5 + 5, 3 + 3, 3 + 3, 5, 3).is_ok());
+        // Zero dimensions require no bytes.
+        assert!(validate_yuv420_planes(0, 0, 0, 0, 0, 0, 0).is_ok());
+        // Stride too narrow.
+        assert!(validate_yuv420_planes(5, 3, 100, 100, 100, 4, 3).is_err());
+        assert!(validate_yuv420_planes(5, 3, 100, 100, 100, 5, 2).is_err());
+        // Plane buffers too short.
+        assert!(validate_yuv420_planes(5, 3, 14, 6, 6, 5, 3).is_err());
+        assert!(validate_yuv420_planes(5, 3, 15, 5, 6, 5, 3).is_err());
+        assert!(validate_yuv420_planes(5, 3, 15, 6, 5, 5, 3).is_err());
+        // Overflow in stride * height.
+        assert!(validate_yuv420_planes(4, 4, 100, 100, 100, usize::MAX, 2).is_err());
+    }
+
+    #[test]
+    fn transfer_function_key_distinguishes_srgb_pq_hlg_and_bt709() {
+        // SAFETY: Reads CoreVideo static CFStringRef symbols for pointer identity comparison.
+        unsafe {
+            let bt709 = transfer_function_key(TransferCharacteristics::Bt709);
+            let unspec = transfer_function_key(TransferCharacteristics::Unspecified);
+            let srgb = transfer_function_key(TransferCharacteristics::Srgb);
+            let pq = transfer_function_key(TransferCharacteristics::Pq);
+            let hlg = transfer_function_key(TransferCharacteristics::Hlg);
+
+            assert_eq!(bt709, unspec);
+            assert_eq!(srgb, kCVImageBufferTransferFunction_sRGB);
+            assert_eq!(pq, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ);
+            assert_eq!(hlg, kCVImageBufferTransferFunction_ITU_R_2100_HLG);
+            assert_ne!(pq, bt709);
+            assert_ne!(hlg, bt709);
+            assert_ne!(pq, hlg);
+        }
+    }
+
+    #[test]
+    fn copy_rgba_to_bgra_matches_scalar_for_opaque_translucent_and_odd_widths() {
+        let (w, h, bpr) = (37usize, 5usize, 37 * 4 + 16);
+        let mut src = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                src[i] = ((x * 7 + y * 13) % 256) as u8;
+                src[i + 1] = ((x * 11 + y * 5) % 256) as u8;
+                src[i + 2] = ((x * 17 + y * 3) % 256) as u8;
+                src[i + 3] = match y {
+                    0 | 1 => 255, // all-opaque NEON fast path
+                    2 => {
+                        if x == 19 {
+                            128
+                        } else {
+                            255
+                        }
+                    } // mixed chunk triggers scalar fallback
+                    3 => 0,
+                    _ => ((x * 29) % 256) as u8,
+                };
+            }
+        }
+        let mut actual = vec![0xAAu8; bpr * h];
+        let mut expected = vec![0xAAu8; bpr * h];
+        copy_rgba_to_bgra(&src, &mut actual, w, h, bpr);
+        for y in 0..h {
+            copy_rgba_to_bgra_scalar(
+                &src[y * w * 4..(y + 1) * w * 4],
+                &mut expected[y * bpr..y * bpr + w * 4],
+            );
+        }
+        assert_eq!(actual, expected);
     }
 }
