@@ -30,6 +30,10 @@ impl Color {
     /// Parse a CSS hex color: `"#rrggbb"` or `"#rrggbbaa"`.
     pub fn from_hex(hex: &str) -> Option<Self> {
         let s = hex.trim_start_matches('#');
+        // The pairs below are cut at byte offsets, and `from_str_radix` accepts a sign.
+        if !s.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
         match s.len() {
             6 => {
                 let r = u8::from_str_radix(&s[0..2], 16).ok()?;
@@ -1377,6 +1381,15 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn from_hex_rejects_what_is_not_hex_digits() {
+        // Six and eight bytes, so only the digits can tell them apart from colors.
+        for text in ["#aé€", "#é€é", "#+f+f+f", "#ffffff+f"] {
+            assert_eq!(Color::from_hex(text), None, "{text}");
+            assert_eq!(Color::from_css(text), None, "{text}");
+        }
+    }
 
     #[test]
     fn test_color_from_hex() {
