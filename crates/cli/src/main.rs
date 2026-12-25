@@ -160,12 +160,15 @@ async fn main() -> anyhow::Result<()> {
                     println!("{}", serde_json::to_string_pretty(&output.json)?);
                 }
                 Ok(output) => println!("{}", output.human),
-                Err(error) if json_mode => {
-                    let error = format!("{error:#}");
-                    println!("{}", serde_json::json!({"ok": false, "error": error}));
-                    std::process::exit(rust_motion_cli::EXIT_GENERAL_ERROR);
+                Err(failure) => {
+                    if json_mode {
+                        let report = serde_json::json!({"ok": false, "error": failure.message});
+                        println!("{report}");
+                    } else {
+                        eprintln!("Error: {}", failure.message);
+                    }
+                    std::process::exit(failure.exit_code);
                 }
-                Err(error) => return Err(error),
             }
         }
         Commands::Skill { command } => {

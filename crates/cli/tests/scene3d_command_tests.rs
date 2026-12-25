@@ -31,13 +31,13 @@ fn renders_the_example_scene_to_png() {
 }
 
 #[test]
-fn a_broken_scene_exits_1_and_keeps_the_old_output() {
+fn a_broken_scene_exits_4_and_keeps_the_old_output() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("out.png"), b"old").unwrap();
 
     let output = render(dir.path(), r#"{"nodes": [{"id": "a"}]"#);
 
-    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(4), "{}", stderr(&output));
     assert!(stderr(&output).contains("[parse]"), "{}", stderr(&output));
     assert_eq!(std::fs::read(dir.path().join("out.png")).unwrap(), b"old");
 }
@@ -54,7 +54,7 @@ fn an_asset_outside_the_scene_folder_is_refused() {
         r#"{"nodes": [{"id": "a", "shape": {"type": "gltf", "path": "../secret.glb"}}]}"#,
     );
 
-    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(4), "{}", stderr(&output));
     assert!(
         stderr(&output).contains("[asset]") && stderr(&output).contains("outside"),
         "{}",
@@ -86,10 +86,39 @@ fn json_mode_reports_the_picture_and_the_error_as_json() {
     );
 
     let (code, failed) = run("{");
-    assert_eq!(code, Some(1), "{failed}");
+    assert_eq!(code, Some(4), "{failed}");
     assert_eq!(failed["ok"], false);
     assert!(
         failed["error"].as_str().unwrap().starts_with("[parse]"),
         "{failed}"
+    );
+}
+
+#[test]
+fn a_file_that_cannot_be_read_or_written_exits_1() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("out.png")).unwrap();
+
+    let unwritable = render(
+        dir.path(),
+        r#"{"nodes": [{"id": "a", "shape": {"type": "sphere", "radius": 1.0}}]}"#,
+    );
+    let missing = Command::new(env!("CARGO_BIN_EXE_rust-motion"))
+        .args(["scene3d", "render", "nothing.json", "-o", "other.png"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    assert_eq!(unwritable.status.code(), Some(1), "{}", stderr(&unwritable));
+    assert!(
+        stderr(&unwritable).contains("cannot write"),
+        "{}",
+        stderr(&unwritable)
+    );
+    assert_eq!(missing.status.code(), Some(1), "{}", stderr(&missing));
+    assert!(
+        stderr(&missing).contains("cannot read"),
+        "{}",
+        stderr(&missing)
     );
 }

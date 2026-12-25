@@ -1,7 +1,6 @@
 //! 3D scene documents: `rust-motion scene3d`, and the drawing the studio shares with it.
 
-use crate::args::Scene3dCommands;
-use anyhow::Context as _;
+use crate::args::{Scene3dCommands, EXIT_GENERAL_ERROR, EXIT_VALIDATION_ERROR};
 use rust_motion_rasterizer::mesh3d::Mesh3D;
 use rust_motion_rasterizer::scene3d::document::{
     gltf_mesh_from_bytes, render_png, resolve, DocumentError, Picture, Scene3DDocument,
@@ -21,21 +20,36 @@ pub struct Scene3dOutput {
     pub json: Value,
 }
 
+/// A failed `scene3d` command: what to say and how to exit.
+#[derive(Debug)]
+pub struct Scene3dFailure {
+    /// What went wrong. A scene document's errors start with `[<code>]`.
+    pub message: String,
+    /// The process exit code of the CLI contract.
+    pub exit_code: i32,
+}
+
 /// Run a `scene3d` command.
 ///
 /// # Errors
 ///
-/// Fails when the scene cannot be read, does not resolve or cannot be drawn, or when the output
-/// cannot be written. A failed render leaves an existing output file untouched.
-pub fn run(command: &Scene3dCommands) -> anyhow::Result<Scene3dOutput> {
+/// A scene that does not resolve or cannot be drawn exits with [`EXIT_VALIDATION_ERROR`]; a file
+/// that cannot be read or written, with [`EXIT_GENERAL_ERROR`]. A failed render leaves an existing
+/// output file untouched.
+pub fn run(command: &Scene3dCommands) -> Result<Scene3dOutput, Scene3dFailure> {
+    let failed = |exit_code, message| Scene3dFailure { message, exit_code };
     match command {
         Scene3dCommands::Render { scene, output } => {
-            let text = std::fs::read_to_string(scene)
-                .with_context(|| format!("cannot read {}", scene.display()))?;
-            let picture =
-                draw_scene(&text, scene_folder(scene), None).map_err(anyhow::Error::msg)?;
-            std::fs::write(output, &picture.png)
-                .with_context(|| format!("cannot write {}", output.display()))?;
+            let text = std::fs::read_to_string(scene).map_err(|error| {
+                let message = format!("cannot read {}: {error}", scene.display());
+                failed(EXIT_GENERAL_ERROR, message)
+            })?;
+            let picture = draw_scene(&text, scene_folder(scene), None)
+                .map_err(|message| failed(EXIT_VALIDATION_ERROR, message))?;
+            std::fs::write(output, &picture.png).map_err(|error| {
+                let message = format!("cannot write {}: {error}", output.display());
+                failed(EXIT_GENERAL_ERROR, message)
+            })?;
             Ok(Scene3dOutput {
                 human: format!(
                     "Wrote {} ({}x{})",
