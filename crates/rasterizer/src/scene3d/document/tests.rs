@@ -555,3 +555,49 @@ fn gltf_assets_keep_their_authored_size() {
         crate::scene3d::Geometry3D::Mesh(_)
     ));
 }
+
+fn picture_of(value: serde_json::Value, max_side: Option<u32>) -> (Picture, image::RgbaImage) {
+    let picture = render_png(&resolved(&doc(value)), max_side).expect("renders");
+    let decoded = image::load_from_memory(&picture.png)
+        .expect("a PNG")
+        .to_rgba8();
+    assert_eq!(decoded.dimensions(), (picture.width, picture.height));
+    (picture, decoded)
+}
+
+#[test]
+fn render_png_uses_the_viewport_and_draws_the_nodes() {
+    let (picture, image) = picture_of(
+        json!({
+            "viewport": { "width": 320, "height": 180 },
+            "background": "#102030",
+            "nodes": [ { "id": "block", "shape": { "type": "box", "size": [1.0, 1.0, 1.0] },
+                         "material": { "color": "#ff0000" } } ]
+        }),
+        None,
+    );
+    assert_eq!((picture.width, picture.height), (320, 180));
+    assert_eq!(image.get_pixel(0, 0).0, [16, 32, 48, 255]);
+    let [r, g, b, _] = image.get_pixel(160, 90).0;
+    assert!(
+        u32::from(r) > 2 * u32::from(g) && u32::from(r) > 2 * u32::from(b),
+        "centre pixel is not the red box: {r},{g},{b}"
+    );
+}
+
+#[test]
+fn render_png_shrinks_the_longer_side_to_max_side() {
+    let scene = |width: u32, height: u32| {
+        json!({
+            "viewport": { "width": width, "height": height },
+            "nodes": [ { "id": "block", "shape": { "type": "box", "size": [1.0, 1.0, 1.0] } } ]
+        })
+    };
+    let size = |value, max_side| {
+        let (picture, _) = picture_of(value, max_side);
+        (picture.width, picture.height)
+    };
+    assert_eq!(size(scene(1600, 900), Some(320)), (320, 180));
+    assert_eq!(size(scene(900, 1600), Some(320)), (180, 320));
+    assert_eq!(size(scene(1600, 900), Some(4000)), (1600, 900));
+}

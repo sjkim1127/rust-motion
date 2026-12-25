@@ -17,6 +17,7 @@
 mod error;
 mod inspect;
 mod patch;
+mod picture;
 mod resolve;
 mod schema;
 
@@ -29,6 +30,7 @@ pub use inspect::{
     NodeFacts, ScreenBox, ViewportFacts,
 };
 pub use patch::{apply_patch, PatchOp};
+pub use picture::{render_png, Picture};
 pub use resolve::{
     gltf_mesh_from_bytes, no_assets, resolve, ResolvedCamera, ResolvedNode, ResolvedScene,
 };
