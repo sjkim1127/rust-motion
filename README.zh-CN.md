@@ -73,7 +73,7 @@ Rust Motion 不是 Remotion 的即插即用替代品。两者做出了不同的�
 整幅画由一个包含 WGSL 着色器的 Rhai 脚本 [`examples/luna-moth-collage.rhai`](examples/luna-moth-collage.rhai) 绘制,不使用任何图像文件。着色器只能在 GPU 上运行,因此需要 `--backend gpu`。请在本仓库的检出目录中运行:
 
 ```bash
-cargo run --release -p rust-motion-cli --features gpu -- render \
+cargo run --release -p rust-motion-cli -- render \
   --script examples/luna-moth-collage.rhai --backend gpu \
   --width 1080 --height 1350 --fps 30 --duration 120 -o luna-moth.mp4
 ```
@@ -98,10 +98,9 @@ cargo run --release -p rust-motion-cli --features gpu -- render \
 
 Rust Motion 遵循 [SemVer 2.x](docs/specifications/stability.md)。
 
-**稳定(Stable):** `Scene` / `SceneNode` 类型,`SceneEmitter` 及时间容器(`SceneSequence`、`SceneSeries`、`SceneLoop`、`SceneTransitionSeries`),项目 schema,渲染器 API,CLI 命令 `render`、`render-project`、`validate`、`inspect`、`doctor`、`probe`、`serve`,以及 Python 绑定。
+**稳定(Stable):** `Scene` / `SceneNode` 类型,`SceneEmitter` 及时间容器(`SceneSequence`、`SceneSeries`、`SceneLoop`、`SceneTransitionSeries`),项目 schema,渲染器 API,CLI 命令 `render`、`render-project`、`validate`、`inspect`、`doctor`、`probe`、`serve`,`wgpu` GPU 后端(`--backend gpu`;CPU 光栅化器仍是参考实现,也是默认后端),以及 Python 绑定。
 
 **实验性(Experimental)**(可能在次版本中变更):
-- `wgpu` GPU 后端(CPU 光栅化器仍是参考实现),
 - 浏览器 worker 后端(`--backend browser`),
 - 可选的 Remotion 兼容桥(`rust-motion remotion ...`):委托给用户项目安装的 Remotion 包和 Node.js,
 - `rust-motion migrate`:针对 Remotion `.tsx` 文件的启发式脚手架工具,请把它的输出当作起点,而不是忠实的移植。
@@ -338,7 +337,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
                   ▼                                     ▼
      ┌─────────────────────────┐           ┌─────────────────────────┐
      │ CPU rasterizer          │           │ GPU rasterizer          │
-     │ tiny-skia + Rayon       │           │ wgpu (experimental)     │
+     │ tiny-skia + Rayon       │           │ wgpu                    │
      │ (reference output)      │           │                         │
      └────────────┬────────────┘           └────────────┬────────────┘
                   └──────────────────┬──────────────────┘

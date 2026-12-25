@@ -73,7 +73,7 @@ Rust Motion は Remotion の完全な代替ではありません。両者は異�
 WGSL シェーダーを含む 1 本の Rhai スクリプト [`examples/luna-moth-collage.rhai`](examples/luna-moth-collage.rhai) で描いており、画像ファイルは使いません。シェーダーは GPU でしか実行されないため、`--backend gpu` が必要です。このリポジトリをチェックアウトしたディレクトリで実行してください。
 
 ```bash
-cargo run --release -p rust-motion-cli --features gpu -- render \
+cargo run --release -p rust-motion-cli -- render \
   --script examples/luna-moth-collage.rhai --backend gpu \
   --width 1080 --height 1350 --fps 30 --duration 120 -o luna-moth.mp4
 ```
@@ -98,10 +98,9 @@ cargo run --release -p rust-motion-cli --features gpu -- render \
 
 Rust Motion は [SemVer 2.x](docs/specifications/stability.md) に従います。
 
-**安定(Stable):** `Scene` / `SceneNode` 型、`SceneEmitter` と時間コンテナ(`SceneSequence`、`SceneSeries`、`SceneLoop`、`SceneTransitionSeries`)、プロジェクトスキーマ、レンダラ API、CLI コマンド `render`、`render-project`、`validate`、`inspect`、`doctor`、`probe`、`serve`、そして Python のバインディング。
+**安定(Stable):** `Scene` / `SceneNode` 型、`SceneEmitter` と時間コンテナ(`SceneSequence`、`SceneSeries`、`SceneLoop`、`SceneTransitionSeries`)、プロジェクトスキーマ、レンダラ API、CLI コマンド `render`、`render-project`、`validate`、`inspect`、`doctor`、`probe`、`serve`、`wgpu` GPU バックエンド(`--backend gpu`。CPU ラスタライザが引き続きリファレンスでありデフォルトです)、そして Python のバインディング。
 
 **実験的(Experimental)**(マイナーリリースで変更される可能性があります):
-- `wgpu` GPU バックエンド(CPU ラスタライザが引き続きリファレンスです)、
 - ブラウザワーカーバックエンド(`--backend browser`)、
 - 任意の Remotion 互換ブリッジ(`rust-motion remotion ...`): ユーザーのプロジェクトにインストールされた Remotion パッケージと Node.js に委譲します、
 - `rust-motion migrate`: Remotion の `.tsx` ファイル向けのヒューリスティックなスキャフォールダです。出力は忠実な移植ではなく、出発点として扱ってください。
@@ -338,7 +337,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
                   ▼                                     ▼
      ┌─────────────────────────┐           ┌─────────────────────────┐
      │ CPU rasterizer          │           │ GPU rasterizer          │
-     │ tiny-skia + Rayon       │           │ wgpu (experimental)     │
+     │ tiny-skia + Rayon       │           │ wgpu                    │
      │ (reference output)      │           │                         │
      └────────────┬────────────┘           └────────────┬────────────┘
                   └──────────────────┬──────────────────┘

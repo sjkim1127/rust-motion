@@ -173,7 +173,7 @@ rust-motion render [OPTIONS]
   - `--hw-accel <MODE>`: `auto`, `none`, `videotoolbox`, `vaapi`, `nvenc`, `qsv`, `d3d11va`
   - `--timeout-seconds <SECS>`: Abort render after timeout
   - `--profile`: Output telemetry and pipeline stage timings table
-  - `--strict-gpu` [EXPERIMENTAL]: Fail instead of rendering any part of a frame on the CPU. Needs `--backend gpu` or `auto` and a hardware adapter; see [backends](../architecture/backends.md#32-gpu--accelerated-wgpu-backend)
+  - `--strict-gpu`: Fail instead of rendering any part of a frame on the CPU. Needs `--backend gpu` or `auto` and a hardware adapter; see [backends](../architecture/backends.md#32-gpu--accelerated-wgpu-backend)
 - **Security & Sandboxing**:
   - `--sandbox-root <DIR>`: Permitted asset root directory (may be repeated)
   - `--permissive`: Disable sandbox isolation
