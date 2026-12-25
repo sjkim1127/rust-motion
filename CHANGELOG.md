@@ -43,8 +43,10 @@
 - **glTF models** (`parse_gltf`, `parse_glb`, scene documents and the Rhai `gltf()`):
   - Only the first buffer may leave out its `uri`, and the GLB binary chunk is no longer copied; a 1 MB file with many such buffers took gigabytes.
   - The animations of one model may decode to at most 256 MiB, and scene documents no longer decode them; a 2 MB file with many channels took gigabytes.
-  - An accessor that runs past its `bufferView`, and a `POSITION` that is not a finite number, are errors. A NaN position panicked the CPU renderer.
-- **`rust-motion-mcp`**: a line that is not UTF-8 is answered with a parse error instead of ending the server.
+  - An accessor that runs past its `bufferView`, a `POSITION` that is not a finite number, and a face index past the vertex count are errors. A NaN position panicked the CPU renderer.
+- **`rust-motion-mcp`**: a line that is not UTF-8 is answered with a parse error instead of ending the server, and a tool that panics fails only its own call, with `<tool> failed inside the server: <reason>`.
+- **`Color::from_hex`, and so `Color::from_css`, returns `None` for text that is not ASCII** (`rust-motion-rasterizer`) instead of panicking.
+- **`Scene3DCamera::project_point` returns `None` for a point with no finite place on the screen**, such as one with a NaN or infinite coordinate.
 - **A GPU error no longer aborts the process.** An error `wgpu` reports or panics with during a render, such as running out of memory, now fails that render with `GPU error: ...`; no frame rendered after it is handed on.
 - **Pictures larger than a GPU texture** (an image, GIF, video or painted stroke, or a Lottie drawn that large) panicked the GPU backend. The whole frame is now rendered by the CPU fallback and counted as `texture_limit`.
 - **`rust-motion-media-hwaccel`**: validated `CpuYuv420` plane sizes and strides before locking the `CVPixelBuffer`, guarded `CFDataGetLength` against negative `CFIndex` before casting to `usize`, checked `AudioBufferList::m_number_buffers` and `u32` chunk bounds in `feed_pcm_callback`, mapped `TransferCharacteristics::{Srgb, Pq, Hlg}` to their matching CoreVideo transfer constants instead of collapsing to BT.709, and documented `// SAFETY:` invariants on the three C callbacks.
