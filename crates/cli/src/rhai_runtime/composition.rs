@@ -13,10 +13,10 @@ pub struct RhaiComposition {
     may_emit_audio: bool,
 }
 
+/// Blank out comments and plain string literals, so that the word `audio` in
+/// them is not taken for a call. Where it cannot follow the syntax it keeps the
+/// text, which can only find too much: missing a call would drop the sound.
 fn strip_comments_and_plain_strings(source: &str) -> String {
-    // Strip `//`, `/* ... */`, `"..."`, and `'...'` so comments and plain text
-    // literals do not trigger a full-timeline audio pre-pass. Backtick strings
-    // are kept verbatim because Rhai allows `${...}` interpolation inside them.
     let bytes = source.as_bytes();
     let mut out = String::with_capacity(source.len());
     let mut i = 0;
@@ -30,12 +30,31 @@ fn strip_comments_and_plain_strings(source: &str) -> String {
                 out.push(' ');
             }
             b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                // Rhai nests block comments.
+                let mut depth = 1;
                 i += 2;
-                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                    i += 1;
+                while i < bytes.len() && depth > 0 {
+                    if bytes[i..].starts_with(b"/*") {
+                        depth += 1;
+                        i += 2;
+                    } else if bytes[i..].starts_with(b"*/") {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
                 }
-                i = (i + 2).min(bytes.len());
                 out.push(' ');
+            }
+            // Backtick strings (with `${...}` code in them) and raw strings
+            // are not followed: keep everything from here on.
+            b'`' => {
+                out.push_str(&source[i..]);
+                break;
+            }
+            b'#' if matches!(bytes.get(i + 1), Some(b'"' | b'#')) => {
+                out.push_str(&source[i..]);
+                break;
             }
             quote @ (b'"' | b'\'') => {
                 i += 1;
@@ -173,7 +192,43 @@ impl PreparedComposition for PreparedRhaiComposition<'_> {
 
 #[cfg(test)]
 mod audio_scan_tests {
-    use super::source_may_emit_audio;
+    use super::{source_may_emit_audio, Composition, NativeCompositionContext, RhaiComposition};
+
+    /// Each of these adds audio when it renders, so none may be taken for a
+    /// silent script, which would lose its sound without any error.
+    #[test]
+    fn detects_calls_that_follow_quotes_and_comment_marks() {
+        let context = NativeCompositionContext {
+            width: 64,
+            height: 64,
+            fps: 30.0,
+            duration_in_frames: 1,
+        };
+        for before_the_call in [
+            r#"let t = `Let's go`;"#,
+            r#"let t = `12" vinyl`;"#,
+            r#"let u = `https://x.dev`;"#,
+            r##"let s = #"a " b"#;"##,
+            "/* /* */ don't */",
+        ] {
+            let script = format!(
+                "fn render(ctx, props) {{\n let out = scene();\n {before_the_call}\n \
+                 out.audio(\"a.wav\", 1.0);\n out\n}}"
+            );
+            let composition = RhaiComposition::from_source("scan", &script).unwrap();
+            let prepared = composition
+                .prepare(&serde_json::json!({}), context)
+                .unwrap();
+
+            let tracks = prepared.render(0).unwrap().audio_tracks();
+            assert_eq!(tracks.len(), 1, "{before_the_call}");
+            // `None` means "unknown, evaluate the timeline to collect them".
+            assert!(
+                prepared.audio_tracks().unwrap().is_none(),
+                "taken for silent: {before_the_call}"
+            );
+        }
+    }
 
     #[test]
     fn ignores_comments_and_plain_strings() {
@@ -183,6 +238,7 @@ mod audio_scan_tests {
             fn render(ctx, props) {
                 let s = "--audio soundtrack.wav eval call";
                 let ch = 'audio';
+                let map = #{ a: "audio" };
                 let out = scene();
                 out.audio_visualizer(0.0, 0.0, 100.0, 100.0, "a.wav", ctx.time, "#fff", "bars");
                 out.text(0.0, 20.0, s, 20.0, "#fff");
