@@ -1,4 +1,4 @@
-# ADR 0007: Scene3D is defined by a shared draw list and a CPU reference rasterizer
+# ADR 0010: Scene3D is defined by a shared draw list and a CPU reference rasterizer
 
 - Status: Accepted
 - Date: 2026-12-23
@@ -7,10 +7,10 @@
 
 `SceneNode::Scene3D` was drawn by a painter's-algorithm renderer: faces sorted by average
 depth, one flat colour per face, metallic, roughness and emissive ignored, faces that crossed
-the near plane dropped, and `casts_shadows` without effect. GPU backends could not draw it and
-rendered it as a bounded CPU island. A native GPU renderer needs a definition of correct output
-that it can be tested against, and it must reach that output without reimplementing every scene
-decision.
+the near plane dropped, and `casts_shadows` without effect. GPU backends rendered it as a
+bounded CPU island, and `wgpu` later repeated the same painter-sorted faces. A native GPU
+renderer needs a definition of correct output that it can be tested against, and it must reach
+that output without reimplementing every scene decision.
 
 ## Decision
 

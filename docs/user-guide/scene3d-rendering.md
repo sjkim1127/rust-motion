@@ -44,6 +44,12 @@ faces that meet at 40° or less, and faces without area are dropped. Around a ve
 than 64 faces, faces with nearly the same direction are smoothed together, so the limit is exact
 only to about 1° there.
 
+`Geometry3D::ExtrudedPath` fills SVG path data with the nonzero rule, holes included, and extrudes
+it along z from `-depth / 2` to `depth / 2`, centred on the origin and the same way up as on screen;
+one SVG unit is one world unit. `bevel_radius` rounds the cap edges in `bevel_segments` steps (at
+most 32), and either being 0 leaves them sharp. Invalid path data, a depth that is not positive or a
+path without any area draws nothing.
+
 `Geometry3D::GltfAsset` is not loaded and draws a 100-unit cube. Decode the file with
 `scene3d::document::gltf_mesh_from_bytes` and use `Geometry3D::Mesh` instead.
 
