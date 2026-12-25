@@ -62,6 +62,38 @@ Rust Motion 不是 Remotion 的即插即用替代品。两者做出了不同的�
 
 ---
 
+## 画廊
+
+### 用现在的 Rust Motion 制作
+
+<p align="center">
+  <img src="./assets/luna-moth-collage.jpg" alt="拼贴画:扇贝纹天空与花田之间,一只翅膀上长着眼睛的月形天蚕蛾悬在石拱门上方" width="480" />
+</p>
+
+整幅画由一个包含 WGSL 着色器的 Rhai 脚本 [`examples/luna-moth-collage.rhai`](examples/luna-moth-collage.rhai) 绘制,不使用任何图像文件。着色器只能在 GPU 上运行,因此需要 `--backend gpu`。请在本仓库的检出目录中运行:
+
+```bash
+cargo run --release -p rust-motion-cli --features gpu -- render \
+  --script examples/luna-moth-collage.rhai --backend gpu \
+  --width 1080 --height 1350 --fps 30 --duration 120 -o luna-moth.mp4
+```
+
+输出为一段 1080x1350、时长 4 秒的视频,上图是它的第一帧(已缩小)。
+
+### 实验性 3D 目标图像
+
+下面这些图像是后续 3D 工作的目标。它们由 [`examples/3d-art`](examples/3d-art) 中的原型渲染器渲染,**目前还不是由 Rust Motion 引擎渲染的**,并且不使用任何图像、纹理或网格文件。
+
+| 爱心 | 衍纸 | 果冻 |
+|---|---|---|
+| ![成排的光滑立体爱心](assets/3d-art/hearts.jpg) | ![卷起的纸圈和纸带](assets/3d-art/quill.jpg) | ![顶着樱桃的炫彩果冻](assets/3d-art/jelly.jpg) |
+| **玻璃** | **花束** | **玩具小生物** |
+| ![悬浮的透明玻璃造型](assets/3d-art/glass.jpg) | ![一簇光亮的玩具花朵和积木](assets/3d-art/flower-cluster.jpg) | ![拿着棒棒糖的小玩具生物](assets/3d-art/toy-creature.jpg) |
+
+各项目的运行方法:[爱心与衍纸](examples/3d-art/hearts-quill/README.md)、[果冻与玻璃](examples/3d-art/jelly-glass/README.md)、[花束与玩具小生物](examples/3d-art/toys/README.md)。
+
+---
+
 ## 状态
 
 Rust Motion 遵循 [SemVer 2.x](docs/specifications/stability.md)。

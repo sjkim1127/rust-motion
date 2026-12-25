@@ -1,0 +1,21 @@
+[package]
+name = "jelly-glass"
+version = "0.0.0"
+edition = "2021"
+description = "Experimental prototype: a procedural SDF path tracer on a wgpu compute shader"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+wgpu = "=22.1.0"
+pollster = "=1.0.3"
+bytemuck = { version = "=1.25.2", features = ["derive"] }
+png = "=0.18.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+# This example is its own workspace and is not part of the repository workspace.
+[workspace]

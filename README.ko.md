@@ -62,6 +62,38 @@ Rust Motion은 Remotion을 그대로 대체하는 제품이 아닙니다. 두 �
 
 ---
 
+## 갤러리
+
+### 지금 Rust Motion으로 만든 작품
+
+<p align="center">
+  <img src="./assets/luna-moth-collage.jpg" alt="부채꼴 무늬 하늘과 꽃밭 사이, 돌 아치 위에 날개에 눈이 있는 달나방이 떠 있는 콜라주" width="480" />
+</p>
+
+WGSL 셰이더를 담은 Rhai 스크립트 하나([`examples/luna-moth-collage.rhai`](examples/luna-moth-collage.rhai))로 만들었으며, 이미지 파일은 쓰지 않습니다. 셰이더는 GPU에서만 실행되므로 `--backend gpu`가 필요합니다. 이 저장소를 체크아웃한 디렉터리에서 실행하세요.
+
+```bash
+cargo run --release -p rust-motion-cli --features gpu -- render \
+  --script examples/luna-moth-collage.rhai --backend gpu \
+  --width 1080 --height 1350 --fps 30 --duration 120 -o luna-moth.mp4
+```
+
+결과물은 1080x1350 크기의 4초짜리 영상이며, 위 이미지는 첫 프레임을 축소한 것입니다.
+
+### 실험적 3D 목표 이미지
+
+아래 이미지는 앞으로의 3D 작업이 목표로 삼는 이미지입니다. [`examples/3d-art`](examples/3d-art)의 프로토타입 렌더러가 렌더링한 것이며 **아직 Rust Motion 엔진이 렌더링한 것이 아닙니다**. 이미지, 텍스처, 메시 파일은 쓰지 않습니다.
+
+| 하트 | 퀼링 | 젤리 |
+|---|---|---|
+| ![줄지어 놓인 윤기 나는 입체 하트](assets/3d-art/hearts.jpg) | ![돌돌 말린 종이 코일과 리본](assets/3d-art/quill.jpg) | ![체리를 올린 무지갯빛 젤리 돔](assets/3d-art/jelly.jpg) |
+| **유리** | **꽃 뭉치** | **장난감 생물** |
+| ![공중에 떠 있는 투명한 유리 도형](assets/3d-art/glass.jpg) | ![윤기 나는 장난감 꽃과 블록 뭉치](assets/3d-art/flower-cluster.jpg) | ![막대사탕을 든 작은 장난감 생물](assets/3d-art/toy-creature.jpg) |
+
+각 프로젝트 실행 방법: [하트와 퀼링](examples/3d-art/hearts-quill/README.md), [젤리와 유리](examples/3d-art/jelly-glass/README.md), [꽃 뭉치와 장난감 생물](examples/3d-art/toys/README.md).
+
+---
+
 ## 상태
 
 Rust Motion은 [SemVer 2.x](docs/specifications/stability.md)를 따릅니다.

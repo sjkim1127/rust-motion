@@ -62,6 +62,38 @@ Rust Motion は Remotion の完全な代替ではありません。両者は異�
 
 ---
 
+## ギャラリー
+
+### 現在の Rust Motion で制作した作品
+
+<p align="center">
+  <img src="./assets/luna-moth-collage.jpg" alt="扇形模様の空と花畑の間で、羽に目を持つオオミズアオが石のアーチの上に浮かぶコラージュ" width="480" />
+</p>
+
+WGSL シェーダーを含む 1 本の Rhai スクリプト [`examples/luna-moth-collage.rhai`](examples/luna-moth-collage.rhai) で描いており、画像ファイルは使いません。シェーダーは GPU でしか実行されないため、`--backend gpu` が必要です。このリポジトリをチェックアウトしたディレクトリで実行してください。
+
+```bash
+cargo run --release -p rust-motion-cli --features gpu -- render \
+  --script examples/luna-moth-collage.rhai --backend gpu \
+  --width 1080 --height 1350 --fps 30 --duration 120 -o luna-moth.mp4
+```
+
+出力は 1080x1350、4 秒の動画で、上の画像はその最初のフレームを縮小したものです。
+
+### 実験的な 3D の目標画像
+
+以下は今後の 3D 対応で目標とする画像です。[`examples/3d-art`](examples/3d-art) のプロトタイプレンダラーで描いたもので、**まだ Rust Motion エンジンでレンダリングしたものではありません**。画像、テクスチャ、メッシュのファイルは使っていません。
+
+| ハート | クイリング | ゼリー |
+|---|---|---|
+| ![つやのある立体的なハートの列](assets/3d-art/hearts.jpg) | ![巻いた紙のコイルとリボン](assets/3d-art/quill.jpg) | ![さくらんぼをのせた虹色のゼリードーム](assets/3d-art/jelly.jpg) |
+| **ガラス** | **花の束** | **おもちゃの生き物** |
+| ![宙に浮かぶ透明なガラスの形状](assets/3d-art/glass.jpg) | ![つやのあるおもちゃの花とブロックの束](assets/3d-art/flower-cluster.jpg) | ![棒付きキャンディーを持つ小さなおもちゃの生き物](assets/3d-art/toy-creature.jpg) |
+
+各プロジェクトの実行方法: [ハートとクイリング](examples/3d-art/hearts-quill/README.md)、[ゼリーとガラス](examples/3d-art/jelly-glass/README.md)、[花の束とおもちゃの生き物](examples/3d-art/toys/README.md)。
+
+---
+
 ## ステータス
 
 Rust Motion は [SemVer 2.x](docs/specifications/stability.md) に従います。

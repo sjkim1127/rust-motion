@@ -1,0 +1,18 @@
+[package]
+name = "toys"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+wgpu = { version = "=22.1.0", default-features = false, features = ["wgsl", "metal"] }
+pollster = "1.0.3"
+bytemuck = { version = "1.25", features = ["derive"] }
+png = "0.18.1"
+
+[profile.release]
+opt-level = 3
+
+# Standalone project: not a member of the repository workspace.
+[workspace]
