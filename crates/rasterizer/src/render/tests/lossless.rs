@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn moving_scene(frame: u32) -> Scene {
+pub(super) fn moving_scene(frame: u32) -> Scene {
     let mut scene = Scene::new();
     scene.push(SceneNode::Rect {
         x: frame as f32 * 3.0,
@@ -27,7 +27,7 @@ fn moving_scene(frame: u32) -> Scene {
     scene
 }
 
-fn expected_frames(width: u32, height: u32, fps: f64, frames: u32) -> Vec<Vec<u8>> {
+pub(super) fn expected_frames(width: u32, height: u32, fps: f64, frames: u32) -> Vec<Vec<u8>> {
     let backend = TinySkiaBackend::headless();
     (0..frames)
         .map(|frame| {

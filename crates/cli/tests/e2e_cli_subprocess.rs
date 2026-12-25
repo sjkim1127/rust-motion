@@ -89,12 +89,63 @@ fn e2e_hello_world_mp4() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn e2e_gif_render_writes_an_animation() {
+    use image::AnimationDecoder;
+
+    let dir = tmp_dir("gif");
+    let output = dir.join("out.gif");
+    let result = Command::new(cli_bin())
+        .args([
+            "render",
+            "--composition",
+            "HelloWorld",
+            "--output",
+            output.to_str().unwrap(),
+            "--width",
+            "64",
+            "--height",
+            "36",
+            "--fps",
+            "10",
+            "--duration",
+            "5",
+            "--codec",
+            "gif",
+        ])
+        .output()
+        .expect("Failed to spawn rust-motion CLI");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+
+    let file = std::io::BufReader::new(fs::File::open(&output).expect("GIF output"));
+    let frames = image::codecs::gif::GifDecoder::new(file)
+        .expect("a GIF header")
+        .into_frames()
+        .collect_frames()
+        .expect("GIF frames");
+    assert_eq!(frames[0].buffer().dimensions(), (64, 36));
+    // Identical frames share one image, so the duration is the thing to check.
+    let milliseconds: u32 = frames
+        .iter()
+        .map(|frame| {
+            let (numerator, denominator) = frame.delay().numer_denom_ms();
+            numerator / denominator
+        })
+        .sum();
+    assert_eq!(milliseconds, 500);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Codecs the built-in encoder cannot produce fail with a clear error, exit code 3, and no output
 /// file.
 #[test]
 fn e2e_unsupported_codecs_fail_clearly() {
     for (codec, file_name) in [
-        ("gif", "out.gif"),
         ("vp9", "out.webm"),
         ("av1", "out_av1.webm"),
         ("prores", "out.mov"),

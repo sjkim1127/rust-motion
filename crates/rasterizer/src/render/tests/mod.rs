@@ -12,6 +12,7 @@ mod audio;
 mod callbacks;
 mod encode;
 mod frames;
+mod gif;
 mod lossless;
 mod still;
 mod streaming;

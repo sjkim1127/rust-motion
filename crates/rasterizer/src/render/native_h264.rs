@@ -102,7 +102,7 @@ impl<'a> NativeH264FrameSink<'a> {
         if !matches!(config.codec, VideoCodec::H264 | VideoCodec::H265) {
             return Err(RasterError::ImageEncode(format!(
                 "{:?} output is {NOT_BUILT_IN}; they write H.264 (all platforms) and H.265 (macOS \
-                 VideoToolbox) in MP4, and RMLC lossless (.rmlc)",
+                 VideoToolbox) in MP4, animated GIF (.gif) and RMLC lossless (.rmlc)",
                 config.codec
             )));
         }

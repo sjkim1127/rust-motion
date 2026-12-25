@@ -100,8 +100,6 @@ where
     F: Fn(u32) -> Result<Scene, E> + Send + Sync,
     E: std::fmt::Display + Send,
 {
-    let width = config.width;
-    let height = config.height;
     let (output_width, output_height) = config.output_dimensions()?;
     let fps = config.fps;
     let total = config.duration_in_frames;
@@ -123,39 +121,52 @@ where
         ));
     }
 
-    let render_native = || {
-        render_with_native_h264(
-            backend,
-            config,
-            &scene_fn,
-            concurrency,
-            width,
-            height,
-            output_width,
-            output_height,
-            fps,
-            total,
-            started,
-            output_preexisted,
-        )
-    };
-    if config.codec == VideoCodec::Lossless {
-        render_with_native_rmlc(
-            backend,
-            config,
-            &scene_fn,
-            concurrency,
-            width,
-            height,
-            output_width,
-            output_height,
-            fps,
-            total,
-            started,
-            output_preexisted,
-        )?;
-    } else {
-        render_native()?;
+    match config.codec {
+        VideoCodec::Lossless => {
+            let sink = NativeLosslessFrameSink::new(config, output_width, output_height, started)?;
+            render_file(
+                backend,
+                config,
+                &scene_fn,
+                concurrency,
+                started,
+                output_preexisted,
+                false,
+                sink,
+                NativeLosslessFrameSink::finish,
+            )?;
+        }
+        VideoCodec::Gif => {
+            let sink = NativeGifFrameSink::new(config, output_width, output_height, started)?;
+            render_file(
+                backend,
+                config,
+                &scene_fn,
+                concurrency,
+                started,
+                output_preexisted,
+                // Quantizing and compressing run beside rendering.
+                true,
+                sink,
+                NativeGifFrameSink::finish,
+            )?;
+        }
+        // The H.264 writer also reports the codecs that are not built in.
+        _ => {
+            let sink = NativeH264FrameSink::new(config, output_width, output_height, started)?;
+            let encodes_on_cpu = sink.encodes_on_cpu();
+            render_file(
+                backend,
+                config,
+                &scene_fn,
+                concurrency,
+                started,
+                output_preexisted,
+                encodes_on_cpu,
+                sink,
+                NativeH264FrameSink::finish,
+            )?;
+        }
     }
 
     let capabilities = backend.capabilities();
@@ -273,96 +284,47 @@ where
     }
 }
 
-fn render_with_native_h264<F, B, E>(
+/// Renders every frame into `sink` and completes its file with `finish`. A failure removes the
+/// output unless it was there before.
+fn render_file<F, B, E, S>(
     backend: &B,
     config: &PipeConfig,
     scene_fn: &F,
     concurrency: usize,
-    width: u32,
-    height: u32,
-    output_width: u32,
-    output_height: u32,
-    fps: f64,
-    total: u32,
     started: Instant,
     output_preexisted: bool,
+    consume_on_own_thread: bool,
+    mut sink: S,
+    finish: impl FnOnce(S) -> Result<(), RasterError>,
 ) -> Result<(), RasterError>
 where
     B: RasterizerBackend + Send + Sync,
     F: Fn(u32) -> Result<Scene, E> + Send + Sync,
     E: std::fmt::Display + Send,
+    S: FrameSink + Send,
 {
-    let mut sink = NativeH264FrameSink::new(config, output_width, output_height, started)?;
-    let encodes_on_cpu = sink.encodes_on_cpu();
-    let render_result = render_frames_into_sink(
+    let rendered = render_frames_into_sink(
         backend,
         config,
         scene_fn,
         concurrency,
-        width,
-        height,
-        fps,
-        total,
+        config.width,
+        config.height,
+        config.fps,
+        config.duration_in_frames,
         started,
-        encodes_on_cpu,
+        consume_on_own_thread,
         &mut sink,
     );
-    if let Err(error) = render_result {
-        drop(sink);
-        remove_failed_output(&config.output, output_preexisted);
-        return Err(error);
-    }
-    if let Err(error) = sink.finish() {
-        remove_failed_output(&config.output, output_preexisted);
-        return Err(error);
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_with_native_rmlc<F, B, E>(
-    backend: &B,
-    config: &PipeConfig,
-    scene_fn: &F,
-    concurrency: usize,
-    width: u32,
-    height: u32,
-    output_width: u32,
-    output_height: u32,
-    fps: f64,
-    total: u32,
-    started: Instant,
-    output_preexisted: bool,
-) -> Result<(), RasterError>
-where
-    B: RasterizerBackend + Send + Sync,
-    F: Fn(u32) -> Result<Scene, E> + Send + Sync,
-    E: std::fmt::Display + Send,
-{
-    let mut sink = NativeLosslessFrameSink::new(config, output_width, output_height, started)?;
-    let render_result = render_frames_into_sink(
-        backend,
-        config,
-        scene_fn,
-        concurrency,
-        width,
-        height,
-        fps,
-        total,
-        started,
-        false,
-        &mut sink,
-    );
-    if let Err(error) = render_result {
-        drop(sink);
-        remove_failed_output(&config.output, output_preexisted);
-        return Err(error);
-    }
-    if let Err(error) = sink.finish() {
-        remove_failed_output(&config.output, output_preexisted);
-        return Err(error);
-    }
-    Ok(())
+    let written = match rendered {
+        Ok(()) => finish(sink),
+        Err(error) => {
+            // Closes the file before it is removed.
+            drop(sink);
+            Err(error)
+        }
+    };
+    written.inspect_err(|_| remove_failed_output(&config.output, output_preexisted))
 }
 
 pub(super) fn remove_failed_output(path: &Path, preexisted: bool) {

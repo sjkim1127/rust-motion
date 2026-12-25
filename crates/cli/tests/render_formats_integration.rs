@@ -142,6 +142,42 @@ async fn lossless_rmlc_rejects_scene_audio_that_starts_after_the_first_frame() {
 }
 
 #[tokio::test]
+async fn gif_leaves_out_the_audio_of_a_composition() {
+    let temp = unique_temp_dir();
+    std::fs::create_dir_all(&temp).unwrap();
+    // Audio from the first frame on, and audio that starts later.
+    for (name, from) in [("from_start", 0), ("late", 2)] {
+        let script = temp.join(format!("{name}.rhai"));
+        std::fs::write(
+            &script,
+            format!(
+                r#"
+                    fn render(ctx, props) {{
+                        let output = scene();
+                        if ctx.frame >= {from} {{
+                            output.audio("{name}.wav", 0.0, 0.0, 0.0, 1.0, 1.0, false);
+                        }}
+                        output
+                    }}
+                "#
+            ),
+        )
+        .unwrap();
+        let output = temp.join(format!("{name}.gif"));
+        let mut gif = request(&output, RenderCodec::Gif);
+        gif.composition = None;
+        gif.script = Some(script);
+        gif.duration = 4;
+        gif.frame_start = 0;
+
+        execute_render_command(&gif).await.unwrap();
+
+        assert!(std::fs::read(&output).unwrap().starts_with(b"GIF89a"));
+    }
+    std::fs::remove_dir_all(temp).unwrap();
+}
+
+#[tokio::test]
 async fn invalid_range_extension_timeout_and_audio_fail_before_rendering() {
     let temp = unique_temp_dir();
     std::fs::create_dir_all(&temp).unwrap();

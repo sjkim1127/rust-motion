@@ -1,0 +1,25 @@
+[package]
+name        = "rust-motion-gif"
+description = "Pure-Rust animated GIF (GIF89a) encoder for rendered RGBA frames"
+version.workspace     = true
+edition.workspace     = true
+authors.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+readme.workspace      = true
+
+[dependencies]
+thiserror = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+# An independent decoder that checks what the encoder writes.
+gif = { workspace = true }
+weezl = { workspace = true }
+
+[[bench]]
+name = "micro"
+harness = false
+
+[lints]
+workspace = true

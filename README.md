@@ -74,7 +74,7 @@ Rust Motion follows [SemVer 2.x](docs/specifications/stability.md).
 
 ## Installation
 
-No external media tool is needed or used. H.264 video (with AAC audio) is encoded by built-in code, and H.264 and HEVC MP4 files are decoded by built-in code (progressive 8-bit 4:2:0 H.264; see the limits in [Codec and container support](docs/user-guide/media-support.md)). Lossless RGBA8 RMLC output (`--codec lossless`, `.rmlc`) is also built in; external players cannot read it; the format is documented in the [RMLC v1 specification](docs/specifications/rmlc-v1.md). VP9, AV1, ProRes, GIF video output, WebM/MKV containers and H.265 output outside macOS are not supported. See [Codec and container support](docs/user-guide/media-support.md). Run `rust-motion doctor` to check your setup.
+No external media tool is needed or used. H.264 video (with AAC audio) is encoded by built-in code, and H.264 and HEVC MP4 files are decoded by built-in code (progressive 8-bit 4:2:0 H.264; see the limits in [Codec and container support](docs/user-guide/media-support.md)). Animated GIF output (`--codec gif`, `.gif`) and lossless RGBA8 RMLC output (`--codec lossless`, `.rmlc`) are also built in. External players cannot read RMLC; the format is documented in the [RMLC v1 specification](docs/specifications/rmlc-v1.md). VP9, AV1 and ProRes output, WebM/MKV containers and H.265 output outside macOS are not supported. See [Codec and container support](docs/user-guide/media-support.md). Run `rust-motion doctor` to check your setup.
 
 ### CLI
 
@@ -311,7 +311,7 @@ See [`crates/wasm/README.md`](crates/wasm/README.md) for the full `WasmPlayer` A
                                      ▼  ordered frames
  ┌────────────────────────────────────────────────────────────────────────┐
  │ Encoder: built-in pure-Rust H.264 + MP4 (VideoToolbox H.264/HEVC on    │
- │ macOS), and RMLC lossless (.rmlc)                                      │
+ │ macOS), animated GIF (.gif) and RMLC lossless (.rmlc)                  │
  │ Stills: PNG, JPEG, WebP                                                │
  └────────────────────────────────────────────────────────────────────────┘
 ```
