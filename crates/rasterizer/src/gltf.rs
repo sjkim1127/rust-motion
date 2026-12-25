@@ -667,7 +667,8 @@ pub fn parse_glb(bytes: &[u8]) -> Result<GltfModel, String> {
     parse_gltf(json, bin_chunk)
 }
 
-/// Where the accessor's data starts, once the buffer is known to hold all of it.
+/// Where the accessor's data starts, once its buffer view and the buffer are known to hold all of
+/// it.
 ///
 /// The count and the offsets come from the file, so nothing is indexed or
 /// allocated with them before this check.
@@ -680,6 +681,13 @@ fn accessor_start(
 ) -> Result<usize, String> {
     let start = view.byte_offset.checked_add(accessor.byte_offset);
     let length = accessor.count.checked_mul(item_size);
+    // Past its view lie bytes that belong to something else.
+    let end_in_view = length.and_then(|length| accessor.byte_offset.checked_add(length));
+    if end_in_view.is_none_or(|end| end > view.byte_length) {
+        return Err(format!(
+            "Buffer overrun reading {what}: the accessor runs past its bufferView"
+        ));
+    }
     match (start, length) {
         (Some(start), Some(length))
             if start
@@ -1227,6 +1235,21 @@ mod tests {
         let error = refusal(&glb(&json, &floats(&TRIANGLE)));
 
         assert!(error.contains("Buffer 1"), "{error}");
+    }
+
+    #[test]
+    fn an_accessor_that_runs_past_its_buffer_view_is_an_error() {
+        // The buffer goes on, with bytes that belong to something else.
+        let bin = floats(&[TRIANGLE, [50.0; 9]].concat());
+        let too_long = |field: &str, value: u32| {
+            let mut json = triangle_json();
+            json["accessors"][0][field] = value.into();
+            refusal(&glb(&json, &bin))
+        };
+
+        for error in [too_long("count", 6), too_long("byteOffset", 12)] {
+            assert!(error.contains("bufferView"), "{error}");
+        }
     }
 
     #[test]
