@@ -113,8 +113,9 @@ impl McpServer {
 
                 match execute_tool(&self.session, tool_name, arguments) {
                     Ok(result) => {
-                        let is_preview = tool_name == "preview_frame";
-                        let content = if is_preview {
+                        // These tools draw, so their picture goes in a content part of its own.
+                        let draws = matches!(tool_name, "preview_frame" | "scene3d_render");
+                        let content = if draws {
                             let data_url = result
                                 .get("image_data_url")
                                 .and_then(|v| v.as_str())
@@ -123,14 +124,22 @@ impl McpServer {
                             if let Some(report) = report.as_object_mut() {
                                 report.remove("image_data_url");
                             }
-                            let label = match result.get("preview_kind").and_then(Value::as_str) {
-                                Some("media") => "Media",
-                                Some("mixed") => "Mixed",
-                                _ => "Schematic",
+                            let heading = if tool_name == "scene3d_render" {
+                                "3D scene (CPU preview)".to_string()
+                            } else {
+                                let label = match result.get("preview_kind").and_then(Value::as_str)
+                                {
+                                    Some("media") => "Media",
+                                    Some("mixed") => "Mixed",
+                                    _ => "Schematic",
+                                };
+                                format!(
+                                    "{label} preview (not a final render) at frame {}",
+                                    result.get("frame_number").unwrap_or(&json!(0))
+                                )
                             };
                             let summary = format!(
-                                "{label} preview (not a final render) at frame {}\n{}",
-                                result.get("frame_number").unwrap_or(&json!(0)),
+                                "{heading}\n{}",
                                 serde_json::to_string_pretty(&report).unwrap_or_default()
                             );
                             vec![

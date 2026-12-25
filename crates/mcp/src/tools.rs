@@ -3,6 +3,7 @@
 use crate::args::Args;
 use crate::preview::PREVIEW_LIMITATIONS;
 use crate::session::{ColorGradeParams, McpSession};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use rust_motion_project::nle::TrackKind;
 use rust_motion_project::AssetKind;
 use serde_json::{json, Value};
@@ -149,7 +150,7 @@ pub fn get_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "scene3d_create",
-            description: "Create (or replace) the session's 3D scene from a declarative JSON document and return facts about it. Units are meters, +Y is up, front views look from +Z. Give nodes ids and shapes (box size [w,h,d], sphere radius, cylinder radius+height, torus major_radius+minor_radius, plane width+depth, gltf path inside the media root) and position them by relation instead of coordinates: place {\"on\": id} rests a node on another, place {\"next_to\": id, \"side\": left|right|front|back, \"gap\": meters} stands it beside one. Without a camera, the camera frames every node with a 10% margin; camera.frame {targets, margin, view: front|back|left|right|top|three_quarter} frames chosen nodes. The result reports each node's world bounds, screen box and whether it is in frame, plus bounding-box interpenetrations. Errors start with a code such as [missing_id], [relation_cycle] or [empty_bounds]. Does not render an image.",
+            description: "Create (or replace) the session's 3D scene from a declarative JSON document and return facts about it. Units are meters, +Y is up, front views look from +Z. Give nodes ids and shapes (box size [w,h,d], sphere radius, cylinder radius+height, torus major_radius+minor_radius, plane width+depth, gltf path inside the media root) and position them by relation instead of coordinates: place {\"on\": id} rests a node on another, place {\"next_to\": id, \"side\": left|right|front|back, \"gap\": meters} stands it beside one. Without a camera, the camera frames every node with a 10% margin; camera.frame {targets, margin, view: front|back|left|right|top|three_quarter} frames chosen nodes. The result reports each node's world bounds, screen box and whether it is in frame, plus bounding-box interpenetrations. Errors start with a code such as [missing_id], [relation_cycle] or [empty_bounds]. Returns facts, not a picture; call scene3d_render to see the scene.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -179,6 +180,16 @@ pub fn get_tools() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "include_document": { "type": "boolean", "default": false, "description": "Also return the current document" }
+                }
+            }),
+        },
+        ToolDef {
+            name: "scene3d_render",
+            description: "Draw the current 3D scene and return it as a PNG, so that you can look at it. It uses the CPU preview renderer: flat shading, no shadows, and visible seams between faces are its limits, not faults in the scene.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "max_side": { "type": "integer", "default": 1280, "minimum": 64, "maximum": 4096, "description": "Longest side of the picture in pixels. The viewport's shape is kept, and a smaller viewport is not enlarged." }
                 }
             }),
         },
@@ -333,6 +344,16 @@ pub fn execute_tool(
         "scene3d_inspect" => {
             let include_document = args.opt_bool("include_document")?.unwrap_or(false);
             sess.scene3d_inspect(include_document)
+        }
+        "scene3d_render" => {
+            let max_side = args.opt_u32("max_side")?.unwrap_or(1280);
+            let picture = sess.scene3d_render(max_side)?;
+            Ok(json!({
+                "status": "ok",
+                "width": picture.width,
+                "height": picture.height,
+                "image_data_url": format!("data:image/png;base64,{}", BASE64.encode(&picture.png)),
+            }))
         }
         "render_composition" => {
             // Validate the request anyway, so that callers learn about bad input first.

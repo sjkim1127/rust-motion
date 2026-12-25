@@ -6,8 +6,8 @@
 use crate::session::McpSession;
 use rust_motion_rasterizer::mesh3d::Mesh3D;
 use rust_motion_rasterizer::scene3d::document::{
-    apply_patch, gltf_mesh_from_bytes, inspect, resolve, DocumentError, InspectReport, PatchError,
-    PatchOp, ResolvedScene, Scene3DDocument,
+    apply_patch, gltf_mesh_from_bytes, inspect, render_png, resolve, DocumentError, InspectReport,
+    PatchError, PatchOp, Picture, ResolvedScene, Scene3DDocument,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -97,6 +97,20 @@ impl McpSession {
         let report = inspect(&resolved);
         self.scene3d = Some(Scene3DState { document, resolved });
         Ok((report, changed, removed))
+    }
+
+    /// Draw the current scene with the CPU renderer, its longer side at most `max_side` pixels.
+    pub fn scene3d_render(&self, max_side: u32) -> Result<Picture, String> {
+        if !(64..=4096).contains(&max_side) {
+            return Err(format!(
+                "invalid 'max_side': {max_side} is not between 64 and 4096"
+            ));
+        }
+        let state = self
+            .scene3d
+            .as_ref()
+            .ok_or("no scene: call scene3d_create first")?;
+        render_png(&state.resolved, Some(max_side))
     }
 
     /// The current scene's report, and optionally its document.

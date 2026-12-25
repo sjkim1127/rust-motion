@@ -262,3 +262,63 @@ fn gltf_assets_load_through_the_media_sandbox() {
     );
     assert!(text.contains("[asset]"), "{text}");
 }
+
+/// Call a tool and return the whole `result`, with every content part.
+fn raw(server: &mut McpServer, name: &str, arguments: Value) -> Value {
+    let message = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": name, "arguments": arguments }
+    });
+    let response = server
+        .handle_message(&message.to_string())
+        .expect("response");
+    let response: Value = serde_json::from_str(&response).expect("json");
+    response["result"].clone()
+}
+
+fn image_size(part: &Value) -> (u32, u32) {
+    assert_eq!(part["type"], "image");
+    assert_eq!(part["mimeType"], "image/png");
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(part["data"].as_str().expect("data"))
+        .expect("base64");
+    let picture = image::load_from_memory(&png).expect("a PNG");
+    (picture.width(), picture.height())
+}
+
+#[test]
+fn render_before_create_says_what_to_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = server_in(dir.path());
+
+    let text = error(&mut server, "scene3d_render", json!({}));
+
+    assert!(text.contains("scene3d_create"), "{text}");
+}
+
+#[test]
+fn render_returns_an_image_of_the_current_scene() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = server_in(dir.path());
+    ok(
+        &mut server,
+        "scene3d_create",
+        json!({ "document": {
+            "viewport": { "width": 640, "height": 360 },
+            "nodes": [ { "id": "block", "shape": { "type": "box", "size": [1.0, 1.0, 1.0] } } ]
+        } }),
+    );
+
+    let result = raw(&mut server, "scene3d_render", json!({}));
+
+    assert_eq!(result["isError"], false, "{result}");
+    let summary = result["content"][0]["text"].as_str().expect("text");
+    assert!(summary.contains("CPU preview"), "{summary}");
+    assert_eq!(image_size(&result["content"][1]), (640, 360));
+
+    let small = raw(&mut server, "scene3d_render", json!({ "max_side": 320 }));
+    assert_eq!(image_size(&small["content"][1]), (320, 180));
+
+    let text = error(&mut server, "scene3d_render", json!({ "max_side": 10 }));
+    assert!(text.contains("max_side"), "{text}");
+}
