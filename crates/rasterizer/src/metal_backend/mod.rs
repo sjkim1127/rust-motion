@@ -1050,8 +1050,12 @@ impl MetalComputeExecutor {
                             reason: "failed to allocate CpuIsland pixmap".into(),
                         })?;
                     pm.fill(tiny_skia::Color::TRANSPARENT);
-                    self.cpu_ref
-                        .render_nodes_into_pixmap(&mut pm, &nodes, config.fps)?;
+                    self.cpu_ref.render_island_into_pixmap(
+                        &mut pm,
+                        &nodes,
+                        config.fps,
+                        (config.width, config.height),
+                    )?;
                     let bytes = pm.data();
                     self.upload(
                         surfaces

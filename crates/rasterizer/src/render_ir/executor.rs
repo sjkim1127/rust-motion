@@ -502,8 +502,12 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                     let target_w = dst.width();
                     let target_h = dst.height();
                     dst.fill(tiny_skia::Color::TRANSPARENT);
-                    self.backend
-                        .render_nodes_into_pixmap(dst, &island_nodes, config.fps)?;
+                    self.backend.render_island_into_pixmap(
+                        dst,
+                        &island_nodes,
+                        config.fps,
+                        (config.width, config.height),
+                    )?;
                     report.cpu_island_passes += 1;
                     report.cpu_island_pixels += u64::from(target_w) * u64::from(target_h);
                     report.fallback_reasons.push(reason.clone());

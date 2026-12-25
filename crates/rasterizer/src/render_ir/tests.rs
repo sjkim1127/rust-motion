@@ -2158,6 +2158,52 @@ fn an_island_under_a_null_object_is_placed_as_the_cpu_draws_it() {
     }
 }
 
+/// A turned viewport is drawn off screen at a size limited by the canvas, not by the
+/// island around it.
+#[test]
+fn a_turned_viewport_keeps_the_canvas_resolution_in_an_island() {
+    let cfg = FrameConfig::new(160, 96, 0, 30.0);
+    // A fine grid facing the camera, which blurs visibly when drawn at a lower resolution.
+    let camera = crate::scene3d::Scene3DCamera::perspective(
+        crate::mesh3d::Vec3::new(0.0, 0.0, 400.0),
+        crate::mesh3d::Vec3::new(0.0, 0.0, 0.0),
+        45.0,
+    );
+    let mut content = crate::scene3d::Scene3D::new().with_camera(camera);
+    content.background = crate::scene3d::Scene3DBackground::Solid {
+        color: Color::WHITE,
+    };
+    content.add_node(
+        crate::scene3d::Node3D::new(
+            crate::scene3d::Geometry3D::Plane {
+                width: 600.0,
+                height: 450.0,
+                subdivisions: 40,
+            },
+            crate::scene3d::Material3D::wireframe(Color::BLACK, 1.0),
+        )
+        .with_transform(crate::scene3d::Transform3D {
+            rotation: crate::mesh3d::Quat::from_euler(std::f32::consts::FRAC_PI_2, 0.0, 0.0),
+            ..Default::default()
+        }),
+    );
+    // The background is drawn by the GPU, which leaves the layer to a bounded island.
+    let scene = Scene {
+        nodes: vec![
+            filled_rect(0.0, 0.0, 160.0, 96.0, Color::rgb(20, 30, 60)),
+            translucent_layer(vec![
+                SceneNode::Group {
+                    transform: Transform2D::translate(-185.0, -165.0).with_rotate(10.0),
+                    opacity: 1.0,
+                    children: vec![viewport_of(240.0, 180.0, Box::new(content), 1.0)],
+                },
+                filled_rect(2.0, 2.0, 4.0, 4.0, Color::WHITE),
+            ]),
+        ],
+    };
+    assert_island_matches_the_cpu_render("turned viewport", &scene, &cfg);
+}
+
 /// The CPU renderer draws a viewport of NaN opacity as an opaque one, and every plan must.
 #[test]
 fn a_viewport_of_non_finite_opacity_is_drawn_like_the_cpu_render() {

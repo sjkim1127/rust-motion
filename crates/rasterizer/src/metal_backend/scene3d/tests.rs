@@ -997,6 +997,29 @@ fn assert_island_parity(executor: &MetalComputeExecutor, name: &str, children: V
     assert_close(name, &d, FRAME_MEAN);
 }
 
+/// A fine grid facing the camera, which blurs visibly when drawn at a lower resolution.
+fn grid_scene() -> Scene3D {
+    let mut scene = Scene3D::new().with_camera(Scene3DCamera::perspective(
+        v(0.0, 0.0, 400.0),
+        v(0.0, 0.0, 0.0),
+        45.0,
+    ));
+    scene.background = Scene3DBackground::Solid {
+        color: Color::WHITE,
+    };
+    scene.add_node(turned(
+        Geometry3D::Plane {
+            width: 600.0,
+            height: 450.0,
+            subdivisions: 40,
+        },
+        Material3D::wireframe(Color::BLACK, 1.0),
+        v(0.0, 0.0, 0.0),
+        Quat::from_euler(FRAC_PI_2, 0.0, 0.0),
+    ));
+    scene
+}
+
 fn null_object(transform: Transform2D, children: Vec<SceneNode>) -> SceneNode {
     SceneNode::NullObject {
         id: Some("rig".into()),
@@ -1028,6 +1051,18 @@ fn islands_under_a_null_object_match_the_cpu_renderer() {
             )],
         );
     }
+    // Turned and mostly off the canvas, so the island around it is small.
+    assert_island_parity(
+        &executor,
+        "turned viewport",
+        vec![
+            null_object(
+                Transform2D::translate(-185.0, -165.0).with_rotate(10.0),
+                vec![viewport_node(0.0, 0.0, grid_scene(), 1.0)],
+            ),
+            marker(),
+        ],
+    );
 }
 
 #[test]

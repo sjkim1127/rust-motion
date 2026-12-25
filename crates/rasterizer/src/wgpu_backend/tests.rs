@@ -8447,6 +8447,65 @@ fn a_null_object_in_a_translucent_layer_moves_its_island() {
     }
 }
 
+#[test]
+fn a_turned_viewport_in_a_translucent_layer_keeps_its_resolution() {
+    use crate::mesh3d::{Quat, Vec3};
+    use crate::scene::Transform2D;
+    use crate::scene3d::{
+        Geometry3D, Material3D, Node3D, Scene3D, Scene3DBackground, Scene3DCamera, Transform3D,
+    };
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping turned Scene3D island test");
+        return;
+    };
+    // A fine grid facing the camera, which blurs visibly when drawn at a lower resolution.
+    let mut content = Scene3D::new().with_camera(Scene3DCamera::perspective(
+        Vec3::new(0.0, 0.0, 400.0),
+        Vec3::new(0.0, 0.0, 0.0),
+        45.0,
+    ));
+    content.background = Scene3DBackground::Solid {
+        color: Color::WHITE,
+    };
+    content.add_node(
+        Node3D::new(
+            Geometry3D::Plane {
+                width: 600.0,
+                height: 450.0,
+                subdivisions: 40,
+            },
+            Material3D::wireframe(Color::BLACK, 1.0),
+        )
+        .with_transform(Transform3D {
+            rotation: Quat::from_euler(std::f32::consts::FRAC_PI_2, 0.0, 0.0),
+            ..Transform3D::default()
+        }),
+    );
+    // Mostly left of and above the canvas. The background is drawn by the GPU, which leaves
+    // the layer to a bounded island.
+    let scene = Scene {
+        nodes: vec![
+            backdrop_rect(160.0),
+            faded_layer(vec![
+                SceneNode::Group {
+                    transform: Transform2D::translate(-185.0, -165.0).with_rotate(10.0),
+                    opacity: 1.0,
+                    children: vec![SceneNode::Scene3D {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 240.0,
+                        h: 180.0,
+                        scene: Box::new(content),
+                        opacity: 1.0,
+                    }],
+                },
+                backdrop_rect(4.0),
+            ]),
+        ],
+    };
+    assert_frame_and_stream_close(&gpu, "turned viewport", &scene, [160, 96]);
+}
+
 /// The CPU renderer draws a viewport of NaN opacity as an opaque one.
 #[test]
 fn viewports_of_non_finite_opacity_are_drawn_like_the_cpu_reference() {

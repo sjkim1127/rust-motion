@@ -27,6 +27,24 @@ pub fn render_scene3d_software(
     pixmap: &mut Pixmap,
     transform: Transform,
 ) {
+    let canvas_side = pixmap.width().max(pixmap.height());
+    render_scene3d_on_canvas(scene, x, y, w, h, opacity, pixmap, transform, canvas_side);
+}
+
+/// [`render_scene3d_software`] onto a pixmap that may hold only a part of a canvas whose
+/// longer side is `canvas_side`, which limits the size of the off-screen image.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_scene3d_on_canvas(
+    scene: &Scene3D,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    opacity: f32,
+    pixmap: &mut Pixmap,
+    transform: Transform,
+    canvas_side: u32,
+) {
     if !(w > 0.0 && h > 0.0 && opacity > 0.0) {
         return;
     }
@@ -49,7 +67,7 @@ pub fn render_scene3d_software(
             }
         }
         None => {
-            let canvas = f64::from(pixmap.width().max(pixmap.height()));
+            let canvas = f64::from(canvas_side);
             // The size of the viewport in canvas pixels.
             let width = f64::from(w * transform.sx.hypot(transform.ky));
             let height = f64::from(h * transform.kx.hypot(transform.sy));
