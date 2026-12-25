@@ -51,8 +51,20 @@ The only numbers here are sizes, the 10 cm gap and the 10% margin. No object has
 | `nodes[].scale` | A number or `[x, y, z]`, applied on top of the shape's dimensions. |
 | `nodes[].place` | A relation to another node. See below. |
 
-A `gltf` path is read in the file's own units; glTF uses meters. Through MCP, the path must lie
-inside the server's media root.
+### Model files
+
+A `gltf` shape names a `.glb` file or a self-contained `.gltf` file, read in its own units (glTF
+uses meters).
+
+The path is relative to the scene file's folder, or through MCP to the server's media root. An
+absolute path is accepted when it starts with that folder, written as you gave it or with its
+symlinks resolved. `.` and `..` are worked out from the text of the path. A path that leaves the
+folder is refused from its text alone, before anything on disk is looked up for it, and a symlink
+that leads out is refused once it is resolved.
+
+The file must be a regular file of at most 256 MiB. Its `POSITION` values must be finite numbers,
+every accessor must lie inside its `bufferView`, and only the first buffer of a GLB may leave out
+its `uri`. Animations and skins are not read.
 
 ## Relations
 
@@ -75,7 +87,7 @@ Requests that cannot be resolved fail with a typed error and never fall back to 
 | `conflicting_placement` | A node sets both `position` and `place`. |
 | `invalid_value` | A value is out of range, a color cannot be parsed, or the camera is set both ways. |
 | `invalid_id` | An id is empty or duplicated. |
-| `asset` | A glTF file cannot be read, lies outside the media root, or does not decode. |
+| `asset` | A glTF file cannot be read, lies outside the scene's folder or the media root, is not a regular file, or does not decode. |
 | `parse` | The JSON does not match the schema. |
 | `unsupported_version` | The document's `version` is not `1`. |
 
@@ -90,7 +102,7 @@ Requests that cannot be resolved fail with a typed error and never fall back to 
   - frame coverage
   - `in_frame` (`full`, `partial` or `none`), and whether the frame edge or the near or far plane clips it
 - **`out_of_frame`:** the ids that are not entirely in frame.
-- **`interpenetrations`:** pairs whose bounds overlap by more than 0.1 mm on every axis. Bounds that only touch, like a cup resting on a table, are not reported.
+- **`interpenetrations`:** pairs whose bounds overlap by more than 0.1 mm on every axis. Bounds that only touch, like a cup resting on a table, are not reported. Only the first 1000 pairs, in document order, are listed; when there are more, `notes` gives the total.
 
 Numbers are rounded: meters to 0.01 mm, pixels to 0.01 px, fractions to 1e-4. Reports therefore
 compare equal across platforms. A golden report is checked in at
@@ -112,7 +124,7 @@ operation is named by its index, and the document stays unchanged.
 |---|---|
 | `{"op": "add", "node": {...}}` | Add a node with a new id. |
 | `{"op": "remove", "id": "lamp"}` | Remove a node and drop it from the framing targets. Nodes placed against it must be re-placed in the same patch. |
-| `{"op": "set", "id": "cup", "path": "material.color", "value": "#2980b9"}` | Replace one field by its dotted path. `null` clears an optional field, such as `place`. Ids cannot be changed. |
+| `{"op": "set", "id": "cup", "path": "material.color", "value": "#2980b9"}` | Replace one field by its dotted path, of at most 8 segments. `null` clears an optional field, such as `place`. Ids cannot be changed. |
 | `{"op": "place", "id": "cup", "on": "shelf", "offset": [0.1, 0]}` | Rest a node on another. This clears its `position`. |
 | `{"op": "next_to", "id": "lamp", "target": "table", "side": "right", "gap": 0.2}` | Stand a node beside another. This clears its `position`. |
 | `{"op": "frame_camera", "targets": [...], "margin": 0.1, "view": "front"}` | Frame nodes. |
@@ -146,11 +158,6 @@ with the facts that `scene3d_inspect` and `scene3d_apply` report, not with the p
 In Rust, `render_png(&resolved, None)` returns the PNG. `ResolvedScene::scene` is an ordinary
 `Scene3D`, so you can also draw it with `render_scene3d_software`, or put it on a composition with
 `Scene3DEmitter::from_scene`. Scene documents are not placed on the MCP timeline yet.
-
-A `gltf` path given on the command line or to the studio must be relative and stay inside the
-scene file's folder. An absolute path, or one that climbs out with `..`, is refused from its text
-alone, before anything on disk is read; a symlink that leads out is refused once it is resolved.
-The MCP server also accepts an absolute path inside its media root, which these two refuse.
 
 ### Live preview
 

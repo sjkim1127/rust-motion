@@ -24,6 +24,16 @@
 
 ### Fixed
 
+- **3D scene documents withstand hostile input**, in `rust-motion-rasterizer`, the CLI, the studio and the MCP server:
+  - A `set` patch whose path has more than 8 segments is refused; a path of some thousands overflowed the stack and ended the MCP server.
+  - `inspect` lists the first 1000 interpenetrating pairs, and its `notes` give the total. Listing them all could take gigabytes.
+  - A model that is not a regular file is refused, and the studio reads only a regular scene file, because reading a FIFO need never end.
+  - A model path is judged by its text before anything is looked up, and `..` is worked out from the text. The CLI, the studio and the MCP server share the rule: a path relative to the folder, or an absolute one inside it, that no symlink leads out. In the MCP server, neither `asset_import` nor a model path tells any more whether a file outside the media root exists or where a symlink leads. New in the library: `security::MediaRoot`, `scene3d::document::read_gltf_mesh` and `scene3d::document::MAX_ASSET_BYTES`.
+- **glTF models** (`parse_gltf`, `parse_glb`, scene documents and the Rhai `gltf()`):
+  - Only the first buffer may leave out its `uri`, and the GLB binary chunk is no longer copied; a 1 MB file with many such buffers took gigabytes.
+  - The animations of one model may decode to at most 256 MiB, and scene documents no longer decode them; a 2 MB file with many channels took gigabytes.
+  - An accessor that runs past its `bufferView`, and a `POSITION` that is not a finite number, are errors. A NaN position panicked the CPU renderer.
+- **`rust-motion-mcp`**: a line that is not UTF-8 is answered with a parse error instead of ending the server.
 - **A GPU error no longer aborts the process.** An error `wgpu` reports or panics with during a render, such as running out of memory, now fails that render with `GPU error: ...`; no frame rendered after it is handed on.
 - **Pictures larger than a GPU texture** (an image, GIF, video or painted stroke, or a Lottie drawn that large) panicked the GPU backend. The whole frame is now rendered by the CPU fallback and counted as `texture_limit`.
 - **`rust-motion-media-hwaccel`**: validated `CpuYuv420` plane sizes and strides before locking the `CVPixelBuffer`, guarded `CFDataGetLength` against negative `CFIndex` before casting to `usize`, checked `AudioBufferList::m_number_buffers` and `u32` chunk bounds in `feed_pcm_callback`, mapped `TransferCharacteristics::{Srgb, Pq, Hlg}` to their matching CoreVideo transfer constants instead of collapsing to BT.709, and documented `// SAFETY:` invariants on the three C callbacks.
