@@ -257,6 +257,17 @@ pub fn parse_gltf(json_str: &str, bin_buffer: Option<&[u8]>) -> Result<GltfModel
             .collect()
     };
 
+    if let Some(index) = faces
+        .iter()
+        .flatten()
+        .find(|&&index| index >= vertices.len())
+    {
+        return Err(format!(
+            "Face index {index} is out of range: the mesh has {} vertices",
+            vertices.len()
+        ));
+    }
+
     // Extract base color
     let mut base_color = Color::rgb(0x3b, 0x82, 0xf6);
     if let Some(mat_idx) = prim.material {
@@ -649,6 +660,31 @@ pub fn parse_glb(bytes: &[u8]) -> Result<GltfModel, String> {
     parse_gltf(json, bin_chunk)
 }
 
+/// Where the accessor's data starts, once the buffer is known to hold all of it.
+///
+/// The count and the offsets come from the file, so nothing is indexed or
+/// allocated with them before this check.
+fn accessor_start(
+    buf: &[u8],
+    view: &GltfBufferView,
+    accessor: &GltfAccessor,
+    item_size: usize,
+    what: &str,
+) -> Result<usize, String> {
+    let start = view.byte_offset.checked_add(accessor.byte_offset);
+    let length = accessor.count.checked_mul(item_size);
+    match (start, length) {
+        (Some(start), Some(length))
+            if start
+                .checked_add(length)
+                .is_some_and(|end| end <= buf.len()) =>
+        {
+            Ok(start)
+        }
+        _ => Err(format!("Buffer overrun reading {what}")),
+    }
+}
+
 fn read_vec3_accessor(
     root: &GltfRoot,
     buffers: &[Vec<u8>],
@@ -675,13 +711,8 @@ fn read_vec3_accessor(
         .get(bv.buffer)
         .ok_or_else(|| format!("Invalid buffer index {}", bv.buffer))?;
 
-    let start = bv.byte_offset + accessor.byte_offset;
     let float_bytes = 12;
-    let total_bytes = accessor.count * float_bytes;
-
-    if start + total_bytes > buf.len() {
-        return Err("Buffer overrun reading VEC3 positions".into());
-    }
+    let start = accessor_start(buf, bv, accessor, float_bytes, "VEC3 positions")?;
 
     let mut vertices = Vec::with_capacity(accessor.count);
     for i in 0..accessor.count {
@@ -717,11 +748,8 @@ fn read_mat4_accessor(
         .get(bv.buffer)
         .ok_or_else(|| format!("Invalid buffer index {}", bv.buffer))?;
 
-    let start = bv.byte_offset + accessor.byte_offset;
     let matrix_bytes = 64; // 16 * 4
-    if start + accessor.count * matrix_bytes > buf.len() {
-        return Err("Buffer overrun reading MAT4".into());
-    }
+    let start = accessor_start(buf, bv, accessor, matrix_bytes, "MAT4")?;
 
     let mut matrices = Vec::with_capacity(accessor.count);
     for i in 0..accessor.count {
@@ -759,15 +787,12 @@ fn read_vec4_u16_accessor(
         .get(bv.buffer)
         .ok_or_else(|| format!("Invalid buffer index {}", bv.buffer))?;
 
-    let start = bv.byte_offset + accessor.byte_offset;
-    let mut out = Vec::with_capacity(accessor.count);
+    let mut out = Vec::new();
 
     match accessor.component_type {
         5121 => {
             let item_size = 4;
-            if start + accessor.count * item_size > buf.len() {
-                return Err("Buffer overrun reading u8 JOINTS_0".into());
-            }
+            let start = accessor_start(buf, bv, accessor, item_size, "u8 JOINTS_0")?;
             for i in 0..accessor.count {
                 let o = start + i * item_size;
                 out.push([
@@ -780,9 +805,7 @@ fn read_vec4_u16_accessor(
         }
         5123 => {
             let item_size = 8;
-            if start + accessor.count * item_size > buf.len() {
-                return Err("Buffer overrun reading u16 JOINTS_0".into());
-            }
+            let start = accessor_start(buf, bv, accessor, item_size, "u16 JOINTS_0")?;
             for i in 0..accessor.count {
                 let o = start + i * item_size;
                 out.push([
@@ -821,15 +844,12 @@ fn read_vec4_f32_accessor(
         .get(bv.buffer)
         .ok_or_else(|| format!("Invalid buffer index {}", bv.buffer))?;
 
-    let start = bv.byte_offset + accessor.byte_offset;
-    let mut out = Vec::with_capacity(accessor.count);
+    let mut out = Vec::new();
 
     match accessor.component_type {
         5126 => {
             let item_size = 16;
-            if start + accessor.count * item_size > buf.len() {
-                return Err("Buffer overrun reading f32 WEIGHTS_0".into());
-            }
+            let start = accessor_start(buf, bv, accessor, item_size, "f32 WEIGHTS_0")?;
             for i in 0..accessor.count {
                 let o = start + i * item_size;
                 out.push([
@@ -842,9 +862,7 @@ fn read_vec4_f32_accessor(
         }
         5121 => {
             let item_size = 4;
-            if start + accessor.count * item_size > buf.len() {
-                return Err("Buffer overrun reading u8 WEIGHTS_0".into());
-            }
+            let start = accessor_start(buf, bv, accessor, item_size, "u8 WEIGHTS_0")?;
             for i in 0..accessor.count {
                 let o = start + i * item_size;
                 out.push([
@@ -883,11 +901,8 @@ fn read_f32_accessor(
         .get(bv.buffer)
         .ok_or_else(|| format!("Invalid buffer index {}", bv.buffer))?;
 
-    let start = bv.byte_offset + accessor.byte_offset;
     let item_size = 4;
-    if start + accessor.count * item_size > buf.len() {
-        return Err("Buffer overrun reading f32 timeline".into());
-    }
+    let start = accessor_start(buf, bv, accessor, item_size, "f32 timeline")?;
 
     let mut out = Vec::with_capacity(accessor.count);
     for i in 0..accessor.count {
@@ -921,15 +936,12 @@ fn read_anim_values_accessor(
         .get(bv.buffer)
         .ok_or_else(|| format!("Invalid buffer index {}", bv.buffer))?;
 
-    let start = bv.byte_offset + accessor.byte_offset;
-    let mut out = Vec::with_capacity(accessor.count);
+    let mut out = Vec::new();
 
     match property {
         AnimationProperty::Rotation => {
             let item_size = 16;
-            if start + accessor.count * item_size > buf.len() {
-                return Err("Buffer overrun reading rotation values".into());
-            }
+            let start = accessor_start(buf, bv, accessor, item_size, "rotation values")?;
             for i in 0..accessor.count {
                 let o = start + i * item_size;
                 out.push([
@@ -942,9 +954,7 @@ fn read_anim_values_accessor(
         }
         AnimationProperty::Translation | AnimationProperty::Scale => {
             let item_size = 12;
-            if start + accessor.count * item_size > buf.len() {
-                return Err("Buffer overrun reading translation/scale values".into());
-            }
+            let start = accessor_start(buf, bv, accessor, item_size, "translation/scale values")?;
             for i in 0..accessor.count {
                 let o = start + i * item_size;
                 out.push([
@@ -982,15 +992,12 @@ fn read_indices_accessor(
         .get(bv.buffer)
         .ok_or_else(|| format!("Invalid buffer index {}", bv.buffer))?;
 
-    let start = bv.byte_offset + accessor.byte_offset;
-    let mut flat_indices = Vec::with_capacity(accessor.count);
+    let mut flat_indices = Vec::new();
 
     match accessor.component_type {
         5123 => {
             let item_size = 2;
-            if start + accessor.count * item_size > buf.len() {
-                return Err("Buffer overrun reading u16 indices".into());
-            }
+            let start = accessor_start(buf, bv, accessor, item_size, "u16 indices")?;
             for i in 0..accessor.count {
                 let o = start + i * item_size;
                 let idx = u16::from_le_bytes(buf[o..o + 2].try_into().unwrap());
@@ -999,9 +1006,7 @@ fn read_indices_accessor(
         }
         5125 => {
             let item_size = 4;
-            if start + accessor.count * item_size > buf.len() {
-                return Err("Buffer overrun reading u32 indices".into());
-            }
+            let start = accessor_start(buf, bv, accessor, item_size, "u32 indices")?;
             for i in 0..accessor.count {
                 let o = start + i * item_size;
                 let idx = u32::from_le_bytes(buf[o..o + 4].try_into().unwrap());
@@ -1099,6 +1104,61 @@ mod tests {
         assert_eq!(model.mesh.vertices.len(), 3);
         assert_eq!(model.mesh.faces.len(), 1);
         assert_eq!(model.mesh.faces[0], vec![0, 1, 2]);
+    }
+
+    /// A one-triangle model whose index buffer holds `indices` and claims `count` of them.
+    fn indexed_triangle(indices: [u16; 3], position_count: u64, index_count: u64) -> String {
+        let mut bin = Vec::new();
+        for value in [-1.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            bin.extend_from_slice(&value.to_le_bytes());
+        }
+        for index in indices {
+            bin.extend_from_slice(&index.to_le_bytes());
+        }
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bin);
+        format!(
+            r#"{{
+                "asset": {{ "version": "2.0" }},
+                "buffers": [{{ "byteLength": {}, "uri": "data:application/octet-stream;base64,{b64}" }}],
+                "bufferViews": [
+                    {{ "buffer": 0, "byteOffset": 0, "byteLength": 36 }},
+                    {{ "buffer": 0, "byteOffset": 36, "byteLength": 6 }}
+                ],
+                "accessors": [
+                    {{ "bufferView": 0, "componentType": 5126, "count": {position_count}, "type": "VEC3" }},
+                    {{ "bufferView": 1, "componentType": 5123, "count": {index_count}, "type": "SCALAR" }}
+                ],
+                "meshes": [{{ "primitives": [{{ "attributes": {{ "POSITION": 0 }}, "indices": 1 }}] }}]
+            }}"#,
+            bin.len()
+        )
+    }
+
+    #[test]
+    fn a_face_that_points_past_the_vertices_is_an_error() {
+        assert!(parse_gltf(&indexed_triangle([0, 1, 2], 3, 3), None).is_ok());
+
+        let error = parse_gltf(&indexed_triangle([0, 1, 3], 3, 3), None).unwrap_err();
+
+        assert!(error.contains("index 3"), "{error}");
+    }
+
+    #[test]
+    fn an_index_count_far_past_the_buffer_is_an_error() {
+        let json = indexed_triangle([0, 1, 2], 3, 1_000_000_000_000_000);
+
+        let error = parse_gltf(&json, None).unwrap_err();
+
+        assert!(error.contains("overrun"), "{error}");
+    }
+
+    #[test]
+    fn a_count_whose_byte_length_overflows_is_an_error() {
+        let json = indexed_triangle([0, 1, 2], u64::MAX / 2, 3);
+
+        let error = parse_gltf(&json, None).unwrap_err();
+
+        assert!(error.contains("overrun"), "{error}");
     }
 
     #[test]
