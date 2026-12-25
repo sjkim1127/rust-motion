@@ -59,5 +59,6 @@ pub use rust_motion_media::{
     ParsedMediaMetadata, VideoMetadata,
 };
 pub use validate::{
-    run_validate, validate_composition_source, validate_render_params, ValidationReport,
+    run_validate, run_validate_with_options, validate_composition_source, validate_render_params,
+    ValidateOptions, ValidationReport,
 };

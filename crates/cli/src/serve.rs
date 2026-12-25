@@ -433,15 +433,7 @@ fn render_frame(config: &ServeConfig, frame: u32) -> anyhow::Result<(Vec<u8>, De
             .render_frame(&scene, &frame_cfg)
             .map_err(|e| anyhow::anyhow!("Rasterize error: {e}"))?;
 
-        // Encode to PNG in memory.
-        let mut png_bytes: Vec<u8> = Vec::new();
-        image::DynamicImage::ImageRgba8(rgba)
-            .write_to(
-                &mut std::io::Cursor::new(&mut png_bytes),
-                image::ImageFormat::Png,
-            )
-            .map_err(|e| anyhow::anyhow!("PNG encode error: {e}"))?;
-        Ok((png_bytes, dependencies))
+        Ok((preview_png(rgba)?, dependencies))
     }
     #[cfg(not(feature = "rhai"))]
     {
@@ -451,6 +443,16 @@ fn render_frame(config: &ServeConfig, frame: u32) -> anyhow::Result<(Vec<u8>, De
              Rebuild with `--features rhai`."
         )
     }
+}
+
+/// Encodes a rendered frame as a PNG, which holds straight alpha.
+pub(crate) fn preview_png(mut frame: image::RgbaImage) -> anyhow::Result<Vec<u8>> {
+    rust_motion_rasterizer::demultiply_alpha(&mut frame);
+    let mut png = std::io::Cursor::new(Vec::new());
+    frame
+        .write_to(&mut png, image::ImageFormat::Png)
+        .map_err(|e| anyhow::anyhow!("PNG encode error: {e}"))?;
+    Ok(png.into_inner())
 }
 
 /// Load props from file (or return empty object).
@@ -856,6 +858,39 @@ mod tests {
     #[cfg(feature = "rhai")]
     fn unix_time(secs: u64) -> std::time::SystemTime {
         std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)
+    }
+
+    /// The renderer's frames are premultiplied and a PNG holds straight alpha.
+    #[cfg(feature = "rhai")]
+    #[test]
+    fn preview_pngs_have_straight_alpha() {
+        let directory = tempfile::tempdir().unwrap();
+        let script = directory.path().join("translucent.rhai");
+        fs::write(
+            &script,
+            r##"fn render(ctx, props) {
+    let output = scene();
+    output.rect(0.0, 0.0, 4.0, 4.0, "#ffffff80");
+    output
+}
+"##,
+        )
+        .unwrap();
+        let config = ServeConfig {
+            script,
+            props: None,
+            port: 0,
+            default_frame: 0,
+            width: 4,
+            height: 4,
+            fps: 30.0,
+            duration: 1,
+        };
+
+        let (png, _) = super::render_frame(&config, 0).unwrap();
+
+        let pixels = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(pixels.get_pixel(1, 1).0, [255, 255, 255, 128]);
     }
 
     #[test]

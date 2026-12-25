@@ -44,6 +44,47 @@ struct TrackState {
     samples: Vec<RecordedSample>,
 }
 
+/// Where a track's samples land on the composition timeline, in media timescale ticks.
+///
+/// `stts` starts each track's decoding clock at 0 and `ctts` adds each sample's composition
+/// offset to it. An encoder that reorders (B) frames therefore composes its first frame late,
+/// and one whose `pts < dts` composes it before 0. Presentation has to start at the earliest
+/// composition time either way, or a player drops or delays frames.
+#[derive(Debug, Clone, Copy)]
+struct Timeline {
+    /// Sum of the sample durations (`mdhd`).
+    media_duration: u64,
+    /// Added to every composition offset so that no sample is composed before 0.
+    composition_shift: i128,
+    /// Composition time at which presentation starts (`elst` `media_time`).
+    media_time: i64,
+    /// Time from the first composed sample to the end of the last one.
+    presentation_duration: u64,
+}
+
+impl Timeline {
+    fn of(samples: &[RecordedSample]) -> Result<Self, MediaError> {
+        let mut decode_time = 0i128;
+        let mut composed_span: Option<(i128, i128)> = None;
+        for sample in samples {
+            let start = decode_time + i128::from(sample.cts);
+            let end = start + i128::from(sample.duration);
+            composed_span = Some(composed_span.map_or((start, end), |(first, last)| {
+                (first.min(start), last.max(end))
+            }));
+            decode_time += i128::from(sample.duration);
+        }
+        let (first, last) = composed_span.unwrap_or((0, 0));
+        let overflow = || MediaError::Container("MP4 track timeline overflows 64 bits".into());
+        Ok(Self {
+            media_duration: u64::try_from(decode_time).map_err(|_| overflow())?,
+            composition_shift: (-first).max(0),
+            media_time: i64::try_from(first.max(0)).map_err(|_| overflow())?,
+            presentation_duration: u64::try_from(last - first).map_err(|_| overflow())?,
+        })
+    }
+}
+
 /// Streaming ISO-BMFF / MP4 muxer writing compressed samples straight into `W`
 /// while retaining only compact per-sample timing/offset metadata in memory.
 pub struct Mp4Muxer<W> {
@@ -350,33 +391,22 @@ fn build_moov(
             TrackConfig::Audio(a) => a.timescale,
         });
 
-    let mut movie_duration = 0u64;
-    for t in tracks {
-        let track_ts = track_timescale(&t.config);
-        let track_dur: u64 = t.samples.iter().map(|s| u64::from(s.duration)).sum();
-        let scaled = if track_ts == movie_timescale {
-            track_dur
-        } else {
-            ((u128::from(track_dur) * u128::from(movie_timescale) + u128::from(track_ts) - 1)
-                / u128::from(track_ts)) as u64
-        };
-        movie_duration = movie_duration.max(scaled);
-    }
-
     let next_track_id = (tracks.len() as u32)
         .checked_add(1)
         .ok_or_else(|| MediaError::Container("too many tracks".into()))?;
-    let mvhd = build_mvhd(movie_timescale, movie_duration, next_track_id);
 
-    let mut moov = Vec::with_capacity(512 * tracks.len());
-    moov.extend_from_slice(&mvhd);
-
+    let mut movie_duration = 0u64;
+    let mut traks = Vec::with_capacity(512 * tracks.len());
     for (idx, track) in tracks.iter().enumerate() {
         let track_id = (idx + 1) as u32;
-        let trak = build_trak(track_id, movie_timescale, track, offset_shift, force_co64)?;
-        moov.extend_from_slice(&trak);
+        let (trak, duration) =
+            build_trak(track_id, movie_timescale, track, offset_shift, force_co64)?;
+        movie_duration = movie_duration.max(duration);
+        traks.extend_from_slice(&trak);
     }
 
+    let mut moov = build_mvhd(movie_timescale, movie_duration, next_track_id);
+    moov.extend_from_slice(&traks);
     Ok(boxed(b"moov", &moov))
 }
 
@@ -408,21 +438,49 @@ fn build_mvhd(timescale: u32, duration: u64, next_track_id: u32) -> Vec<u8> {
     full_box(b"mvhd", version, 0, &payload)
 }
 
+/// Rescale `ticks` of a track into movie timescale ticks, rounding up.
+fn to_movie_ticks(ticks: u64, track_timescale: u32, movie_timescale: u32) -> u64 {
+    if track_timescale == movie_timescale {
+        ticks
+    } else {
+        (u128::from(ticks) * u128::from(movie_timescale)).div_ceil(u128::from(track_timescale))
+            as u64
+    }
+}
+
+/// An `edts` box with one edit: `segment_duration` movie ticks of the track, starting at
+/// composition time `media_time` (media ticks), at normal speed.
+fn build_edts(segment_duration: u64, media_time: i64) -> Vec<u8> {
+    let mut payload = u32s(&[1]); // entry_count
+    let version = match (u32::try_from(segment_duration), i32::try_from(media_time)) {
+        (Ok(segment_duration), Ok(media_time)) => {
+            payload.extend_from_slice(&segment_duration.to_be_bytes());
+            payload.extend_from_slice(&media_time.to_be_bytes());
+            0u8
+        }
+        _ => {
+            payload.extend_from_slice(&segment_duration.to_be_bytes());
+            payload.extend_from_slice(&media_time.to_be_bytes());
+            1u8
+        }
+    };
+    payload.extend_from_slice(&1i16.to_be_bytes()); // media_rate_integer
+    payload.extend_from_slice(&0i16.to_be_bytes()); // media_rate_fraction
+    boxed(b"edts", &full_box(b"elst", version, 0, &payload))
+}
+
+/// Build a `trak` box; also returns the track's duration in movie timescale ticks.
 fn build_trak(
     track_id: u32,
     movie_timescale: u32,
     track: &TrackState,
     offset_shift: u64,
     force_co64: bool,
-) -> Result<Vec<u8>, MediaError> {
+) -> Result<(Vec<u8>, u64), MediaError> {
     let track_ts = track_timescale(&track.config);
-    let track_dur: u64 = track.samples.iter().map(|s| u64::from(s.duration)).sum();
-    let tkhd_dur = if track_ts == movie_timescale {
-        track_dur
-    } else {
-        ((u128::from(track_dur) * u128::from(movie_timescale) + u128::from(track_ts) - 1)
-            / u128::from(track_ts)) as u64
-    };
+    let timeline = Timeline::of(&track.samples)?;
+    let tkhd_dur = to_movie_ticks(timeline.presentation_duration, track_ts, movie_timescale);
+    let media_dur = timeline.media_duration;
 
     let (width_fx, height_fx, volume, media_header, handler_type, handler_name, stsd) =
         match &track.config {
@@ -470,14 +528,14 @@ fn build_trak(
 
     // mdhd
     let mut mdhd = Vec::new();
-    let mdhd_version = if track_dur > u64::from(u32::MAX) {
+    let mdhd_version = if media_dur > u64::from(u32::MAX) {
         mdhd.extend_from_slice(&0u64.to_be_bytes());
         mdhd.extend_from_slice(&0u64.to_be_bytes());
         mdhd.extend_from_slice(&track_ts.to_be_bytes());
-        mdhd.extend_from_slice(&track_dur.to_be_bytes());
+        mdhd.extend_from_slice(&media_dur.to_be_bytes());
         1u8
     } else {
-        mdhd.extend_from_slice(&u32s(&[0, 0, track_ts, track_dur as u32]));
+        mdhd.extend_from_slice(&u32s(&[0, 0, track_ts, media_dur as u32]));
         0u8
     };
     mdhd.extend_from_slice(&0x55c4u16.to_be_bytes()); // "und"
@@ -499,7 +557,7 @@ fn build_trak(
 
     // Sample tables
     let stts = build_stts(&track.samples);
-    let ctts = build_ctts(&track.samples)?;
+    let ctts = build_ctts(&track.samples, timeline.composition_shift)?;
     let stss = match &track.config {
         TrackConfig::Video(_) => build_stss(&track.samples),
         TrackConfig::Audio(_) => None,
@@ -532,8 +590,11 @@ fn build_trak(
 
     let mut trak = Vec::new();
     trak.extend_from_slice(&tkhd);
+    if timeline.media_time > 0 && timeline.presentation_duration > 0 {
+        trak.extend_from_slice(&build_edts(tkhd_dur, timeline.media_time));
+    }
     trak.extend_from_slice(&boxed(b"mdia", &mdia));
-    Ok(boxed(b"trak", &trak))
+    Ok((boxed(b"trak", &trak), tkhd_dur))
 }
 
 fn build_video_stsd(v: &VideoTrackConfig) -> Vec<u8> {
@@ -646,20 +707,22 @@ fn build_stts(samples: &[RecordedSample]) -> Vec<u8> {
     full_box(b"stts", 0, 0, &payload)
 }
 
-fn build_ctts(samples: &[RecordedSample]) -> Result<Option<Vec<u8>>, MediaError> {
-    if samples.iter().all(|s| s.cts == 0) {
+/// `ctts` for the samples' composition offsets, each moved by `shift` ticks.
+fn build_ctts(samples: &[RecordedSample], shift: i128) -> Result<Option<Vec<u8>>, MediaError> {
+    let offsets = || samples.iter().map(|s| i128::from(s.cts) + shift);
+    if offsets().all(|offset| offset == 0) {
         return Ok(None);
     }
-    let has_negative = samples.iter().any(|s| s.cts < 0);
-    let mut runs: Vec<(u32, i64)> = Vec::new();
-    for s in samples {
+    let has_negative = offsets().any(|offset| offset < 0);
+    let mut runs: Vec<(u32, i128)> = Vec::new();
+    for offset in offsets() {
         if let Some(last) = runs.last_mut() {
-            if last.1 == s.cts {
+            if last.1 == offset {
                 last.0 += 1;
                 continue;
             }
         }
-        runs.push((1, s.cts));
+        runs.push((1, offset));
     }
     let mut payload = Vec::with_capacity(4 + runs.len() * 8);
     payload.extend_from_slice(&(runs.len() as u32).to_be_bytes());
@@ -977,6 +1040,279 @@ mod tests {
             as usize;
         assert_eq!(&file[a0..a0 + 4], &[0xBB; 4]);
         assert_eq!(&file[a1..a1 + 5], &[0xEE; 5]);
+    }
+
+    /// Payloads of every box at `path`, walked from the top level of `data`.
+    fn boxes_at<'a>(data: &'a [u8], path: &[&[u8; 4]]) -> Vec<&'a [u8]> {
+        let mut level = vec![data];
+        for kind in path {
+            level = level
+                .into_iter()
+                .flat_map(|payload| {
+                    let mut count = 0;
+                    crate::probe::iter_child_boxes(payload, 1, &mut count).unwrap()
+                })
+                .filter(|b| &b.kind == *kind)
+                .map(|b| b.payload)
+                .collect();
+        }
+        level
+    }
+
+    fn be_u32(data: &[u8], at: usize) -> u32 {
+        u32::from_be_bytes(data[at..at + 4].try_into().unwrap())
+    }
+
+    fn be_u64(data: &[u8], at: usize) -> u64 {
+        u64::from_be_bytes(data[at..at + 8].try_into().unwrap())
+    }
+
+    /// `(version, duration)` of an `mvhd` or `mdhd` payload.
+    fn header_duration(header: &[u8]) -> (u8, u64) {
+        match header[0] {
+            0 => (0, u64::from(be_u32(header, 16))),
+            version => (version, be_u64(header, 24)),
+        }
+    }
+
+    /// `(version, duration)` of a `tkhd` payload.
+    fn tkhd_duration(tkhd: &[u8]) -> (u8, u64) {
+        match tkhd[0] {
+            0 => (0, u64::from(be_u32(tkhd, 20))),
+            version => (version, be_u64(tkhd, 28)),
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct Edit {
+        version: u8,
+        segment_duration: u64,
+        media_time: i64,
+        rate: u32,
+    }
+
+    /// The single edit of each track, `None` for a track without an `edts` box.
+    fn edits(file: &[u8]) -> Vec<Option<Edit>> {
+        boxes_at(file, &[b"moov", b"trak"])
+            .into_iter()
+            .map(|trak| {
+                let elst = boxes_at(trak, &[b"edts", b"elst"]).into_iter().next()?;
+                assert_eq!(be_u32(elst, 4), 1, "entry_count");
+                Some(match elst[0] {
+                    0 => Edit {
+                        version: 0,
+                        segment_duration: u64::from(be_u32(elst, 8)),
+                        media_time: i64::from(be_u32(elst, 12) as i32),
+                        rate: be_u32(elst, 16),
+                    },
+                    version => Edit {
+                        version,
+                        segment_duration: be_u64(elst, 8),
+                        media_time: be_u64(elst, 16) as i64,
+                        rate: be_u32(elst, 24),
+                    },
+                })
+            })
+            .collect()
+    }
+
+    fn movie_header_duration(file: &[u8]) -> (u8, u64) {
+        header_duration(boxes_at(file, &[b"moov", b"mvhd"])[0])
+    }
+
+    fn track_header_durations(file: &[u8]) -> Vec<(u8, u64)> {
+        boxes_at(file, &[b"moov", b"trak", b"tkhd"])
+            .into_iter()
+            .map(tkhd_duration)
+            .collect()
+    }
+
+    fn media_header_durations(file: &[u8]) -> Vec<(u8, u64)> {
+        boxes_at(file, &[b"moov", b"trak", b"mdia", b"mdhd"])
+            .into_iter()
+            .map(header_duration)
+            .collect()
+    }
+
+    fn ctts_boxes(file: &[u8]) -> Vec<&[u8]> {
+        boxes_at(
+            file,
+            &[b"moov", b"trak", b"mdia", b"minf", b"stbl", b"ctts"],
+        )
+    }
+
+    fn timed_packet(pts: i64, dts: i64, duration: i64) -> EncodedPacket {
+        EncodedPacket {
+            stream_index: 0,
+            data: vec![0, 0, 0, 2, 0x41, pts as u8],
+            pts,
+            dts,
+            duration,
+            is_keyframe: true,
+        }
+    }
+
+    fn mux(tracks: &[TrackConfig], packets: &[EncodedPacket], faststart: bool) -> Vec<u8> {
+        let options = Mp4MuxerOptions {
+            faststart,
+            force_co64: false,
+        };
+        let mut muxer = Mp4Muxer::new(Cursor::new(Vec::new()), tracks, options).unwrap();
+        for packet in packets {
+            muxer.write_packet(packet).unwrap();
+        }
+        muxer.into_inner().unwrap().into_inner()
+    }
+
+    /// Demuxed presentation times of the video track, in decoding order.
+    fn demuxed_pts(file: &[u8]) -> Vec<i64> {
+        let demuxer = crate::Mp4Demuxer::open(Cursor::new(file)).unwrap();
+        demuxer.video_tracks()[0]
+            .samples
+            .iter()
+            .map(|s| s.pts)
+            .collect()
+    }
+
+    const AVCC: [u8; 6] = [1, 100, 0, 30, 0xFF, 0xE1];
+
+    #[test]
+    fn composition_delay_of_reordered_frames_is_removed_by_an_edit_list() {
+        // What an encoder with B-frames produces: a decoding clock one frame early.
+        let packets = [(0, -1), (3, 0), (1, 1), (2, 2)]
+            .map(|(pts, dts)| timed_packet(pts * 1001, dts * 1001, 1001));
+        for faststart in [true, false] {
+            let file = mux(&[video_track(&AVCC)], &packets, faststart);
+            assert_eq!(
+                edits(&file),
+                [Some(Edit {
+                    version: 0,
+                    segment_duration: 4004,
+                    media_time: 1001,
+                    rate: 0x0001_0000,
+                })]
+            );
+            assert_eq!(movie_header_duration(&file), (0, 4004));
+            assert_eq!(track_header_durations(&file), [(0, 4004)]);
+            assert_eq!(media_header_durations(&file), [(0, 4004)]);
+            assert_eq!(ctts_boxes(&file)[0][0], 0, "ctts version");
+            assert_eq!(demuxed_pts(&file), [0, 3003, 1001, 2002]);
+
+            let stco = boxes_at(
+                &file,
+                &[b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stco"],
+            )[0];
+            let offset = be_u32(stco, 8) as usize;
+            assert_eq!(&file[offset..offset + 6], packets[0].data);
+        }
+    }
+
+    #[test]
+    fn offsets_that_already_start_at_zero_need_no_edit_list() {
+        // No reordering, and reordering written with negative composition offsets.
+        let in_order = [(0, 0), (1, 1), (2, 2), (3, 3)];
+        let negative_offsets = [(0, 0), (3, 1), (1, 2), (2, 3)];
+        for timestamps in [in_order, negative_offsets] {
+            let packets = timestamps.map(|(pts, dts)| timed_packet(pts * 1001, dts * 1001, 1001));
+            let file = mux(&[video_track(&AVCC)], &packets, true);
+            assert_eq!(edits(&file), [None]);
+            assert_eq!(movie_header_duration(&file), (0, 4004));
+            assert_eq!(track_header_durations(&file), [(0, 4004)]);
+            assert_eq!(media_header_durations(&file), [(0, 4004)]);
+            assert_eq!(demuxed_pts(&file), packets.map(|p| p.pts));
+        }
+    }
+
+    #[test]
+    fn composition_offsets_before_zero_are_shifted_instead_of_edited() {
+        let packets = [0, 1, 2].map(|i| timed_packet(i * 1001 - 1001, i * 1001, 1001));
+        let file = mux(&[video_track(&AVCC)], &packets, true);
+        assert_eq!(demuxed_pts(&file), [0, 1001, 2002]);
+        assert_eq!(edits(&file), [None]);
+        assert!(ctts_boxes(&file).is_empty(), "offsets shift to zero");
+        assert_eq!(movie_header_duration(&file), (0, 3003));
+    }
+
+    #[test]
+    fn edit_list_durations_are_in_movie_time_next_to_audio() {
+        let audio = TrackConfig::Audio(AudioTrackConfig {
+            codec: AudioCodecId::Aac,
+            sample_rate: 48000,
+            channels: 2,
+            timescale: 48000,
+            codec_config: vec![0x11, 0x90],
+        });
+        // 4 frames of video are 4004 movie ticks; 1024 audio ticks are 640 movie ticks.
+        for (audio_samples, audio_movie_ticks) in [(1i64, 640u64), (10, 6400)] {
+            let mut packets: Vec<EncodedPacket> = [(0, -1), (3, 0), (1, 1), (2, 2)]
+                .map(|(pts, dts)| timed_packet(pts * 1001, dts * 1001, 1001))
+                .to_vec();
+            packets.extend((0..audio_samples).map(|i| EncodedPacket {
+                stream_index: 1,
+                ..timed_packet(i * 1024, i * 1024, 1024)
+            }));
+            let file = mux(&[video_track(&AVCC), audio.clone()], &packets, true);
+
+            let video_edit = Edit {
+                version: 0,
+                segment_duration: 4004,
+                media_time: 1001,
+                rate: 0x0001_0000,
+            };
+            assert_eq!(edits(&file), [Some(video_edit), None]);
+            assert_eq!(
+                track_header_durations(&file),
+                [(0, 4004), (0, audio_movie_ticks)]
+            );
+            assert_eq!(
+                media_header_durations(&file),
+                [(0, 4004), (0, audio_samples as u64 * 1024)]
+            );
+            assert_eq!(
+                movie_header_duration(&file),
+                (0, audio_movie_ticks.max(4004))
+            );
+        }
+    }
+
+    #[test]
+    fn edit_list_switches_to_64_bit_fields() {
+        // A presentation longer than `u32::MAX` ticks.
+        let long = i64::from(u32::MAX);
+        let packets = [timed_packet(1, 0, long), timed_packet(long + 1, long, long)];
+        let file = mux(&[video_track(&AVCC)], &packets, true);
+        let duration = 2 * u64::from(u32::MAX);
+        assert_eq!(
+            edits(&file),
+            [Some(Edit {
+                version: 1,
+                segment_duration: duration,
+                media_time: 1,
+                rate: 0x0001_0000,
+            })]
+        );
+        assert_eq!(movie_header_duration(&file), (1, duration));
+        assert_eq!(track_header_durations(&file), [(1, duration)]);
+        assert_eq!(media_header_durations(&file), [(1, duration)]);
+        assert_eq!(demuxed_pts(&file), [0, long]);
+
+        // A short presentation that starts past `i32::MAX`.
+        let delay = 3_000_000_000i64;
+        let packets = [
+            timed_packet(delay, 0, 1001),
+            timed_packet(delay + 1001, 1001, 1001),
+        ];
+        let file = mux(&[video_track(&AVCC)], &packets, true);
+        assert_eq!(
+            edits(&file),
+            [Some(Edit {
+                version: 1,
+                segment_duration: 2002,
+                media_time: delay,
+                rate: 0x0001_0000,
+            })]
+        );
+        assert_eq!(demuxed_pts(&file), [0, 1001]);
     }
 
     #[test]

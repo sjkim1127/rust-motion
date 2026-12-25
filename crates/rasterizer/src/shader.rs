@@ -4,11 +4,14 @@
 //! noise fields) via `wgpu` with zero browser overhead, with automatic pipeline caching
 //! and CPU procedural fallback.
 
-#[cfg(feature = "gpu")]
 use crate::backend::RasterError;
+use crate::scene::SceneNode;
 use image::RgbaImage;
+use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
+use std::collections::HashSet;
 #[cfg(feature = "gpu")]
 use std::sync::Arc;
+use std::sync::{Mutex, PoisonError};
 #[cfg(feature = "gpu")]
 use wgpu::util::DeviceExt;
 
@@ -117,6 +120,218 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {{
     }
 }
 
+/// The warning a backend raises when it draws the CPU placeholder for a `shader()` node.
+pub const SHADER_PLACEHOLDER_WARNING: &str = "shader() WGSL is not run on the CPU, which draws a \
+placeholder gradient in its place; only the GPU backend runs it (--backend gpu; library: \
+WgpuBackend)";
+
+/// Checks that the source of a `shader()` node compiles into the pipeline the GPU backend builds
+/// from it, without needing a GPU.
+///
+/// Every backend calls this before drawing, so a source is accepted or rejected the same way
+/// everywhere. A blank source is accepted: the CPU rasterizer draws its placeholder for it, and
+/// the GPU backend rejects it when it builds the pipeline.
+///
+/// # Errors
+///
+/// Returns [`RasterError::Scene`] with the parser's or validator's report.
+pub fn validate_wgsl_shader(source: &str) -> Result<(), RasterError> {
+    if source.trim().is_empty() {
+        return Ok(());
+    }
+    let wgsl = wrap_wgsl_shader(source);
+    check_module(&wgsl).map_err(|report| {
+        let note = if wgsl == source.trim() {
+            ""
+        } else {
+            " (line numbers count from the start of the module the source is wrapped in)"
+        };
+        RasterError::Scene(format!("shader does not compile{note}: {report}"))
+    })
+}
+
+fn check_module(wgsl: &str) -> Result<(), String> {
+    let module = naga::front::wgsl::parse_str(wgsl).map_err(|error| error.emit_to_string(wgsl))?;
+    // What a device without optional features offers.
+    let info = Validator::new(
+        ValidationFlags::all(),
+        Capabilities::MULTISAMPLED_SHADING | Capabilities::CUBE_ARRAY_TEXTURES,
+    )
+    .validate(&module)
+    .map_err(|error| error.emit_to_string(wgsl))?;
+    check_pipeline_interface(&module, &info)
+}
+
+/// The location, type and interpolation of one value a stage reads or writes.
+struct Varying {
+    location: u32,
+    kind: naga::ScalarKind,
+    width: u8,
+    components: u8,
+    interpolation: (Option<naga::Interpolation>, Option<naga::Sampling>),
+}
+
+/// Appends the values with a location in a stage argument or result, which may be a struct.
+fn varyings(
+    module: &naga::Module,
+    ty: naga::Handle<naga::Type>,
+    binding: Option<&naga::Binding>,
+    out: &mut Vec<Varying>,
+) {
+    let inner = &module.types[ty].inner;
+    match binding {
+        Some(&naga::Binding::Location {
+            location,
+            interpolation,
+            sampling,
+            ..
+        }) => {
+            let (scalar, components) = match *inner {
+                naga::TypeInner::Scalar(scalar) => (scalar, 1),
+                naga::TypeInner::Vector { size, scalar } => (scalar, size as u8),
+                _ => return,
+            };
+            out.push(Varying {
+                location,
+                kind: scalar.kind,
+                width: scalar.width,
+                components,
+                interpolation: (interpolation, sampling),
+            });
+        }
+        Some(naga::Binding::BuiltIn(_)) => {}
+        None => {
+            if let naga::TypeInner::Struct { members, .. } = inner {
+                for member in members {
+                    varyings(module, member.ty, member.binding.as_ref(), out);
+                }
+            }
+        }
+    }
+}
+
+/// The checks `wgpu` makes when [`WgpuShaderRunner`] builds its pipeline: entry points `vs_main`
+/// and `fs_main`, no vertex buffers, one uniform block at group 0 binding 0 and an RGBA8 target.
+fn check_pipeline_interface(module: &naga::Module, info: &ModuleInfo) -> Result<(), String> {
+    if module
+        .overrides
+        .iter()
+        .any(|(_, value)| value.init.is_none())
+    {
+        return Err("an `override` without a default value cannot be set".into());
+    }
+
+    let entry_point = |name: &str, stage: naga::ShaderStage| {
+        module
+            .entry_points
+            .iter()
+            .position(|entry| entry.name == name && entry.stage == stage)
+            .ok_or_else(|| format!("there is no `{name}` {stage:?} entry point").to_lowercase())
+    };
+    let vertex = entry_point("vs_main", naga::ShaderStage::Vertex)?;
+    let fragment = entry_point("fs_main", naga::ShaderStage::Fragment)?;
+
+    let uniform_size = std::mem::size_of::<ShaderUniforms>();
+    for index in [vertex, fragment] {
+        for (handle, variable) in module.global_variables.iter() {
+            let Some(binding) = &variable.binding else {
+                continue;
+            };
+            if info.get_entry_point(index)[handle].is_empty() {
+                continue;
+            }
+            let size = module.types[variable.ty].inner.size(module.to_ctx());
+            if (binding.group, binding.binding) != (0, 0)
+                || variable.space != naga::AddressSpace::Uniform
+                || size as usize > uniform_size
+            {
+                return Err(format!(
+                    "@group({}) @binding({}) is not available: a shader can only read the \
+                     {uniform_size}-byte uniform block at @group(0) @binding(0)",
+                    binding.group, binding.binding
+                ));
+            }
+        }
+    }
+
+    let arguments = |index: usize| {
+        let mut values = Vec::new();
+        for argument in &module.entry_points[index].function.arguments {
+            varyings(module, argument.ty, argument.binding.as_ref(), &mut values);
+        }
+        values
+    };
+    let results = |index: usize| {
+        let mut values = Vec::new();
+        if let Some(result) = &module.entry_points[index].function.result {
+            varyings(module, result.ty, result.binding.as_ref(), &mut values);
+        }
+        values
+    };
+
+    if let Some(input) = arguments(vertex).first() {
+        return Err(format!(
+            "vs_main reads @location({}), but there are no vertex buffers",
+            input.location
+        ));
+    }
+
+    let vertex_outputs = results(vertex);
+    for input in arguments(fragment) {
+        let provided = vertex_outputs.iter().any(|output| {
+            output.location == input.location
+                && output.kind == input.kind
+                && output.width >= input.width
+                && output.components >= input.components
+                && output.interpolation == input.interpolation
+        });
+        if !provided {
+            return Err(format!(
+                "fs_main reads @location({}), which vs_main does not provide with that type",
+                input.location
+            ));
+        }
+    }
+
+    for output in results(fragment) {
+        if output.location == 0 && (output.kind, output.components) != (naga::ScalarKind::Float, 4)
+        {
+            return Err("fs_main must return vec4<f32> at @location(0)".into());
+        }
+    }
+    Ok(())
+}
+
+/// How many distinct sources a [`ShaderSourceCheck`] remembers.
+const REMEMBERED_SOURCES: usize = 1024;
+
+/// Checks the shader sources of scenes, remembering the ones that compiled so that each is checked
+/// once rather than on every frame.
+#[derive(Default)]
+pub(crate) struct ShaderSourceCheck {
+    compiled: Mutex<HashSet<String>>,
+}
+
+impl ShaderSourceCheck {
+    pub(crate) fn check(&self, nodes: &[SceneNode]) -> Result<(), RasterError> {
+        let mut sources = Vec::new();
+        crate::scene::collect_shader_sources(nodes, &mut sources);
+        for source in sources {
+            let known = |compiled: &HashSet<String>| compiled.contains(source);
+            if known(&self.compiled.lock().unwrap_or_else(PoisonError::into_inner)) {
+                continue;
+            }
+            validate_wgsl_shader(source)?;
+            let mut compiled = self.compiled.lock().unwrap_or_else(PoisonError::into_inner);
+            if compiled.len() >= REMEMBERED_SOURCES {
+                compiled.clear();
+            }
+            compiled.insert(source.to_owned());
+        }
+        Ok(())
+    }
+}
+
 /// Renders a fast procedural plasma / wave fallback on CPU.
 pub fn render_shader_cpu(width: u32, height: u32, time: f32, params: [f32; 4]) -> RgbaImage {
     let w = width.max(1);
@@ -145,7 +360,7 @@ pub struct WgpuShaderRunner {
     device: std::sync::Arc<wgpu::Device>,
     queue: std::sync::Arc<wgpu::Queue>,
     uniform_layout: wgpu::BindGroupLayout,
-    pipeline_cache: std::sync::Mutex<std::collections::HashMap<String, Arc<wgpu::RenderPipeline>>>,
+    pipeline_cache: Mutex<std::collections::HashMap<String, Arc<wgpu::RenderPipeline>>>,
 }
 
 #[cfg(feature = "gpu")]
@@ -222,7 +437,7 @@ impl WgpuShaderRunner {
             device,
             queue,
             uniform_layout,
-            pipeline_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
+            pipeline_cache: Mutex::new(std::collections::HashMap::new()),
         }
     }
 

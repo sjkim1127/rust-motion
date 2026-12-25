@@ -842,6 +842,27 @@ impl VtEncoder {
         pts: i64,
         duration: i64,
     ) -> Result<Vec<EncodedPacket>, MediaError> {
+        self.encode_rows(rgba, pts, duration, copy_rgba_to_bgra)
+    }
+
+    /// [`Self::encode_rgba`] for premultiplied RGBA8.
+    pub fn encode_premultiplied_rgba(
+        &mut self,
+        rgba: &[u8],
+        pts: i64,
+        duration: i64,
+    ) -> Result<Vec<EncodedPacket>, MediaError> {
+        self.encode_rows(rgba, pts, duration, copy_premultiplied_rgba_to_bgra)
+    }
+
+    /// Encodes `rgba`, which `copy` turns into the rows of an opaque BGRA pixel buffer.
+    fn encode_rows(
+        &mut self,
+        rgba: &[u8],
+        pts: i64,
+        duration: i64,
+        copy: fn(&[u8], &mut [u8], usize, usize, usize),
+    ) -> Result<Vec<EncodedPacket>, MediaError> {
         let session = self.session.ok_or_else(|| {
             MediaError::InvalidConfig("VtEncoder::configure must be called first".into())
         })?;
@@ -873,7 +894,7 @@ impl VtEncoder {
                 ));
             }
             let dst = std::slice::from_raw_parts_mut(base, bpr * h);
-            copy_rgba_to_bgra(rgba, dst, w, h, bpr);
+            copy(rgba, dst, w, h, bpr);
             CVPixelBufferUnlockBaseAddress(pixel_buf, 0);
         }
 
@@ -1907,6 +1928,62 @@ impl Drop for MetalTextureCache {
     }
 }
 
+/// Swizzle premultiplied RGBA8 rows into opaque BGRA8 rows. The colour channels of a
+/// premultiplied pixel already are the pixel over black, so alpha is not read.
+fn copy_premultiplied_rgba_to_bgra(rgba: &[u8], dst: &mut [u8], w: usize, h: usize, bpr: usize) {
+    for y in 0..h {
+        let src_row = &rgba[y * w * 4..(y + 1) * w * 4];
+        let dst_row = &mut dst[y * bpr..y * bpr + w * 4];
+        #[cfg(target_arch = "aarch64")]
+        let done = swizzle_opaque_neon(src_row, dst_row);
+        #[cfg(not(target_arch = "aarch64"))]
+        let done = 0;
+        let pixels = src_row[done..].as_chunks::<4>().0.iter();
+        for (s, d) in pixels.zip(dst_row[done..].as_chunks_mut::<4>().0.iter_mut()) {
+            *d = [s[2], s[1], s[0], 255];
+        }
+    }
+}
+
+/// The whole 16-pixel blocks of [`copy_premultiplied_rgba_to_bgra`] for one row; returns the
+/// number of bytes written.
+///
+/// A table lookup per 16 bytes: `vld4q_u8`/`vst4q_u8` with a constant alpha plane measured
+/// half as fast on Apple Silicon.
+#[cfg(target_arch = "aarch64")]
+fn swizzle_opaque_neon(src: &[u8], dst: &mut [u8]) -> usize {
+    use std::arch::aarch64::{
+        uint8x16x4_t, vdupq_n_u32, vld1q_u8, vld1q_u8_x4, vorrq_u8, vqtbl1q_u8,
+        vreinterpretq_u8_u32, vst1q_u8_x4,
+    };
+    const BGRA: [u8; 16] = [2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15];
+    let (src_blocks, _) = src.as_chunks::<64>();
+    let (dst_blocks, _) = dst.as_chunks_mut::<64>();
+    let mut done = 0;
+    for (s, d) in src_blocks.iter().zip(dst_blocks) {
+        // SAFETY: `s` and `d` are 64-byte arrays, which the four-register load reads and the
+        // four-register store writes exactly, and `BGRA` is the 16 bytes `vld1q_u8` reads.
+        // NEON is part of every aarch64 target.
+        unsafe {
+            let order = vld1q_u8(BGRA.as_ptr());
+            let opaque = vreinterpretq_u8_u32(vdupq_n_u32(0xFF00_0000));
+            let pixels = vld1q_u8_x4(s.as_ptr());
+            let swizzle = |quad| vorrq_u8(vqtbl1q_u8(quad, order), opaque);
+            vst1q_u8_x4(
+                d.as_mut_ptr(),
+                uint8x16x4_t(
+                    swizzle(pixels.0),
+                    swizzle(pixels.1),
+                    swizzle(pixels.2),
+                    swizzle(pixels.3),
+                ),
+            );
+        }
+        done += 64;
+    }
+    done
+}
+
 #[inline]
 fn copy_rgba_to_bgra_scalar(src_row: &[u8], dst_row: &mut [u8]) {
     for (s, d) in src_row
@@ -2107,5 +2184,31 @@ mod swizzle_tests {
             );
         }
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn premultiplied_rows_keep_their_colour_and_become_opaque() {
+        // An odd width and a padded stride, as a CVPixelBuffer may have.
+        let (w, h, bpr) = (37usize, 3usize, 37 * 4 + 16);
+        let src: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let alpha = (i * 7 % 256) as u8;
+                [alpha, alpha / 2, alpha / 3, alpha]
+            })
+            .collect();
+        let mut dst = vec![0xAAu8; bpr * h];
+        copy_premultiplied_rgba_to_bgra(&src, &mut dst, w, h, bpr);
+        for y in 0..h {
+            for x in 0..w {
+                let source = &src[(y * w + x) * 4..][..4];
+                assert_eq!(
+                    dst[y * bpr + x * 4..][..4],
+                    [source[2], source[1], source[0], 255]
+                );
+            }
+            assert!(dst[y * bpr + w * 4..(y + 1) * bpr]
+                .iter()
+                .all(|&b| b == 0xAA));
+        }
     }
 }

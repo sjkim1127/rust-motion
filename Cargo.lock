@@ -3695,6 +3695,7 @@ dependencies = [
  "image",
  "lyon_tessellation",
  "metal 0.33.0",
+ "naga",
  "pollster",
  "rasterlottie",
  "rayon",

@@ -303,20 +303,6 @@ pub fn render_affinity_to_image(data: &[u8]) -> Result<RgbaImage, RasterError> {
 
 /// Render an Affinity document directly to a tiny-skia Pixmap.
 pub fn render_affinity_to_pixmap(data: &[u8]) -> Result<Pixmap, RasterError> {
-    let img = render_affinity_to_image(data)?;
-    let mut pixmap = Pixmap::new(img.width(), img.height())
-        .ok_or_else(|| RasterError::Scene("failed to allocate Pixmap".into()))?;
-
-    // Copy RGBA straight to premultiplied
-    for (src_px, dst_px) in img.pixels().zip(pixmap.pixels_mut()) {
-        let a = src_px[3] as f32 / 255.0;
-        let r = ((src_px[0] as f32 / 255.0) * a * 255.0).round() as u8;
-        let g = ((src_px[1] as f32 / 255.0) * a * 255.0).round() as u8;
-        let b = ((src_px[2] as f32 / 255.0) * a * 255.0).round() as u8;
-        let a = src_px[3];
-        *dst_px = tiny_skia::PremultipliedColorU8::from_rgba(r, g, b, a)
-            .ok_or_else(|| RasterError::Scene("invalid pixel color".into()))?;
-    }
-
-    Ok(pixmap)
+    crate::tiny_skia_backend::media::frame_to_pixmap(render_affinity_to_image(data)?)
+        .ok_or_else(|| RasterError::Scene("failed to allocate Pixmap".into()))
 }

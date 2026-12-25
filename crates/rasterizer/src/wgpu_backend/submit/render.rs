@@ -30,6 +30,8 @@ impl WgpuBackend {
         F: FnOnce(&wgpu::TextureView, u32, u32),
     {
         self.ctx.ensure_device_alive()?;
+        // The same check as every backend, whether or not the node ends up being drawn.
+        self.fallback.check_shader_sources(&scene.nodes)?;
         if config.width > self.ctx.max_texture_dimension_2d
             || config.height > self.ctx.max_texture_dimension_2d
         {
@@ -176,6 +178,7 @@ impl WgpuBackend {
 
         for frame in 0..total {
             let scene = scene_fn(frame)?;
+            self.fallback.check_shader_sources(&scene.nodes)?;
             let config = config_fn(frame);
             if (config.width, config.height) != (first.width, first.height) {
                 return Err(RasterError::Scene(

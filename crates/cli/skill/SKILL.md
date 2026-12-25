@@ -10,12 +10,12 @@ description: Make videos, animated graphics and still images from code with the 
 ## Workflow
 
 1. Write the script and, if the content varies, a props file.
-2. Check the syntax with `validate`. It does not run the script, so it cannot find misspelled functions.
+2. Check the script with `validate`. It runs the script for every frame without drawing, so it finds script errors, such as misspelled functions, and `shader()` sources that do not compile.
 3. Render single frames to PNG and **look at them**: one near the start, one in the middle and one near the end. Fix overlaps, clipped text and empty areas now.
 4. Render the video and check it with `probe`.
 
 ```bash
-rust-motion validate --script video.rhai --props props.json
+rust-motion validate --script video.rhai --props props.json --duration 90
 rust-motion render --script video.rhai --props props.json --codec png --frame-start 45 --frame-end 45 -o frame.png
 rust-motion render --script video.rhai --props props.json --fps 30 --duration 90 -o video.mp4
 rust-motion probe video.mp4

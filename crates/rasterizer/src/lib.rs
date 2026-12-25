@@ -29,6 +29,7 @@
 #![allow(clippy::chunks_exact_to_as_chunks)]
 
 pub mod ai_vision;
+mod alpha;
 pub mod audio_cache;
 pub mod backend;
 pub mod camera3d;
@@ -109,13 +110,17 @@ pub use scene3d::{
 };
 #[cfg(feature = "gpu")]
 pub use shader::WgpuShaderRunner;
-pub use shader::{render_shader_cpu, wrap_wgsl_shader, ShaderUniforms};
+pub use shader::{
+    render_shader_cpu, validate_wgsl_shader, wrap_wgsl_shader, ShaderUniforms,
+    SHADER_PLACEHOLDER_WARNING,
+};
 pub use vfx::{
     apply_displacement_map, apply_optical_glow, generate_fractal_noise_pixmap, DisplacementChannel,
     DisplacementMap, DisplacementWrap, FractalNoise, FractalNoiseType, FractalType, GlowBlendMode,
     OpticalGlow,
 };
 
+pub use alpha::demultiply_alpha;
 pub use backend::{
     BackendCapabilities, BackendRenderStats, FrameConfig, FrameSink, RasterError,
     RasterizerBackend, NOT_BUILT_IN,
@@ -134,8 +139,9 @@ pub use frame_cache::{
     DEFAULT_MAX_CACHE_BYTES,
 };
 pub use render::{
-    make_cancel_signal, render_all_frames, render_frame_timed, render_parallel,
-    render_still_fallible, render_still_fallible_scaled, render_to_video, render_to_video_fallible,
+    make_cancel_signal, render_all_frames, render_all_frames_with_control, render_frame_timed,
+    render_parallel, render_parallel_with_control, render_still_fallible,
+    render_still_fallible_scaled, render_to_video, render_to_video_fallible,
     render_web_to_video_fallible, save_frame, CancelSignal, EncoderBackend, EncodingProgress,
     HwAccel, NativeRenderConfig, PipeConfig, RenderCancellationToken, RenderControl,
     RenderDiagnostics, RenderProgress, StillImageFormat, VideoCodec,

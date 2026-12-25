@@ -1,8 +1,8 @@
 use crate::common;
 
 use std::fs;
-use std::path::PathBuf;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The `rust-motion` binary Cargo built for this test run (see `e2e_cli_subprocess.rs`).
@@ -382,4 +382,426 @@ fn skill_install_keeps_a_changed_skill_unless_forced() {
     assert!(skill(&["install", "--dir", "agents"]).status.success());
     assert!(dir.join("agents/rust-motion/SKILL.md").exists());
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// Writes a script that draws `body` into the frame's scene and returns the script's path.
+fn scene_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(
+        &path,
+        format!(
+            "fn render(ctx, props) {{\n    let output = scene();\n    {body}\n    output\n}}\n"
+        ),
+    )
+    .unwrap();
+    path
+}
+
+const PIXEL_SHADER: &str =
+    r#"output.shader("return vec4<f32>(uv.x, uv.y, 0.5, 1.0);", #{ w: 64.0, h: 64.0 });"#;
+const BROKEN_SHADER: &str = r#"output.shader("return nothing;", #{ w: 64.0, h: 64.0 });"#;
+
+fn render_script(script: &Path, output: &Path, extra: &[&str]) -> Output {
+    Command::new(cli_bin())
+        .arg("render")
+        .arg("--script")
+        .arg(script)
+        .arg("--output")
+        .arg(output)
+        .args(["--width", "64", "--height", "64", "--duration", "3"])
+        .args(extra)
+        .env("RUST_MOTION_JSON", "1")
+        .output()
+        .expect("render command executes")
+}
+
+fn render_report(output: &Output) -> serde_json::Value {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let line = stdout
+        .lines()
+        .find(|line| line.starts_with('{') && line.contains("\"ok\""))
+        .unwrap_or_else(|| {
+            panic!(
+                "no JSON report; stdout: {stdout}\nstderr: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+        });
+    serde_json::from_str(line).unwrap()
+}
+
+#[test]
+fn a_cpu_render_reports_the_shader_placeholder_once() {
+    let dir = tmp_dir("shader_warning");
+    let script = scene_script(&dir, "shader.rhai", PIXEL_SHADER);
+    for (file, codec) in [("video.rmlc", "lossless"), ("still.png", "png")] {
+        let output = render_script(&script, &dir.join(file), &["--codec", codec]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        let report = render_report(&output);
+        let warnings = report["warnings"].as_array().expect("warnings array");
+        assert_eq!(warnings.len(), 1, "{codec}: {report}");
+        let warning = warnings[0].as_str().unwrap();
+        assert!(warning.contains("shader()"), "{warning}");
+        assert!(warning.contains("--backend gpu"), "{warning}");
+        assert_eq!(stderr.matches(warning).count(), 1, "{codec}: {stderr}");
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_cpu_render_without_shaders_has_no_warnings() {
+    let dir = tmp_dir("no_warning");
+    let script = scene_script(
+        &dir,
+        "plain.rhai",
+        r##"output.rect(0.0, 0.0, 8.0, 8.0, "#ffffff");"##,
+    );
+    let output = render_script(&script, &dir.join("still.png"), &["--codec", "png"]);
+    assert!(output.status.success());
+    assert_eq!(render_report(&output)["warnings"], serde_json::json!([]));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_cpu_render_rejects_a_shader_that_does_not_compile() {
+    let dir = tmp_dir("shader_error");
+    let script = scene_script(&dir, "broken.rhai", BROKEN_SHADER);
+    for (file, codec) in [("video.rmlc", "lossless"), ("still.png", "png")] {
+        let path = dir.join(file);
+        let output = render_script(&script, &path, &["--codec", codec]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{codec}: {stderr}");
+        assert!(stderr.contains("shader does not compile"), "{stderr}");
+        assert!(!path.exists(), "{codec} left an output behind");
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn validate(arguments: &[&std::ffi::OsStr]) -> (Option<i32>, serde_json::Value) {
+    let output = Command::new(cli_bin())
+        .args(["validate", "--json"])
+        .args(arguments)
+        .output()
+        .expect("validate command executes");
+    let report = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "validate output is not JSON ({error}): {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    (output.status.code(), report)
+}
+
+fn validate_script(script: &Path, extra: &[&str]) -> (Option<i32>, serde_json::Value) {
+    let mut arguments = vec![std::ffi::OsStr::new("--script"), script.as_os_str()];
+    arguments.extend(extra.iter().map(std::ffi::OsStr::new));
+    validate(&arguments)
+}
+
+#[test]
+fn validate_rejects_a_shader_that_does_not_compile() {
+    let dir = tmp_dir("validate_shader");
+    let script = scene_script(&dir, "broken.rhai", BROKEN_SHADER);
+    let (code, report) = validate_script(&script, &[]);
+    assert_eq!(code, Some(4), "{report}");
+    assert_eq!(report["ok"], false);
+    assert!(
+        report["errors"][0]
+            .as_str()
+            .unwrap()
+            .contains("shader does not compile"),
+        "{report}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn validate_evaluates_every_frame_of_the_duration() {
+    let dir = tmp_dir("validate_frames");
+    let script = scene_script(
+        &dir,
+        "late.rhai",
+        "if ctx.frame == 10 { missing_function(); }",
+    );
+    let (code, report) = validate_script(&script, &[]);
+    assert_eq!(code, Some(4), "{report}");
+    let error = report["errors"][0].as_str().unwrap();
+    assert!(error.contains("frame 10"), "{error}");
+    assert!(error.contains("missing_function"), "{error}");
+
+    let (code, report) = validate_script(&script, &["--duration", "10"]);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(report["details"]["frames_evaluated"], 10);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn validate_takes_the_size_and_frame_rate_of_the_render() {
+    let dir = tmp_dir("validate_size");
+    let script = scene_script(
+        &dir,
+        "size.rhai",
+        "if ctx.width != 320 || ctx.height != 180 || ctx.fps != 24.0 { missing_function(); }",
+    );
+    let (code, report) = validate_script(&script, &[]);
+    assert_eq!(
+        code,
+        Some(4),
+        "the defaults are 1920x1080 at 30 fps: {report}"
+    );
+    let (code, report) = validate_script(
+        &script,
+        &[
+            "--width",
+            "320",
+            "--height",
+            "180",
+            "--fps",
+            "24",
+            "--duration",
+            "2",
+        ],
+    );
+    assert_eq!(code, Some(0), "{report}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn validate_warns_about_the_shader_placeholder_once() {
+    let dir = tmp_dir("validate_warning");
+    let script = scene_script(&dir, "shader.rhai", PIXEL_SHADER);
+    let (code, report) = validate_script(&script, &[]);
+    assert_eq!(code, Some(0), "{report}");
+    let warnings = report["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{report}");
+    assert!(warnings[0].as_str().unwrap().contains("shader()"));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn validate_evaluates_compositions_and_projects() {
+    let (code, report) = validate(&["--composition".as_ref(), "HelloWorld".as_ref()]);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(report["details"]["frames_evaluated"], 150);
+
+    let dir = tmp_dir("validate_project");
+    let path = dir.join("bad-props.rust_motion.json");
+    fs::write(
+        &path,
+        serde_json::json!({
+            "version": 1,
+            "composition": "NoSuchComposition",
+            "settings": {"width": 64, "height": 64, "fps": 30.0, "duration": 2},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (code, report) = validate(&["--project".as_ref(), path.as_os_str()]);
+    assert_eq!(code, Some(4), "{report}");
+    assert!(
+        report["errors"][0]
+            .as_str()
+            .unwrap()
+            .contains("NoSuchComposition"),
+        "{report}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A script that reads a font from a directory beside its own renders with the sandbox options of
+/// `render`, so `validate` takes them too.
+#[test]
+fn validate_takes_the_sandbox_of_the_render() {
+    let dir = tmp_dir("validate_sandbox");
+    let scripts = dir.join("scripts");
+    let fonts = dir.join("fonts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::create_dir_all(&fonts).unwrap();
+    let font = fonts.join("Built.ttf");
+    fs::write(
+        &font,
+        rust_motion_typeface::text_font_for(Default::default(), "hi"),
+    )
+    .unwrap();
+    let font = font.to_str().unwrap().replace('\\', "/");
+    let script = scene_script(
+        &scripts,
+        "font.rhai",
+        &format!(r#"measure_text("hi", 40.0, "{font}");"#),
+    );
+
+    let (code, report) = validate_script(&script, &[]);
+    assert_eq!(
+        code,
+        Some(4),
+        "the script's directory is the sandbox: {report}"
+    );
+    assert!(
+        report["errors"][0]
+            .as_str()
+            .unwrap()
+            .contains("outside allowed sandbox roots"),
+        "{report}"
+    );
+
+    let fonts = fonts.to_str().unwrap();
+    for allow in [
+        &["--sandbox-root", fonts][..],
+        &["--media-root", fonts],
+        &["--permissive"],
+    ] {
+        let rendered = render_script(
+            &script,
+            &dir.join("still.png"),
+            &[allow, &["--codec", "png"]].concat(),
+        );
+        assert!(
+            rendered.status.success(),
+            "{allow:?}: {}",
+            String::from_utf8_lossy(&rendered.stderr)
+        );
+        let (code, report) = validate_script(&script, allow);
+        assert_eq!(code, Some(0), "{allow:?}: {report}");
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// `validate-project` checks the project file and its assets. A host application may register the
+/// composition it names, which the CLI cannot know.
+#[test]
+fn validate_project_accepts_a_composition_a_host_registers() {
+    let dir = tmp_dir("host_composition");
+    let path = dir.join("host.rust_motion.json");
+    fs::write(
+        &path,
+        serde_json::json!({
+            "version": 1,
+            "composition": "MyHostComposition",
+            "settings": {"width": 64, "height": 64, "fps": 30.0, "duration": 2, "backend": "native"},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let output = Command::new(cli_bin())
+        .arg("validate-project")
+        .arg(&path)
+        .output()
+        .expect("validate-project command executes");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let project: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(project["composition"], "MyHostComposition");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_project_file_named_without_a_directory_is_validated() {
+    let dir = tmp_dir("bare_project");
+    fs::write(dir.join("logo.txt"), "logo").unwrap();
+    fs::write(
+        dir.join("bare.rust_motion.json"),
+        serde_json::json!({
+            "version": 1,
+            "composition": "HelloWorld",
+            "settings": {"width": 64, "height": 64, "fps": 30.0, "duration": 2},
+            "assets": [{"id": "logo", "path": "logo.txt"}],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    for arguments in [
+        &["validate", "--project", "bare.rust_motion.json"][..],
+        &["validate-project", "bare.rust_motion.json"],
+    ] {
+        let output = Command::new(cli_bin())
+            .args(arguments)
+            .current_dir(&dir)
+            .output()
+            .expect("command executes");
+        assert!(
+            output.status.success(),
+            "{arguments:?}: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// The completion records a render printed on stderr.
+fn completion_records(output: &Output) -> Vec<serde_json::Value> {
+    String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .filter(|line| line.contains("\"rust_motion_render\""))
+        .map(|line| serde_json::from_str(line).expect("a completion record is one JSON line"))
+        .collect()
+}
+
+/// Every output kind of `render --backend <backend>` prints one record with real values.
+fn assert_one_completion_record_per_render(backend: &str, label: &str) {
+    let dir = tmp_dir(&format!("completion_record_{backend}"));
+    let script = scene_script(
+        &dir,
+        "plain.rhai",
+        r##"output.rect(0.0, 0.0, 8.0, 8.0, "#ffffff");"##,
+    );
+    for (file, codec, frames) in [
+        ("still.png", "png", 1),
+        ("still.jpg", "jpeg", 1),
+        ("still.webp", "webp", 1),
+        ("video.mp4", "h264", 3),
+        ("video.gif", "gif", 3),
+        ("video.rmlc", "lossless", 3),
+    ] {
+        let output = render_script(
+            &script,
+            &dir.join(file),
+            &[
+                "--codec",
+                codec,
+                "--backend",
+                backend,
+                "--scale",
+                "0.5",
+                "--fps",
+                "24",
+            ],
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("GPU backend init failed") {
+            eprintln!("skipped: no GPU adapter");
+            break;
+        }
+        assert!(output.status.success(), "{codec}: {stderr}");
+        let records = completion_records(&output);
+        assert_eq!(records.len(), 1, "{codec}: {stderr}");
+        let record = &records[0];
+        assert_eq!(record["backend"], label, "{codec}: {record}");
+        assert_eq!(record["encoded_frames"], frames, "{codec}: {record}");
+        assert_eq!(record["resolution"], "32x32", "{codec}: {record}");
+        assert_eq!(record["fps"], 24.0, "{codec}: {record}");
+        assert!(
+            record["elapsed_ms"].as_f64().unwrap() > 0.0,
+            "{codec}: {record}"
+        );
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn every_native_render_prints_one_completion_record() {
+    assert_one_completion_record_per_render("native", "native");
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+fn every_gpu_render_prints_one_completion_record() {
+    assert_one_completion_record_per_render("gpu", "gpu");
+}
+
+#[cfg(all(target_os = "macos", feature = "metal"))]
+#[test]
+fn every_metal_render_prints_one_completion_record() {
+    assert_one_completion_record_per_render("metal", "gpu");
 }

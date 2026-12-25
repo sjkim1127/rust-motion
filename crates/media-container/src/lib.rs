@@ -4,7 +4,8 @@
 //! sample payloads directly to seekable storage in bounded memory while supporting:
 //! - multi-track video + audio interleaving with exact per-chunk byte offsets,
 //! - automatic 64-bit `co64` chunk offsets and extended `mdat` boxes (>4 GiB),
-//! - B-frame composition time offsets (`ctts`),
+//! - B-frame composition time offsets (`ctts`), with an edit list (`elst`) where needed so that
+//!   presentation starts at the first frame,
 //! - ISO/IEC 23091 `colr` (`nclx`) color metadata boxes,
 //! - bounded-memory in-place `+faststart` (`moov` before `mdat`).
 

@@ -209,13 +209,15 @@ impl LottieCache {
                 reason: format!("Lottie render error: {e}"),
             })?;
 
-        let img =
-            RgbaImage::from_raw(frame.width, frame.height, frame.pixels).ok_or_else(|| {
-                RasterError::ImageAsset {
-                    path: canonical.display().to_string(),
-                    reason: "failed to construct RgbaImage from Lottie frame pixels".into(),
-                }
-            })?;
+        // rasterlottie draws premultiplied pixels; images are straight alpha.
+        let mut pixels = frame.pixels;
+        crate::alpha::demultiply_alpha(&mut pixels);
+        let img = RgbaImage::from_raw(frame.width, frame.height, pixels).ok_or_else(|| {
+            RasterError::ImageAsset {
+                path: canonical.display().to_string(),
+                reason: "failed to construct RgbaImage from Lottie frame pixels".into(),
+            }
+        })?;
         let arc_img = Arc::new(img);
 
         self.rendered_frames.insert(key, Arc::clone(&arc_img));
@@ -295,9 +297,10 @@ mod tests {
 
     fn direct_render(frame_idx: f32) -> RgbaImage {
         let animation = Animation::from_json_str(ANIMATED_LOTTIE).unwrap();
-        let frame = Renderer::default()
+        let mut frame = Renderer::default()
             .render_frame(&animation, frame_idx, RenderConfig::default())
             .unwrap();
+        crate::alpha::demultiply_alpha(&mut frame.pixels);
         RgbaImage::from_raw(frame.width, frame.height, frame.pixels).unwrap()
     }
 

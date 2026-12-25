@@ -81,7 +81,10 @@ fn rasterize_svg(
         resvg::tiny_skia::Transform::identity(),
         &mut pixmap.as_mut(),
     );
-    RgbaImage::from_raw(size.width(), size.height(), pixmap.take()).ok_or_else(|| {
+    // resvg draws premultiplied pixels; images are straight alpha.
+    let mut pixels = pixmap.take();
+    crate::alpha::demultiply_alpha(&mut pixels);
+    RgbaImage::from_raw(size.width(), size.height(), pixels).ok_or_else(|| {
         RasterError::ImageAsset {
             path: source.to_string(),
             reason: "failed to construct RGBA image from SVG".into(),

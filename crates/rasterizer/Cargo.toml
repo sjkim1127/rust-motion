@@ -11,6 +11,7 @@ readme.workspace      = true
 [dependencies]
 thiserror  = { workspace = true }
 image      = { workspace = true }
+naga       = { workspace = true }
 tiny-skia  = { workspace = true }
 resvg      = { workspace = true, default-features = false }
 svgtypes   = { workspace = true }
@@ -73,6 +74,7 @@ metal = ["dep:metal"]
 criterion = { workspace = true }
 rust-motion-lensdb = { workspace = true }
 rust-motion-cms = { workspace = true }
+rust-motion-affinity = { workspace = true, features = ["synth"] }
 
 [[bench]]
 name = "render_bench"

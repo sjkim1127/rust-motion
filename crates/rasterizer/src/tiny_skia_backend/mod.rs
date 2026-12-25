@@ -18,12 +18,13 @@ use crate::image_cache::ImageCache;
 #[cfg(feature = "gpu")]
 use crate::scene::Color;
 use crate::scene::Scene;
+use crate::shader::ShaderSourceCheck;
 use crate::video_cache::VideoFrameCache;
 pub use filters::apply_photo_filter;
 use image::RgbaImage;
 pub(crate) use render_node::render_nodes;
 pub(crate) use shapes::svgpath_to_tiny_skia;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use tiny_skia::{Pixmap, Transform};
 
 /// The `tiny-skia` CPU rasterizer.
@@ -39,6 +40,29 @@ pub struct TinySkiaBackend {
     lotties: crate::lottie_cache::LottieCache,
     audios: crate::audio_cache::AudioCache,
     security: crate::security::MediaSecurityPolicy,
+    shaders: ShaderSourceCheck,
+    warnings: Warnings,
+}
+
+/// Warnings a backend has raised and nobody has taken yet, each once.
+#[derive(Default)]
+pub(crate) struct Warnings(Mutex<Vec<&'static str>>);
+
+impl Warnings {
+    pub(crate) fn raise(&self, warning: &'static str) {
+        let mut raised = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !raised.contains(&warning) {
+            tracing::warn!("{warning}");
+            raised.push(warning);
+        }
+    }
+
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+            .into_iter()
+            .map(String::from)
+            .collect()
+    }
 }
 
 impl TinySkiaBackend {
@@ -61,6 +85,8 @@ impl TinySkiaBackend {
             lotties: crate::lottie_cache::LottieCache::default(),
             audios: crate::audio_cache::AudioCache::default(),
             security: crate::security::MediaSecurityPolicy::Permissive,
+            shaders: ShaderSourceCheck::default(),
+            warnings: Warnings::default(),
         }
         .with_security_policy(security)
     }
@@ -141,12 +167,21 @@ impl TinySkiaBackend {
         self.videos.shutdown();
     }
 
+    /// Rejects `nodes` if one of their shader sources does not compile.
+    pub(crate) fn check_shader_sources(
+        &self,
+        nodes: &[crate::scene::SceneNode],
+    ) -> Result<(), RasterError> {
+        self.shaders.check(nodes)
+    }
+
     pub(crate) fn render_nodes_into_pixmap(
         &self,
         pixmap: &mut Pixmap,
         nodes: &[crate::scene::SceneNode],
         fps: f64,
     ) -> Result<(), RasterError> {
+        self.check_shader_sources(nodes)?;
         let resources = RenderResources {
             font: &self.font,
             images: &self.images,
@@ -156,6 +191,7 @@ impl TinySkiaBackend {
             audios: &self.audios,
             sampling_fps: fps,
             security: &self.security,
+            warnings: &self.warnings,
         };
         render_nodes(pixmap, nodes, Transform::identity(), 1.0, &resources)
     }
@@ -263,6 +299,7 @@ impl TinySkiaBackend {
             audios: &self.audios,
             sampling_fps: 30.0,
             security: &self.security,
+            warnings: &self.warnings,
         };
         visualizer::visualizer_picture(
             &resources, src, x, y, width, height, color, style, time, transform, canvas,
@@ -277,6 +314,10 @@ impl Default for TinySkiaBackend {
 }
 
 impl RasterizerBackend for TinySkiaBackend {
+    fn take_warnings(&self) -> Vec<String> {
+        self.warnings.take()
+    }
+
     fn render_frame(&self, scene: &Scene, config: &FrameConfig) -> Result<RgbaImage, RasterError> {
         let mut pixmap = Pixmap::new(config.width, config.height).ok_or_else(|| {
             RasterError::Init("Failed to create Pixmap — invalid dimensions".into())
@@ -321,4 +362,5 @@ pub(crate) struct RenderResources<'a> {
     audios: &'a crate::audio_cache::AudioCache,
     sampling_fps: f64,
     security: &'a crate::security::MediaSecurityPolicy,
+    warnings: &'a Warnings,
 }
