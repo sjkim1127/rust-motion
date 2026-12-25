@@ -421,8 +421,12 @@ fn parse(json_str: &str, bin_buffer: Option<&[u8]>, parts: Parts) -> Result<Gltf
     };
 
     // Parse Animations
+    if keyframe_bytes(&root, &resolved_buffers) > MAX_KEYFRAME_BYTES {
+        return Err(format!(
+            "The animations decode to more than {MAX_KEYFRAME_BYTES} bytes of keyframes"
+        ));
+    }
     let mut animations = Vec::new();
-    let mut keyframe_bytes = 0_usize;
     for anim_def in &root.animations {
         let mut channels = Vec::new();
         let mut max_time = 0.0f32;
@@ -450,14 +454,6 @@ fn parse(json_str: &str, bin_buffer: Option<&[u8]>, parts: Parts) -> Result<Gltf
             else {
                 continue;
             };
-
-            keyframe_bytes += std::mem::size_of_val(timestamps.as_slice())
-                + std::mem::size_of_val(values.as_slice());
-            if keyframe_bytes > MAX_KEYFRAME_BYTES {
-                return Err(format!(
-                    "The animations decode to more than {MAX_KEYFRAME_BYTES} bytes of keyframes"
-                ));
-            }
 
             if let Some(&last) = timestamps.last() {
                 if last > max_time {
@@ -675,6 +671,39 @@ impl GltfModel {
         apply_normalization(&mut mesh, self.rest_center, self.rest_scale);
         mesh
     }
+}
+
+/// The bytes that the channels of all the animations would decode to. It is worked out from the
+/// accessor counts before any channel is read, so that neither the memory nor the time it takes to
+/// refuse a model grows with them, and a channel that turns out to be broken costs like any other.
+fn keyframe_bytes(root: &GltfRoot, buffers: &[Cow<'_, [u8]>]) -> usize {
+    // A keyframe takes at least four bytes of a buffer, so no accessor that can be read holds
+    // more of them than this. One that claims more is broken, and its channel is left out.
+    let most = buffers.iter().map(|buffer| buffer.len()).max().unwrap_or(0) / 4;
+    let count = |index: usize| {
+        root.accessors
+            .get(index)
+            .map_or(0, |accessor| accessor.count.min(most))
+    };
+    let channel_bytes = |animation: &GltfAnimationDef, channel: &GltfAnimChannelDef| {
+        animation
+            .samplers
+            .get(channel.sampler)
+            .map_or(0, |sampler| {
+                let times = count(sampler.input).saturating_mul(std::mem::size_of::<f32>());
+                let values = count(sampler.output).saturating_mul(std::mem::size_of::<[f32; 4]>());
+                times.saturating_add(values)
+            })
+    };
+    root.animations
+        .iter()
+        .flat_map(|animation| {
+            animation
+                .channels
+                .iter()
+                .map(move |channel| channel_bytes(animation, channel))
+        })
+        .fold(0, usize::saturating_add)
 }
 
 /// Load a binary `.glb` model from raw bytes.
@@ -1333,8 +1362,9 @@ mod tests {
         }
     }
 
-    /// A 2 MB model whose 140 channels read the same 100,000 keys, 280 MB once decoded.
-    fn many_channels_of_the_same_keys() -> Vec<u8> {
+    /// A 2 MB model whose `channels` read the same 100,000 keys, from the values of the accessor
+    /// `output`: accessor 2 holds them all, accessor 3 claims twice as many as there are.
+    fn channels_of_the_same_keys(channels: usize, output: usize) -> Vec<u8> {
         const KEYS: usize = 100_000;
         let mut bin = floats(&TRIANGLE);
         bin.resize(36 + KEYS * 16, 0);
@@ -1346,28 +1376,39 @@ mod tests {
         json["accessors"] = serde_json::json!([
             { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" },
             { "bufferView": 1, "componentType": 5126, "count": KEYS, "type": "SCALAR" },
-            { "bufferView": 1, "componentType": 5126, "count": KEYS, "type": "VEC4" }
+            { "bufferView": 1, "componentType": 5126, "count": KEYS, "type": "VEC4" },
+            { "bufferView": 1, "componentType": 5126, "count": KEYS * 2, "type": "VEC4" }
         ]);
         json["nodes"] = serde_json::json!([{}]);
         let channel =
             serde_json::json!({ "sampler": 0, "target": { "node": 0, "path": "rotation" } });
         json["animations"] = serde_json::json!([{
-            "samplers": [{ "input": 1, "output": 2 }],
-            "channels": vec![channel; 140]
+            "samplers": [{ "input": 1, "output": output }],
+            "channels": vec![channel; channels]
         }]);
         glb(&json, &bin)
     }
 
     #[test]
     fn keyframes_decoded_over_and_over_are_refused() {
-        let error = refusal(&many_channels_of_the_same_keys());
+        // 280 MB once decoded.
+        let error = refusal(&channels_of_the_same_keys(140, 2));
+
+        assert!(error.contains("keyframe"), "{error}");
+    }
+
+    #[test]
+    fn keyframes_of_a_channel_that_is_then_dropped_count_too() {
+        // The values cannot be read, so the channel would be left out, but only after its key
+        // times had been decoded: 280 MB of them over 700 channels.
+        let error = refusal(&channels_of_the_same_keys(700, 3));
 
         assert!(error.contains("keyframe"), "{error}");
     }
 
     #[test]
     fn a_still_mesh_does_not_decode_the_animations() {
-        let file = many_channels_of_the_same_keys();
+        let file = channels_of_the_same_keys(140, 2);
 
         // Decoding them would be refused, as above.
         let mesh = crate::scene3d::document::gltf_mesh_from_bytes(&file).expect("the mesh");
