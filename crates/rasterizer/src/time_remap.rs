@@ -72,26 +72,29 @@ impl TimeRemapCurve {
         Self { points: Vec::new() }
     }
 
-    /// Adds a keyframe point to the time remapping curve.
+    /// Adds a keyframe point to the time remapping curve. A point whose output time is not
+    /// finite has no place on the timeline and is ignored.
     pub fn add_point(&mut self, time_out: f64, time_src: f64) -> &mut Self {
-        self.points.push(TimeRemapPoint::new(time_out, time_src));
-        self.points
-            .sort_by(|a, b| a.time_out.partial_cmp(&b.time_out).unwrap());
-        self
+        self.insert(TimeRemapPoint::new(time_out, time_src))
     }
 
     /// Adds a keyframe point with explicit playback speed tangent $(1.0 = 100\%)$.
     pub fn add_point_with_speed(&mut self, time_out: f64, time_src: f64, speed: f64) -> &mut Self {
-        self.points
-            .push(TimeRemapPoint::with_speed(time_out, time_src, speed));
-        self.points
-            .sort_by(|a, b| a.time_out.partial_cmp(&b.time_out).unwrap());
+        self.insert(TimeRemapPoint::with_speed(time_out, time_src, speed))
+    }
+
+    fn insert(&mut self, point: TimeRemapPoint) -> &mut Self {
+        if point.time_out.is_finite() {
+            self.points.push(point);
+            self.points
+                .sort_by(|a, b| a.time_out.total_cmp(&b.time_out));
+        }
         self
     }
 
     /// Evaluates the source media timestamp $t_{src}$ at output timeline timestamp `time_out`.
     pub fn eval(&self, time_out: f64) -> f64 {
-        if self.points.is_empty() {
+        if self.points.is_empty() || time_out.is_nan() {
             return time_out;
         }
         if self.points.len() == 1 || time_out <= self.points[0].time_out {
@@ -99,7 +102,9 @@ impl TimeRemapCurve {
             let slope = p0.tangent_in.or(p0.tangent_out).unwrap_or(1.0);
             return p0.time_src + (time_out - p0.time_out) * slope;
         }
-        let last = self.points.last().unwrap();
+        let Some(last) = self.points.last() else {
+            return time_out;
+        };
         if time_out >= last.time_out {
             let slope = last.tangent_out.or(last.tangent_in).unwrap_or(1.0);
             return last.time_src + (time_out - last.time_out) * slope;
@@ -108,14 +113,17 @@ impl TimeRemapCurve {
         // Find surrounding interval
         let idx = match self
             .points
-            .binary_search_by(|p| p.time_out.partial_cmp(&time_out).unwrap())
+            .binary_search_by(|p| p.time_out.total_cmp(&time_out))
         {
             Ok(exact) => return self.points[exact].time_src,
-            Err(i) => i - 1,
+            Err(i) => i.saturating_sub(1),
         };
 
         let p0 = &self.points[idx];
-        let p1 = &self.points[idx + 1];
+        // `points` is public, so it may hold times that are not numbers.
+        let Some(p1) = self.points.get(idx + 1) else {
+            return p0.time_src;
+        };
         let dt = p1.time_out - p0.time_out;
         if dt.abs() < 1e-9 {
             return p0.time_src;
@@ -444,6 +452,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn points_without_a_finite_output_time_are_ignored() {
+        let mut curve = TimeRemapCurve::new();
+        curve
+            .add_point(f64::NAN, 9.0)
+            .add_point(0.0, 0.0)
+            .add_point(1.0, 2.0)
+            .add_point_with_speed(f64::INFINITY, 9.0, 1.0);
+        // Past the last point the curve continues at speed 1.
+        assert_eq!(curve.eval(2.0), 3.0);
+
+        let mut only_nan = TimeRemapCurve::new();
+        only_nan.add_point(-f64::NAN, 1.0).add_point(-f64::NAN, 2.0);
+        assert_eq!(only_nan.eval(0.5), 0.5);
+    }
+
+    #[test]
+    fn non_finite_points_set_directly_do_not_panic() {
+        let curve = TimeRemapCurve {
+            points: vec![TimeRemapPoint::new(-f64::NAN, 1.0); 2],
+        };
+        let _ = curve.eval(0.5);
+    }
+
+    #[test]
     fn test_time_remap_curve_linear_and_freeze() {
         let mut curve = TimeRemapCurve::new();
         curve.add_point(0.0, 0.0);
@@ -610,5 +642,15 @@ mod tests {
             err.to_string(),
             "frame size mismatch: previous frame is 16x16, next frame is 8x4"
         );
+    }
+
+    #[test]
+    fn time_remap_curve_handles_nan_without_panicking() {
+        let mut curve = TimeRemapCurve::new();
+        curve.add_point(0.0, 0.0);
+        curve.add_point(f64::NAN, 5.0);
+        curve.add_point_with_speed(10.0, 10.0, 1.0);
+        assert!(curve.eval(f64::NAN).is_nan());
+        let _ = curve.eval(5.0);
     }
 }

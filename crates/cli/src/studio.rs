@@ -88,7 +88,7 @@ pub async fn run_studio(port: u16, open: bool, project: Option<&Path>) -> anyhow
 
     let router = router.with_state(state.clone());
 
-    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let local_url = format!("http://localhost:{port}");
 
@@ -186,8 +186,12 @@ async fn handle_studio_socket(mut socket: WebSocket, _state: StudioState) {
     let mut current_frame = 0;
     let mut current_comp = String::from("HelloWorld");
 
-    // Send initial frame
-    if let Ok(png) = render_preview_frame(&current_comp, current_frame) {
+    // Send initial frame off the async executor thread.
+    let initial_comp = current_comp.clone();
+    if let Ok(Ok(png)) =
+        tokio::task::spawn_blocking(move || render_preview_frame(&initial_comp, current_frame))
+            .await
+    {
         let _ = socket
             .send(Message::Text(
                 serde_json::json!({
@@ -208,13 +212,22 @@ async fn handle_studio_socket(mut socket: WebSocket, _state: StudioState) {
             Message::Close(_) => break,
             Message::Text(text) => {
                 if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
-                    if let Some(seek) = json.get("seek").and_then(|v| v.as_u64()) {
-                        current_frame = seek as u32;
+                    if let Some(seek) = json
+                        .get("seek")
+                        .and_then(|v| v.as_u64())
+                        .and_then(|v| u32::try_from(v).ok())
+                    {
+                        current_frame = seek;
                     }
                     if let Some(comp) = json.get("composition").and_then(|v| v.as_str()) {
                         current_comp = comp.to_string();
                     }
-                    if let Ok(png) = render_preview_frame(&current_comp, current_frame) {
+                    let req_comp = current_comp.clone();
+                    if let Ok(Ok(png)) = tokio::task::spawn_blocking(move || {
+                        render_preview_frame(&req_comp, current_frame)
+                    })
+                    .await
+                    {
                         let _ = socket
                             .send(Message::Text(
                                 serde_json::json!({

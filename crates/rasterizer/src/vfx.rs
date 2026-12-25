@@ -512,7 +512,11 @@ pub(crate) fn fractal_noise_seed_offsets(seed: u64) -> (f32, f32) {
 
 /// Generates a grayscale/luminance Pixmap of fractal noise.
 pub fn generate_fractal_noise_pixmap(width: u32, height: u32, config: &FractalNoise) -> Pixmap {
-    let mut pixmap = Pixmap::new(width.max(1), height.max(1)).unwrap();
+    let w = width.max(1);
+    let h = height.max(1);
+    let Some(mut pixmap) = Pixmap::new(w, h) else {
+        return Pixmap::new(1, 1).expect("1x1 pixmap allocation");
+    };
     let octaves = config.complexity.clamp(1, 8);
     let scale_x = config.scale_x.max(1.0);
     let scale_y = config.scale_y.max(1.0);
@@ -523,10 +527,10 @@ pub fn generate_fractal_noise_pixmap(width: u32, height: u32, config: &FractalNo
 
     pixmap
         .data_mut()
-        .par_chunks_exact_mut((width * 4) as usize)
+        .par_chunks_exact_mut((w * 4) as usize)
         .enumerate()
         .for_each(|(y, row)| {
-            for x in 0..width {
+            for x in 0..w {
                 let mut sum = 0.0f32;
                 let mut amp = 1.0f32;
                 let mut freq = 1.0f32;
@@ -883,5 +887,22 @@ mod tests {
         let p0 = data[0];
         let p_half = data[((32 * 64 + 32) * 4) as usize];
         assert_ne!(p0, p_half, "fractal noise should vary spatially");
+    }
+
+    #[test]
+    fn test_fractal_noise_zero_dims_does_not_panic() {
+        let config = FractalNoise {
+            noise_type: FractalNoiseType::Perlin,
+            fractal_type: FractalType::Basic,
+            contrast: 1.0,
+            brightness: 0.0,
+            complexity: 2,
+            scale_x: 16.0,
+            scale_y: 16.0,
+            evolution: 0.0,
+            seed: 1,
+        };
+        let pm = generate_fractal_noise_pixmap(0, 0, &config);
+        assert_eq!((pm.width(), pm.height()), (1, 1));
     }
 }

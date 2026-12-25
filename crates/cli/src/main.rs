@@ -413,13 +413,19 @@ async fn main() -> anyhow::Result<()> {
             output,
             asset_cache_dir,
             max_total_asset_bytes,
+            sandbox_roots,
+            permissive,
         } => {
             let mut project = rust_motion_project::Project::load(input)
                 .map_err(|error| anyhow::anyhow!("Project validation failed: {error}"))?;
-            if let Some(parent) = input.parent() {
-                project.validate_asset_files(parent)?;
-                project.resolve_local_asset_paths(parent);
-            }
+            let project_dir = input
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(std::path::Path::to_path_buf)
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| std::path::PathBuf::from("."));
+            project.validate_asset_files(&project_dir)?;
+            project.resolve_local_asset_paths(&project_dir);
             if let Some(cache_dir) = asset_cache_dir {
                 project.materialize_remote_assets(
                     cache_dir,
@@ -427,20 +433,21 @@ async fn main() -> anyhow::Result<()> {
                     *max_total_asset_bytes,
                 )?;
             }
-            let props_path = std::env::temp_dir().join(format!(
-                "rust-motion-project-props-{}.json",
-                std::process::id()
-            ));
+            let effective_sandbox_roots = rust_motion_cli::args::project_sandbox_roots(
+                &project_dir,
+                asset_cache_dir.as_deref(),
+                sandbox_roots,
+                *permissive,
+            );
+            let props_path = unique_temp_props_path();
             std::fs::write(&props_path, serde_json::to_vec(&project.props)?)?;
+            let _props_guard = TempFileGuard(props_path.clone());
             let request = RenderRequest {
                 composition: Some(project.composition.clone()),
                 script: None,
                 props: Some(props_path.clone()),
                 output: output.clone(),
-                audio: rust_motion_cli::project_audio_assets_from_dir(
-                    &project,
-                    input.parent().unwrap_or_else(|| std::path::Path::new(".")),
-                ),
+                audio: rust_motion_cli::project_audio_assets_from_dir(&project, &project_dir),
                 width: project.settings.width,
                 height: project.settings.height,
                 scale: project.settings.scale,
@@ -471,20 +478,18 @@ async fn main() -> anyhow::Result<()> {
                     .unwrap_or_else(|| "fast".into()),
                 hw_accel: rust_motion_rasterizer::HwAccel::Auto,
                 encoder: rust_motion_rasterizer::EncoderBackend::Auto,
-                sandbox_roots: vec![],
-                permissive: true,
+                sandbox_roots: effective_sandbox_roots,
+                permissive: *permissive,
             };
-            let previous_browser_assets = std::env::var_os("RUST_MOTION_BROWSER_ASSETS");
-            let previous_browser_timeline = std::env::var_os("RUST_MOTION_BROWSER_TIMELINE");
-            let previous_browser_image_format =
-                std::env::var_os("RUST_MOTION_BROWSER_IMAGE_FORMAT");
-            let previous_browser_jpeg_quality =
-                std::env::var_os("RUST_MOTION_BROWSER_JPEG_QUALITY");
-            let previous_browser_frame_timeout =
-                std::env::var_os("RUST_MOTION_BROWSER_FRAME_TIMEOUT_MS");
-            let previous_browser_transport = std::env::var_os("RUST_MOTION_BROWSER_TRANSPORT");
-            let previous_browser_transport_retries =
-                std::env::var_os("RUST_MOTION_BROWSER_TRANSPORT_RETRIES");
+            let _browser_env_guard = BrowserEnvGuard::capture(&[
+                "RUST_MOTION_BROWSER_ASSETS",
+                "RUST_MOTION_BROWSER_TIMELINE",
+                "RUST_MOTION_BROWSER_IMAGE_FORMAT",
+                "RUST_MOTION_BROWSER_JPEG_QUALITY",
+                "RUST_MOTION_BROWSER_FRAME_TIMEOUT_MS",
+                "RUST_MOTION_BROWSER_TRANSPORT",
+                "RUST_MOTION_BROWSER_TRANSPORT_RETRIES",
+            ]);
             if request.backend == rust_motion_cli::RenderBackend::Browser {
                 let asset_separator = if cfg!(windows) { ';' } else { ':' };
                 std::env::set_var(
@@ -551,39 +556,12 @@ async fn main() -> anyhow::Result<()> {
                         .as_deref(),
                 );
             }
-            let result = rust_motion_cli::execute_project_render_command_with_control(
+            rust_motion_cli::execute_project_render_command_with_control(
                 &request,
                 &project,
                 rust_motion_cli::default_render_control(&request),
             )
-            .await;
-            match previous_browser_assets {
-                Some(value) => std::env::set_var("RUST_MOTION_BROWSER_ASSETS", value),
-                None => std::env::remove_var("RUST_MOTION_BROWSER_ASSETS"),
-            }
-            match previous_browser_timeline {
-                Some(value) => std::env::set_var("RUST_MOTION_BROWSER_TIMELINE", value),
-                None => std::env::remove_var("RUST_MOTION_BROWSER_TIMELINE"),
-            }
-            restore_browser_env(
-                "RUST_MOTION_BROWSER_IMAGE_FORMAT",
-                previous_browser_image_format,
-            );
-            restore_browser_env(
-                "RUST_MOTION_BROWSER_JPEG_QUALITY",
-                previous_browser_jpeg_quality,
-            );
-            restore_browser_env(
-                "RUST_MOTION_BROWSER_FRAME_TIMEOUT_MS",
-                previous_browser_frame_timeout,
-            );
-            restore_browser_env(
-                "RUST_MOTION_BROWSER_TRANSPORT_RETRIES",
-                previous_browser_transport_retries,
-            );
-            restore_browser_env("RUST_MOTION_BROWSER_TRANSPORT", previous_browser_transport);
-            let _ = std::fs::remove_file(props_path);
-            result?;
+            .await?;
         }
         Commands::Probe { path, full } => {
             if *full {
@@ -860,6 +838,51 @@ fn set_optional_browser_env(name: &str, value: Option<&str>) {
         std::env::set_var(name, value);
     } else {
         std::env::remove_var(name);
+    }
+}
+
+fn unique_temp_props_path() -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "rust-motion-project-props-{}-{nanos}-{seq}.json",
+        std::process::id()
+    ))
+}
+
+struct TempFileGuard(std::path::PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+struct BrowserEnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+impl BrowserEnvGuard {
+    fn capture(names: &[&'static str]) -> Self {
+        Self(
+            names
+                .iter()
+                .map(|&name| (name, std::env::var_os(name)))
+                .collect(),
+        )
+    }
+}
+
+impl Drop for BrowserEnvGuard {
+    fn drop(&mut self) {
+        for (name, value) in self.0.drain(..) {
+            restore_browser_env(name, value);
+        }
     }
 }
 

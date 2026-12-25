@@ -175,7 +175,9 @@ fn marks(
 
                 if let Some(rect) = Rect::from_xywh(bx, by, bar_width, bh) {
                     if *radius > 0.0 {
-                        fill(build_rounded_rect(bx, by, bar_width, bh, *radius));
+                        if let Some(path) = build_rounded_rect(bx, by, bar_width, bh, *radius) {
+                            fill(path);
+                        }
                     } else {
                         fill(PathBuilder::from_rect(rect));
                     }

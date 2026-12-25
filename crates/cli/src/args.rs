@@ -452,6 +452,13 @@ pub enum Commands {
         /// Maximum combined bytes downloaded for this project render.
         #[arg(long, default_value_t = 1024 * 1024 * 1024)]
         max_total_asset_bytes: usize,
+        /// Allowed root directory for media assets, instead of the project directory.
+        /// May be repeated (alias: --media-root). The asset cache is always allowed.
+        #[arg(long = "sandbox-root", alias = "media-root", value_name = "DIR")]
+        sandbox_roots: Vec<PathBuf>,
+        /// Run in permissive mode without sandbox jail (unrestricted filesystem access).
+        #[arg(long, default_value_t = false)]
+        permissive: bool,
     },
 
     /// (Experimental) Scaffold a Rust Motion component from a Remotion (.tsx) file.
@@ -882,25 +889,49 @@ impl RenderRequest {
             );
         }
         if let Some(ref script_path) = self.script {
-            let mut roots = Vec::new();
-            if let Some(parent) = script_path.parent() {
-                if let Ok(canon) = parent.canonicalize() {
-                    roots.push(canon);
-                } else if !parent.as_os_str().is_empty() {
-                    roots.push(parent.to_path_buf());
-                }
-            }
-            if roots.is_empty() {
-                // If script_path had no parent directory component (e.g. "script.rhai"),
-                // the script resides in current_dir.
-                if let Ok(cwd) = std::env::current_dir() {
-                    roots.push(cwd);
-                }
-            }
-            return rust_motion_rasterizer::MediaSecurityPolicy::sandboxed(roots);
+            let root = script_sandbox_root(script_path);
+            return rust_motion_rasterizer::MediaSecurityPolicy::sandboxed(vec![root]);
         }
         rust_motion_rasterizer::MediaSecurityPolicy::Permissive
     }
+}
+
+/// The media roots of a `render-project` run.
+pub fn project_sandbox_roots(
+    project_dir: &std::path::Path,
+    asset_cache_dir: Option<&std::path::Path>,
+    explicit: &[PathBuf],
+    permissive: bool,
+) -> Vec<PathBuf> {
+    if permissive {
+        return Vec::new();
+    }
+    let canonical =
+        |dir: &std::path::Path| dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    // As for `render`, explicit roots replace the default one.
+    let mut roots = if explicit.is_empty() {
+        vec![canonical(project_dir)]
+    } else {
+        explicit.to_vec()
+    };
+    // Remote assets are downloaded into the cache by this command, so it must be readable.
+    roots.extend(asset_cache_dir.map(canonical));
+    roots
+}
+
+/// Resolves the sandbox root directory for a script file.
+///
+/// For a bare relative filename (e.g. `"foo.rhai"`), `Path::parent()` is `""`,
+/// so this falls back to the current working directory instead of the file path.
+pub fn script_sandbox_root(script_path: &std::path::Path) -> PathBuf {
+    if let Some(parent) = script_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            return parent
+                .canonicalize()
+                .unwrap_or_else(|_| parent.to_path_buf());
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| script_path.to_path_buf())
 }
 
 #[cfg(test)]
@@ -1089,5 +1120,30 @@ mod tests {
             "--unknown-flag"
         ])
         .is_err());
+    }
+}
+
+#[cfg(test)]
+mod project_sandbox_tests {
+    use super::project_sandbox_roots;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_project_render_is_confined_to_the_project_and_its_asset_cache() {
+        let roots = project_sandbox_roots(Path::new("/p"), Some(Path::new("/c")), &[], false);
+        assert_eq!(roots, [PathBuf::from("/p"), PathBuf::from("/c")]);
+    }
+
+    #[test]
+    fn explicit_roots_replace_the_project_directory_but_not_the_asset_cache() {
+        let explicit = [PathBuf::from("/shared")];
+        let roots = project_sandbox_roots(Path::new("/p"), Some(Path::new("/c")), &explicit, false);
+        assert_eq!(roots, [PathBuf::from("/shared"), PathBuf::from("/c")]);
+    }
+
+    #[test]
+    fn a_permissive_render_has_no_roots() {
+        let explicit = [PathBuf::from("/shared")];
+        assert!(project_sandbox_roots(Path::new("/p"), None, &explicit, true).is_empty());
     }
 }

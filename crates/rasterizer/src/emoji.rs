@@ -106,7 +106,7 @@ pub fn render_emoji(emoji: &str, size_px: u32) -> Option<Arc<RgbaImage>> {
     let key = (emoji.to_string(), size);
 
     {
-        let cache = emoji_cache().lock().unwrap();
+        let cache = emoji_cache().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(img) = cache.get(&key) {
             return Some(Arc::clone(img));
         }
@@ -115,7 +115,7 @@ pub fn render_emoji(emoji: &str, size_px: u32) -> Option<Arc<RgbaImage>> {
     let rendered = render_emoji_internal(emoji, size)?;
     let arc = Arc::new(rendered);
 
-    let mut cache = emoji_cache().lock().unwrap();
+    let mut cache = emoji_cache().lock().unwrap_or_else(|e| e.into_inner());
     cache.insert(key, Arc::clone(&arc));
     Some(arc)
 }
@@ -1043,5 +1043,15 @@ mod tests {
         // Verify non-zero alpha pixels exist
         let non_transparent = img.pixels().any(|p| p[3] > 0);
         assert!(non_transparent);
+    }
+
+    #[test]
+    fn emoji_cache_recovers_from_poisoned_lock() {
+        let _ = std::thread::spawn(|| {
+            let _guard = emoji_cache().lock().unwrap();
+            panic!("poison emoji cache lock");
+        })
+        .join();
+        assert!(render_emoji("🔥", 32).is_some());
     }
 }

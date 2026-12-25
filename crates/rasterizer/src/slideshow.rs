@@ -391,7 +391,9 @@ pub fn render_slideshow_frame(
     trajectory: &KenBurnsTrajectory,
     progress: f32,
 ) -> Pixmap {
-    let mut canvas = Pixmap::new(viewport_w.max(1), viewport_h.max(1)).unwrap();
+    let Some(mut canvas) = Pixmap::new(viewport_w.max(1), viewport_h.max(1)) else {
+        return Pixmap::new(1, 1).expect("1x1 pixmap allocation");
+    };
     let geom = config.resolve_geometry(viewport_w, viewport_h, photo.width(), photo.height());
 
     // 1. Render Backdrop

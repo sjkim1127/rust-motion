@@ -49,7 +49,7 @@ The crates fall into these groups:
 - **Media:** `media`, `media-core`, `media-container`, `media-hwaccel`, `bitstream`, `h264enc`,
   `h264dec`, `hevc`, `rmlc`, `gif`, `apv`, `aacenc`, `mxf` and `audio-dsp`.
 - **File formats:** `psd`, `cfb`, `dng`, `affinity` and `lensdb`.
-- **Front ends:** `cli` (the `rust-motion` binary), `mcp`, `python`, `wasm`, `ts` and `tablet`.
+- **Front ends:** `cli` (the `rust-motion` binary), `mcp`, `python`, `wasm` and `tablet`.
 
 ## Test oracle
 

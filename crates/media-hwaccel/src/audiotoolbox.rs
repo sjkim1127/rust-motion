@@ -115,6 +115,8 @@ struct InputFeedState {
     eof: bool,
 }
 
+// SAFETY: Called synchronously inside `AudioConverterFillComplexBuffer` with a live pointer to
+// the stack-local `InputFeedState` and valid `io_number_data_packets` / `io_data` pointers.
 unsafe extern "C" fn feed_pcm_callback(
     _in_audio_converter: AudioConverterRef,
     io_number_data_packets: *mut u32,
@@ -125,11 +127,17 @@ unsafe extern "C" fn feed_pcm_callback(
     if in_user_data.is_null() || io_number_data_packets.is_null() || io_data.is_null() {
         return -50; // paramErr
     }
+    if (*io_data).m_number_buffers < 1 {
+        return -50; // paramErr
+    }
+    // SAFETY: Caller guarantees `in_user_data` points to an initialized `InputFeedState` for the
+    // duration of `AudioConverterFillComplexBuffer`, and no aliasing mutable reference exists.
     let state = &mut *(in_user_data as *mut InputFeedState);
     let available = state.total_frames.saturating_sub(state.consumed_frames);
     if available == 0 {
         *io_number_data_packets = 0;
         if state.eof {
+            // SAFETY: `m_number_buffers >= 1` verified above.
             (*io_data).m_buffers[0].m_data_byte_size = 0;
             (*io_data).m_buffers[0].m_data = null_mut();
             return 0;
@@ -138,17 +146,31 @@ unsafe extern "C" fn feed_pcm_callback(
     }
 
     let req = (*io_number_data_packets as usize).max(1);
-    let give = req.min(available);
+    let Some((give, byte_len)) = compute_feed_chunk(req, available, state.channels) else {
+        return -50; // paramErr
+    };
     let sample_offset = state.consumed_frames * state.channels;
-    let byte_len = give * state.channels * std::mem::size_of::<f32>();
 
     (*io_data).m_number_buffers = 1;
     (*io_data).m_buffers[0].m_number_channels = state.channels as u32;
-    (*io_data).m_buffers[0].m_data_byte_size = byte_len as u32;
+    (*io_data).m_buffers[0].m_data_byte_size = byte_len;
+    // SAFETY: `state.consumed_frames + give <= state.total_frames`, so `sample_offset` is within
+    // the backing `pending_pcm` slice owned by `AtAacEncoder` for the duration of the call.
     (*io_data).m_buffers[0].m_data = state.ptr.add(sample_offset) as *mut c_void;
-    *io_number_data_packets = give as u32;
-    state.consumed_frames += give;
+    *io_number_data_packets = give;
+    state.consumed_frames += give as usize;
     0
+}
+
+fn compute_feed_chunk(req: usize, available: usize, channels: usize) -> Option<(u32, u32)> {
+    let bytes_per_frame = channels.checked_mul(std::mem::size_of::<f32>())?;
+    if bytes_per_frame == 0 {
+        return None;
+    }
+    let max_frames_u32 = (u32::MAX as usize) / bytes_per_frame;
+    let give = req.min(available).min(max_frames_u32);
+    let byte_len = give.checked_mul(bytes_per_frame)?;
+    Some((u32::try_from(give).ok()?, u32::try_from(byte_len).ok()?))
 }
 
 /// Apple AudioToolbox AAC-LC encoder (`lpcm f32` -> raw `aac ` access units).
@@ -512,5 +534,55 @@ const fn mpeg4_sample_rate_index(rate: u32) -> Option<u8> {
         11_025 => Some(10),
         8_000 => Some(11),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_feed_chunk_caps_byte_len_to_u32_and_rejects_zero_channels() {
+        assert_eq!(compute_feed_chunk(1024, 2048, 2), Some((1024, 1024 * 8)));
+        assert_eq!(compute_feed_chunk(4096, 512, 1), Some((512, 512 * 4)));
+        assert_eq!(compute_feed_chunk(10, 10, 0), None);
+        assert_eq!(compute_feed_chunk(10, 10, usize::MAX), None);
+        let huge = (u32::MAX as usize) / 4 + 10;
+        let (give, bytes) = compute_feed_chunk(huge, huge, 2).expect("chunk should clamp");
+        assert_eq!(give as usize, (u32::MAX as usize) / 8);
+        assert_eq!(bytes, give * 8);
+    }
+
+    #[test]
+    fn feed_pcm_callback_rejects_empty_buffer_list() {
+        let pcm = [0.0f32; 8];
+        let mut state = InputFeedState {
+            ptr: pcm.as_ptr(),
+            total_frames: 4,
+            consumed_frames: 0,
+            channels: 2,
+            eof: false,
+        };
+        let mut packets = 4u32;
+        let mut list = AudioBufferList {
+            m_number_buffers: 0,
+            m_buffers: [AudioBuffer {
+                m_number_channels: 0,
+                m_data_byte_size: 0,
+                m_data: null_mut(),
+            }],
+        };
+        // SAFETY: All pointers are valid stack locals and `m_number_buffers == 0` must bail early.
+        let status = unsafe {
+            feed_pcm_callback(
+                null_mut(),
+                &mut packets,
+                &mut list,
+                null_mut(),
+                (&mut state as *mut InputFeedState).cast(),
+            )
+        };
+        assert_eq!(status, -50);
+        assert_eq!(state.consumed_frames, 0);
     }
 }
