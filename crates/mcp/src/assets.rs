@@ -1,12 +1,14 @@
 //! Media assets: registration, and the sandbox that bounds which files a session may read.
 //!
 //! Paths come from an agent, so every file is resolved against the session's media root and
-//! rejected when it (or a symlink target) lies outside it.
+//! rejected when it (or a symlink target) lies outside it. A path that leaves the root by its text
+//! is refused before anything is looked up for it, and no refusal says where a link leads.
 
 use crate::session::McpSession;
 use rust_motion_project::{AssetKind, AssetRef};
 use rust_motion_rasterizer::backend::{FrameConfig, RasterizerBackend};
 use rust_motion_rasterizer::scene::{ImageFit, Scene, SceneNode};
+use rust_motion_rasterizer::security::{MediaRoot, MediaRootError};
 use rust_motion_rasterizer::{probe_video_metadata, MediaSecurityPolicy, TinySkiaBackend};
 use std::path::{Path, PathBuf};
 
@@ -17,19 +19,19 @@ impl McpSession {
     /// A root that cannot be resolved permits no files at all.
     pub fn with_media_root(root: impl AsRef<Path>) -> Self {
         let mut session = Self::new();
-        session.media_root = root.as_ref().canonicalize().ok();
+        session.media_root = MediaRoot::new(root).ok();
         session
     }
 
     pub(crate) fn media_policy(&self) -> MediaSecurityPolicy {
-        MediaSecurityPolicy::sandboxed(self.media_root.iter())
+        MediaSecurityPolicy::sandboxed(self.media_root.iter().map(MediaRoot::path))
     }
 
     /// The canonical location of a local file inside the media root. Relative paths start there.
     pub(crate) fn resolve_media(&self, path: &str) -> Result<PathBuf, String> {
         let root = self
             .media_root
-            .as_deref()
+            .as_ref()
             .ok_or("no media root is available, so no media files can be read")?;
         let local = path.trim();
         let local = local.strip_prefix("file://").unwrap_or(local);
@@ -41,14 +43,12 @@ impl McpSession {
                 "invalid 'path': '{path}' is not a local file; only local files are supported"
             ));
         }
-        let joined = root.join(local);
-        let joined = joined
-            .to_str()
-            .ok_or("invalid 'path': the media root is not valid UTF-8")?;
-        let resolved = self
-            .media_policy()
-            .validate_path(joined)
-            .map_err(|error| format!("invalid 'path': {error}"))?;
+        let resolved = root.resolve(local).map_err(|error| match error {
+            MediaRootError::Outside => {
+                "invalid 'path': the file is outside the media root".to_string()
+            }
+            MediaRootError::Io(error) => format!("invalid 'path': cannot open '{path}': {error}"),
+        })?;
         if !resolved.is_file() {
             return Err(format!("invalid 'path': '{path}' is not a file"));
         }
@@ -114,8 +114,8 @@ impl McpSession {
 
         let relative = self
             .media_root
-            .as_deref()
-            .and_then(|root| resolved.strip_prefix(root).ok())
+            .as_ref()
+            .and_then(|root| resolved.strip_prefix(root.path()).ok())
             .and_then(Path::to_str)
             .ok_or("invalid 'path': the file name is not valid UTF-8")?;
         let asset = AssetRef {

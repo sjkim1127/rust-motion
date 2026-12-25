@@ -1,7 +1,174 @@
 //! Security sandbox policy for media asset loading.
 
 use crate::backend::RasterError;
-use std::path::{Path, PathBuf};
+use std::collections::VecDeque;
+use std::path::{Component, Path, PathBuf};
+use thiserror::Error;
+
+/// The most links followed along one path, as on Linux.
+const MAX_LINKS: usize = 40;
+
+/// A folder that a path from an untrusted document or request may not leave, such as the folder
+/// of a scene file or the media root of a server.
+///
+/// A path is judged by its text before anything on disk is looked up for it, so one that leaves
+/// the folder is refused in the same words whether or not its target exists. A path that stays
+/// inside by its text is then resolved, and refused if a link leads it out. `.` and `..` are
+/// worked out from the text, so `..` never steps back from the far end of a link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaRoot {
+    canonical: PathBuf,
+    /// The folder as the caller wrote it, made absolute, with its links left in.
+    spelled: PathBuf,
+}
+
+/// Why [`MediaRoot::resolve`] refused a path.
+#[derive(Debug, Error)]
+pub enum MediaRootError {
+    /// The path leaves the folder, by its text or through a link. It says nothing about where the
+    /// path leads, so that a refusal tells nothing about the files outside.
+    #[error("the path leads outside the folder")]
+    Outside,
+    /// The path stays inside but cannot be resolved, for example because nothing is there.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+impl MediaRoot {
+    /// The folder `folder`, which must exist.
+    ///
+    /// # Errors
+    ///
+    /// The folder cannot be resolved.
+    pub fn new(folder: impl AsRef<Path>) -> std::io::Result<Self> {
+        let folder = folder.as_ref();
+        Ok(Self {
+            canonical: folder.canonicalize()?,
+            spelled: lexically_normal(&std::path::absolute(folder)?),
+        })
+    }
+
+    /// The canonical location of the folder.
+    pub fn path(&self) -> &Path {
+        &self.canonical
+    }
+
+    /// The canonical location of what `path` names, inside the folder.
+    ///
+    /// `path` is relative to the folder, or absolute and starting with the folder, written either
+    /// as it was given to [`MediaRoot::new`] or with its links resolved.
+    ///
+    /// # Errors
+    ///
+    /// The path leaves the folder, or cannot be resolved.
+    pub fn resolve(&self, path: &str) -> Result<PathBuf, MediaRootError> {
+        let below = self.below(Path::new(path)).ok_or(MediaRootError::Outside)?;
+        // What was judged is what is looked up: no `..` is left to walk on disk.
+        match self.canonical.join(&below).canonicalize() {
+            Ok(found) if found.starts_with(&self.canonical) => Ok(found),
+            Ok(_) => Err(MediaRootError::Outside),
+            Err(_) if self.links_lead_out(&below) => Err(MediaRootError::Outside),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// `path` relative to the folder, judged by its text alone; `None` when it leaves the folder.
+    fn below(&self, path: &Path) -> Option<PathBuf> {
+        if path.is_absolute() {
+            let normal = lexically_normal(path);
+            return normal
+                .strip_prefix(&self.spelled)
+                .or_else(|_| normal.strip_prefix(&self.canonical))
+                .ok()
+                .map(Path::to_path_buf);
+        }
+        let mut below = PathBuf::new();
+        for component in path.components() {
+            match component {
+                Component::Normal(name) => below.push(name),
+                Component::CurDir => {}
+                // Nothing left to step back from: this climbs out of the folder.
+                Component::ParentDir if !below.pop() => return None,
+                Component::ParentDir => {}
+                Component::Prefix(_) | Component::RootDir => return None,
+            }
+        }
+        Some(below)
+    }
+
+    /// Whether the links along `below`, a path relative to the folder, lead out of it. Only links
+    /// inside the folder are read: nothing past the first step out is looked at.
+    ///
+    /// This decides only what a failure is called, so that a link to outside the folder is
+    /// reported alike whether or not anything is at its end.
+    fn links_lead_out(&self, below: &Path) -> bool {
+        fn parts(path: &Path) -> impl DoubleEndedIterator<Item = PathBuf> + '_ {
+            path.components()
+                .map(|component| PathBuf::from(component.as_os_str()))
+        }
+        let mut at = self.canonical.clone();
+        let mut rest: VecDeque<PathBuf> = parts(below).collect();
+        let mut links = 0;
+        while let Some(part) = rest.pop_front() {
+            match part.components().next() {
+                Some(Component::Normal(name)) => {
+                    at.push(name);
+                    // Nothing can be reached past a part that cannot be looked up.
+                    let Ok(found) = std::fs::symlink_metadata(&at) else {
+                        return false;
+                    };
+                    if !found.is_symlink() {
+                        continue;
+                    }
+                    let Ok(target) = std::fs::read_link(&at) else {
+                        return false;
+                    };
+                    links += 1;
+                    if links > MAX_LINKS {
+                        return false;
+                    }
+                    at.pop();
+                    let target = if target.is_absolute() {
+                        let Some(inside) = self.below(&target) else {
+                            return true;
+                        };
+                        at.clone_from(&self.canonical);
+                        inside
+                    } else {
+                        target
+                    };
+                    for part in parts(&target).rev() {
+                        rest.push_front(part);
+                    }
+                }
+                Some(Component::ParentDir) => {
+                    at.pop();
+                    if !at.starts_with(&self.canonical) {
+                        return true;
+                    }
+                }
+                Some(Component::CurDir) | None => {}
+                Some(Component::Prefix(_) | Component::RootDir) => return true,
+            }
+        }
+        false
+    }
+}
+
+/// `path` without its `.` and `..` components, worked out from the text alone.
+fn lexically_normal(path: &Path) -> PathBuf {
+    let mut normal = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normal.pop();
+            }
+            other => normal.push(other),
+        }
+    }
+    normal
+}
 
 /// Media security sandbox policy controlling file access for video, audio, image, and Lottie assets.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -111,6 +278,88 @@ impl MediaSecurityPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder `root` with a file `inside`, beside a folder `outside` with a file `secret`.
+    fn rooted() -> (tempfile::TempDir, MediaRoot) {
+        let base = tempfile::tempdir().unwrap();
+        for folder in ["root/sub", "outside"] {
+            std::fs::create_dir_all(base.path().join(folder)).unwrap();
+        }
+        std::fs::write(base.path().join("root/inside"), "i").unwrap();
+        std::fs::write(base.path().join("outside/secret"), "s").unwrap();
+        let root = MediaRoot::new(base.path().join("root")).unwrap();
+        (base, root)
+    }
+
+    fn is_outside(root: &MediaRoot, path: &str) -> bool {
+        matches!(root.resolve(path), Err(MediaRootError::Outside))
+    }
+
+    #[test]
+    fn a_media_root_takes_paths_that_stay_inside() {
+        let (base, root) = rooted();
+        let inside = root.path().join("inside");
+        for path in ["inside", "./inside", "sub/../inside"] {
+            assert_eq!(root.resolve(path).unwrap(), inside, "{path}");
+        }
+        // Absolute, as given and with links resolved.
+        for folder in [base.path().join("root"), root.path().to_path_buf()] {
+            let path = folder.join("sub/../inside");
+            assert_eq!(root.resolve(path.to_str().unwrap()).unwrap(), inside);
+        }
+        let missing = root.resolve("sub/missing");
+        assert!(matches!(missing, Err(MediaRootError::Io(_))), "{missing:?}");
+    }
+
+    #[test]
+    fn a_media_root_judges_a_path_that_leaves_it_by_its_text() {
+        let (base, root) = rooted();
+        let outside = base.path().join("outside");
+        for name in ["secret", "absent"] {
+            assert!(is_outside(&root, &format!("../outside/{name}")));
+            assert!(is_outside(&root, &format!("sub/../../outside/{name}")));
+            assert!(is_outside(&root, outside.join(name).to_str().unwrap()));
+        }
+        // Even one that would come back.
+        assert!(is_outside(&root, "../root/inside"));
+    }
+
+    #[test]
+    fn a_media_root_works_out_dot_dot_from_the_text() {
+        let (base, root) = rooted();
+        let inside = root.path().join("inside");
+        // Followed on disk, these would succeed only if the folder before `..` exists, and so
+        // tell whether something outside is there.
+        for name in ["outside", "nowhere"] {
+            let path = base.path().join(name).join("../root/inside");
+            assert_eq!(root.resolve(path.to_str().unwrap()).unwrap(), inside);
+            let path = format!("{name}/../inside");
+            assert_eq!(root.resolve(&path).unwrap(), inside, "{path}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_media_root_does_not_tell_what_is_at_the_end_of_a_link_out() {
+        use std::os::unix::fs::symlink;
+        let (base, root) = rooted();
+        let folder = base.path().join("root");
+        symlink(base.path().join("outside"), folder.join("away")).unwrap();
+        symlink("../../outside/absent", folder.join("sub/dangling")).unwrap();
+        symlink("away/absent", folder.join("chain")).unwrap();
+        for path in ["away/secret", "away/absent", "sub/dangling", "chain"] {
+            assert!(is_outside(&root, path), "{path}");
+        }
+        // Links that stay inside are followed, and a loop is an ordinary failure.
+        symlink("inside", folder.join("alias")).unwrap();
+        symlink(root.path().join("inside"), folder.join("sub/absolute")).unwrap();
+        symlink("loop", folder.join("loop")).unwrap();
+        for path in ["alias", "sub/absolute"] {
+            assert_eq!(root.resolve(path).unwrap(), root.path().join("inside"));
+        }
+        let looped = root.resolve("loop");
+        assert!(matches!(looped, Err(MediaRootError::Io(_))), "{looped:?}");
+    }
 
     #[test]
     fn test_rejects_empty_and_remote_sources() {

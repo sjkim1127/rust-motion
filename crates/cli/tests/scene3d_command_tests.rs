@@ -70,19 +70,85 @@ fn a_model_path_is_judged_by_its_text_before_the_disk_is_read() {
     let scene = |path: Value| {
         json!({"nodes": [{"id": "a", "shape": {"type": "gltf", "path": path}}]}).to_string()
     };
-    // Neither file exists, so looking one up would say that and not name the rule.
-    for (path, rule) in [
-        (json!(dir.path().join("nowhere/model.glb")), "relative"),
-        (json!("../missing.glb"), "outside"),
-        (json!("models/../../missing.glb"), "outside"),
+    let elsewhere = tempfile::tempdir().unwrap();
+    // None of these files exists, so looking one up would say that and not name the rule.
+    for path in [
+        json!(elsewhere.path().join("nowhere/model.glb")),
+        json!("../missing.glb"),
+        json!("models/../../missing.glb"),
     ] {
         let output = render(dir.path(), &scene(path.clone()));
 
         let message = stderr(&output);
         assert_eq!(output.status.code(), Some(4), "{path}: {message}");
         assert!(
-            message.contains("[asset]") && message.contains(rule),
+            message.contains("[asset]") && message.contains("outside"),
             "{path}: {message}"
+        );
+    }
+}
+
+/// A self-contained glTF of one triangle.
+const TRIANGLE: &str = r#"{"asset":{"version":"2.0"},
+    "buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],
+    "bufferViews":[{"buffer":0,"byteLength":36}],
+    "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+    "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]}"#;
+
+#[test]
+fn an_absolute_model_path_inside_the_scene_folder_is_drawn() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("model.gltf"), TRIANGLE).unwrap();
+    let canonical = dir.path().canonicalize().unwrap();
+    let scene = |model: &Path| {
+        json!({"viewport": {"width": 64, "height": 64},
+               "nodes": [{"id": "a", "shape": {"type": "gltf", "path": model}}]})
+        .to_string()
+    };
+    // The folder as the caller wrote it, and with every link resolved.
+    for (folder, model) in [
+        (dir.path(), dir.path()),
+        (dir.path(), canonical.as_path()),
+        (canonical.as_path(), canonical.as_path()),
+    ] {
+        let file = folder.join("scene.json");
+        std::fs::write(&file, scene(&model.join("model.gltf"))).unwrap();
+
+        let output = Command::new(env!("CARGO_BIN_EXE_rust-motion"))
+            .args(["scene3d", "render"])
+            .arg(&file)
+            .arg("-o")
+            .arg(dir.path().join("out.png"))
+            .output()
+            .unwrap();
+
+        assert!(output.status.success(), "{}", stderr(&output));
+    }
+    // The same from inside the folder, with the scene file named relatively.
+    let output = render(dir.path(), &scene(&canonical.join("model.gltf")));
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_absolute_path_to_a_link_that_leads_out_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::write(elsewhere.path().join("model.gltf"), TRIANGLE).unwrap();
+    for name in ["model.gltf", "absent.gltf"] {
+        let link = dir.path().join(name);
+        std::os::unix::fs::symlink(elsewhere.path().join(name), &link).unwrap();
+        let scene = json!({"nodes": [{"id": "a", "shape": {"type": "gltf",
+                           "path": dir.path().canonicalize().unwrap().join(name)}}]});
+
+        let output = render(dir.path(), &scene.to_string());
+
+        let message = stderr(&output);
+        assert_eq!(output.status.code(), Some(4), "{name}: {message}");
+        // The same words whether or not the target exists.
+        assert!(
+            message.contains("the file is outside the scene's folder"),
+            "{name}: {message}"
         );
     }
 }

@@ -1,7 +1,7 @@
 //! The studio's view of a 3D scene file: read it again and again, draw what changed, and tell the
 //! open pages.
 
-use crate::scene3d::{draw_scene, model_path, scene_folder};
+use crate::scene3d::{draw_scene, model_file, scene_folder};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::http::{header, StatusCode};
@@ -108,10 +108,12 @@ impl SceneWatcher {
                 .nodes
                 .iter()
                 .filter_map(|node| match &node.shape {
-                    ShapeSpec::Gltf { path } => model_path(scene_folder(&self.path), path).ok(),
+                    ShapeSpec::Gltf { path } => Some(path),
                     _ => None,
                 })
-                .map(|model| {
+                .map(|path| {
+                    // Only a file inside the folder is looked at, however a link may lead.
+                    let model = model_file(scene_folder(&self.path), path).ok()?;
                     let found = std::fs::metadata(model).ok()?;
                     Some((found.len(), found.modified().ok()?))
                 })
@@ -408,6 +410,29 @@ mod tests {
 
         let error = view.error.as_deref().expect("an error");
         assert!(error.starts_with("[asset]"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_leads_out_of_the_folder_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("shot")).unwrap();
+        let file = dir.path().join("shot/scene.json");
+        let outside = dir.path().join("growing.log");
+        std::os::unix::fs::symlink("../growing.log", dir.path().join("shot/link.glb")).unwrap();
+        let text = json!({
+            "nodes": [ { "id": "a", "shape": { "type": "gltf", "path": "link.glb" } } ]
+        });
+        write(&file, &text.to_string());
+        write(&outside, "a");
+        let mut watcher = SceneWatcher::new(&file);
+        assert!(watcher.poll().is_none());
+
+        write(&outside, "aa");
+        let view = watcher.poll().expect("the error");
+
+        let error = view.error.as_deref().expect("an error");
+        assert!(error.contains("outside the scene's folder"), "{error}");
     }
 
     /// The error that two polls report, from a thread of their own: a watcher that blocks fails

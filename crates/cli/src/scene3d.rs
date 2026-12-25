@@ -5,8 +5,9 @@ use rust_motion_rasterizer::mesh3d::Mesh3D;
 use rust_motion_rasterizer::scene3d::document::{
     read_gltf_mesh, render_png, resolve, DocumentError, Picture, Scene3DDocument,
 };
+use rust_motion_rasterizer::security::{MediaRoot, MediaRootError};
 use serde_json::{json, Value};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// What a `scene3d` command prints.
@@ -73,33 +74,6 @@ pub fn scene_folder(scene: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
-const OUTSIDE_FOLDER: &str = "the file is outside the scene's folder";
-
-/// Where the model named `path` by a scene in `folder` is.
-///
-/// Only the text of the path is looked at, so one that leaves the folder is refused before anything
-/// on a disk or a network share is touched.
-///
-/// # Errors
-///
-/// The path is not relative, or it climbs out of the folder.
-pub fn model_path(folder: &Path, path: &str) -> Result<PathBuf, String> {
-    let mut depth = 0_usize;
-    for component in Path::new(path).components() {
-        match component {
-            Component::Normal(_) => depth += 1,
-            Component::CurDir => {}
-            Component::ParentDir => {
-                depth = depth.checked_sub(1).ok_or(OUTSIDE_FOLDER)?;
-            }
-            Component::Prefix(_) | Component::RootDir => {
-                return Err("a model path must be relative to the scene's folder".to_string());
-            }
-        }
-    }
-    Ok(folder.join(path))
-}
-
 /// Draw the scene document `text`. glTF files are read from inside `folder`. `max_side` shrinks
 /// the picture so that its longer side is at most that many pixels.
 ///
@@ -114,16 +88,21 @@ pub fn draw_scene(text: &str, folder: &Path, max_side: Option<u32>) -> Result<Pi
 }
 
 fn load_asset(folder: &Path, path: &str) -> Result<Arc<Mesh3D>, String> {
-    model_path(folder, path)?;
-    let root = folder
-        .canonicalize()
-        .map_err(|error| format!("cannot read the scene's folder: {error}"))?;
-    // Canonical before the check, so that no symlink leads out of the folder either.
-    let file = model_path(&root, path)?
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
-    if !file.starts_with(&root) {
-        return Err(OUTSIDE_FOLDER.to_string());
-    }
+    let file = model_file(folder, path)?;
     read_gltf_mesh(&file).map(Arc::new)
+}
+
+/// Where the model named `path` by a scene in `folder` is: a relative path starting there, or an
+/// absolute one that starts with the folder.
+///
+/// # Errors
+///
+/// The path leaves the folder, by its text or through a link, or nothing is there.
+pub(crate) fn model_file(folder: &Path, path: &str) -> Result<PathBuf, String> {
+    let root = MediaRoot::new(folder)
+        .map_err(|error| format!("cannot read the scene's folder: {error}"))?;
+    root.resolve(path).map_err(|error| match error {
+        MediaRootError::Outside => "the file is outside the scene's folder".to_string(),
+        MediaRootError::Io(error) => error.to_string(),
+    })
 }
