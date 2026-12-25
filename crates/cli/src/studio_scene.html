@@ -11,6 +11,7 @@
     header { display: flex; gap: 12px; align-items: center; padding: 10px 14px;
              border-bottom: 1px solid #232738; }
     .badge { padding: 2px 8px; border: 1px solid #232738; border-radius: 999px; color: #a6abbd; }
+    .note { margin-left: auto; color: #a6abbd; }
     main { flex: 1; display: grid; place-items: center; padding: 14px; }
     /* The picture and the error share one cell, so the error sits over the last good picture and
        still shows when there is none. */
@@ -27,6 +28,7 @@
     <strong>Rust Motion Studio</strong>
     <span class="badge">CPU preview</span>
     <span id="status">connecting</span>
+    <span class="note">Rough picture: a floor or another large face can hide objects on it.</span>
   </header>
   <main>
     <figure>

@@ -4,7 +4,7 @@
 
 ### Added
 
-- **Live preview of 3D scene documents**: `rust-motion studio --project scene.json` shows the scene in the browser and redraws it on every save. A file that cannot be drawn leaves the last good picture up with the error over it. The picture comes from the CPU renderer.
+- **Live preview of 3D scene documents**: `rust-motion studio --project scene.json` shows the scene in the browser and redraws it on every save. Every `--project` file whose name ends in `.json` is read as a scene document. A file that cannot be drawn leaves the last good picture up with the error over it. The picture comes from the CPU renderer, which paints whole faces from far to near, so a floor or another large face can hide objects on it.
 - **`rust-motion scene3d render scene.json -o scene.png`** draws a scene document to a PNG.
 - **MCP server program** `rust-motion-mcp` (built from the repository, not published) and the tool `scene3d_render`, which returns the current scene as an image.
 - **`rust-motion-rasterizer`**: `scene3d::document::render_png` and `Picture`.

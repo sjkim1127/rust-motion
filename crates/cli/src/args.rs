@@ -581,7 +581,8 @@ pub enum Commands {
         #[arg(long, default_value_t = true)]
         open: bool,
 
-        /// Path to an optional project file or script to load on start.
+        /// Path to an optional project file or script to load on start. A file ending in `.json`
+        /// is shown as a 3D scene document and redrawn on every save.
         #[arg(long, short)]
         project: Option<PathBuf>,
     },

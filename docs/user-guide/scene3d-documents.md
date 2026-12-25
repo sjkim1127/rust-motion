@@ -6,7 +6,7 @@ the table" instead of computing coordinates and projections.
 
 This is the first slice of [#249](https://github.com/rust-motion/rust-motion/issues/249). The Rust API
 is `rust_motion_rasterizer::scene3d::document`, and the MCP server exposes it as `scene3d_create`,
-`scene3d_apply` and `scene3d_inspect`.
+`scene3d_apply`, `scene3d_inspect` and `scene3d_render`.
 
 ## Conventions
 
@@ -131,9 +131,16 @@ There are three ways to see a document. All of them use the CPU renderer.
 | `rust-motion studio --project scene.json` | a browser page that follows the file |
 | MCP tool `scene3d_render` | the picture in the tool result |
 
-This renderer is a preview, not a finished look. It draws flat-shaded faces from back to front: there
-are no shadows, surfaces that cross each other can be drawn in the wrong order, and thin seams show
-between faces.
+This renderer is a preview, not a finished look. It draws whole flat-shaded faces from far to near:
+
+- A large face, such as a floor or a table top, can be painted over objects that rest on it, so they
+  disappear from the picture.
+- A face with a corner behind the camera is left out.
+- There are no shadows, surfaces that cross each other can be drawn in the wrong order, and thin
+  seams show between faces.
+
+An object missing from the picture may still be in the scene. Check positions, contact and framing
+with the facts that `scene3d_inspect` and `scene3d_apply` report, not with the picture.
 
 In Rust, `render_png(&resolved, None)` returns the PNG. `ResolvedScene::scene` is an ordinary
 `Scene3D`, so you can also draw it with `render_scene3d_software`, or put it on a composition with
