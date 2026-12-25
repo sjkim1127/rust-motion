@@ -213,8 +213,12 @@ p_connect() {
   [ -n "$id" ] || die "$1 does not exist"
   [ -f "$HOSTKEY_DIR/$1.pub" ] || die "no recorded host key for $1"
   allow_ssh
+  # "active" and "running" are reported from the start, also while a snapshot
+  # is still being restored. Wait for server_status "ok" too, so that the
+  # restore does not use up the time wait_for_ssh allows for the boot.
   wait_instance "$id" \
-    '.status == "active" and .power_status == "running" and .main_ip != "0.0.0.0"' running
+    '.status == "active" and .power_status == "running" and .server_status == "ok"
+     and .main_ip != "0.0.0.0"' running
   out=$(vultr GET "/instances/$id") || die "cannot read instance $id"
   ENV_HOST=$(jq -r '.instance.main_ip' <<<"$out")
   ENV_PORT=22

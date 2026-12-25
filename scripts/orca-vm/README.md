@@ -26,7 +26,8 @@ the guest down over SSH, and fails without halting a guest it cannot reach.
 - Node.js, Claude Code, the Antigravity CLI (`agy`) and the headless `orca` CLI.
 
 `scripts.setup` ([`scripts/orca/setup.sh`](../orca/setup.sh)) fetches crates. It does not build.
-A debug build of the whole workspace takes many gigabytes, so keep disk space free for it.
+Keep disk space free for builds: one `cargo xtask ci` run in a Docker environment left 49 GB in
+`target/`.
 
 ## One-time desktop setup
 
