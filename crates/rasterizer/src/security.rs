@@ -2,7 +2,7 @@
 
 use crate::backend::RasterError;
 use std::collections::VecDeque;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use thiserror::Error;
 
 /// The most links followed along one path, as on Linux.
@@ -112,10 +112,7 @@ impl MediaRoot {
         let normal = lexically_normal(path);
         // Only on the folder's own volume: on Windows, looking up a path on another host sends
         // that host the user's credentials.
-        let volume = normal.components().next();
-        if volume != self.spelled.components().next()
-            && volume != self.canonical.components().next()
-        {
+        if !on_one_volume(&normal, &self.spelled) && !on_one_volume(&normal, &self.canonical) {
             return None;
         }
         let found = normal.canonicalize().ok()?;
@@ -178,6 +175,33 @@ impl MediaRoot {
             }
         }
         false
+    }
+}
+
+/// Whether two absolute paths start on the same volume, judged by their text.
+fn on_one_volume(one: &Path, other: &Path) -> bool {
+    match (one.components().next(), other.components().next()) {
+        (Some(Component::Prefix(one)), Some(Component::Prefix(other))) => {
+            same_volume(one.kind(), other.kind())
+        }
+        (one, other) => one == other,
+    }
+}
+
+/// Whether two Windows path prefixes name one volume. `canonicalize` answers `\\?\C:` for `C:`
+/// and `\\?\UNC\server\share` for `\\server\share`, so how a prefix is written does not count,
+/// and neither does the case of a drive, server or share name.
+fn same_volume(one: Prefix<'_>, other: Prefix<'_>) -> bool {
+    use Prefix::{Disk, VerbatimDisk, VerbatimUNC, UNC};
+    match (one, other) {
+        (Disk(one) | VerbatimDisk(one), Disk(other) | VerbatimDisk(other)) => {
+            one.eq_ignore_ascii_case(&other)
+        }
+        (
+            UNC(server, share) | VerbatimUNC(server, share),
+            UNC(other_server, other_share) | VerbatimUNC(other_server, other_share),
+        ) => server.eq_ignore_ascii_case(other_server) && share.eq_ignore_ascii_case(other_share),
+        _ => one == other,
     }
 }
 
@@ -414,6 +438,92 @@ mod tests {
         for name in ["absent", "away", "../outside/secret", "../outside/absent"] {
             let path = alias.join(name);
             assert!(is_outside(&root, path.to_str().unwrap()), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_volume_is_the_same_however_its_prefix_is_written() {
+        use std::ffi::OsStr;
+        use Prefix::{DeviceNS, Disk, Verbatim, VerbatimDisk, VerbatimUNC, UNC};
+        let [server, share, shouted_server, shouted_share, other] =
+            ["server", "share", "SERVER", "SHARE", "other"].map(OsStr::new);
+        let drive = [Disk(b'C'), VerbatimDisk(b'C'), Disk(b'c')];
+        let remote = [
+            UNC(server, share),
+            VerbatimUNC(server, share),
+            UNC(shouted_server, shouted_share),
+        ];
+        let elsewhere = [
+            Disk(b'D'),
+            VerbatimDisk(b'D'),
+            UNC(other, share),
+            VerbatimUNC(other, share),
+            UNC(server, other),
+            VerbatimUNC(server, other),
+            Verbatim(server),
+            DeviceNS(server),
+        ];
+        for same in [drive, remote] {
+            for one in same {
+                for other in same {
+                    assert!(same_volume(one, other), "{one:?} {other:?}");
+                }
+                for other in elsewhere {
+                    assert!(!same_volume(one, other), "{one:?} {other:?}");
+                    assert!(!same_volume(other, one), "{other:?} {one:?}");
+                }
+            }
+        }
+        for one in drive {
+            for other in remote {
+                assert!(!same_volume(one, other), "{one:?} {other:?}");
+                assert!(!same_volume(other, one), "{other:?} {one:?}");
+            }
+        }
+        // The rest name only themselves.
+        for prefix in [Verbatim(server), DeviceNS(server)] {
+            assert!(same_volume(prefix, prefix), "{prefix:?}");
+        }
+        assert!(!same_volume(Verbatim(server), DeviceNS(server)));
+    }
+
+    /// The prefix of `path`, which on Windows every absolute path has.
+    #[cfg(windows)]
+    fn prefix(path: &Path) -> Prefix<'_> {
+        match path.components().next() {
+            Some(Component::Prefix(prefix)) => prefix.kind(),
+            _ => panic!("no prefix: {}", path.display()),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_media_root_given_canonically_takes_a_plain_path_inside_it() {
+        let (base, root) = rooted();
+        // `canonicalize` answers with `\\?\C:`; a caller writes `C:`.
+        let given = MediaRoot::new(root.path()).unwrap();
+        let plain = base.path().join("root").join("inside");
+        assert!(matches!(prefix(&given.spelled), Prefix::VerbatimDisk(_)));
+        assert!(matches!(prefix(&plain), Prefix::Disk(_)));
+        let found = given.resolve(plain.to_str().unwrap()).unwrap();
+        assert_eq!(found, root.path().join("inside"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_media_root_refuses_a_path_on_another_volume() {
+        let (_base, root) = rooted();
+        let Prefix::VerbatimDisk(drive) = prefix(root.path()) else {
+            panic!("not on a drive: {}", root.path().display());
+        };
+        let other = if drive == b'Q' { 'R' } else { 'Q' };
+        for path in [
+            format!(r"{other}:\root\inside"),
+            format!(r"\\?\{other}:\root\inside"),
+            r"\\localhost\share\root\inside".to_string(),
+            r"\\?\UNC\localhost\share\root\inside".to_string(),
+        ] {
+            assert!(is_outside(&root, &path), "{path}");
         }
     }
 
