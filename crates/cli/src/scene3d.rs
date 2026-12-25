@@ -3,14 +3,11 @@
 use crate::args::{Scene3dCommands, EXIT_GENERAL_ERROR, EXIT_VALIDATION_ERROR};
 use rust_motion_rasterizer::mesh3d::Mesh3D;
 use rust_motion_rasterizer::scene3d::document::{
-    gltf_mesh_from_bytes, render_png, resolve, DocumentError, Picture, Scene3DDocument,
+    read_gltf_mesh, render_png, resolve, DocumentError, Picture, Scene3DDocument,
 };
 use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-
-/// Largest glTF file a scene may reference.
-pub const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
 
 /// What a `scene3d` command prints.
 pub struct Scene3dOutput {
@@ -128,14 +125,5 @@ fn load_asset(folder: &Path, path: &str) -> Result<Arc<Mesh3D>, String> {
     if !file.starts_with(&root) {
         return Err(OUTSIDE_FOLDER.to_string());
     }
-    let size = std::fs::metadata(&file)
-        .map_err(|error| error.to_string())?
-        .len();
-    if size > MAX_ASSET_BYTES {
-        return Err(format!(
-            "the file is {size} bytes; the limit is {MAX_ASSET_BYTES}"
-        ));
-    }
-    let bytes = std::fs::read(&file).map_err(|error| error.to_string())?;
-    gltf_mesh_from_bytes(&bytes).map(Arc::new)
+    read_gltf_mesh(&file).map(Arc::new)
 }

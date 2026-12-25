@@ -12,7 +12,11 @@ use crate::scene3d::{
     Scene3DLight, Transform3D,
 };
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
+
+/// Largest glTF file a scene may reference.
+pub const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Largest accepted viewport side, in pixels.
 const MAX_VIEWPORT_SIDE: u32 = 16_384;
@@ -94,6 +98,30 @@ pub fn gltf_mesh_from_bytes(bytes: &[u8]) -> Result<Mesh3D, String> {
         );
     }
     Ok(mesh)
+}
+
+/// Read the `.glb` or `.gltf` file `file` as a mesh in the file's own units.
+///
+/// Where the file lies is not judged here: resolve an untrusted path with
+/// [`crate::security::MediaRoot`] first.
+///
+/// # Errors
+///
+/// Returns a message for anything but a regular file (reading a FIFO or a device need never end),
+/// for a file larger than [`MAX_ASSET_BYTES`], and for one that cannot be read or decoded.
+pub fn read_gltf_mesh(file: &Path) -> Result<Mesh3D, String> {
+    let found = std::fs::metadata(file).map_err(|error| error.to_string())?;
+    if !found.is_file() {
+        return Err("it is not a file".to_string());
+    }
+    let size = found.len();
+    if size > MAX_ASSET_BYTES {
+        return Err(format!(
+            "the file is {size} bytes; the limit is {MAX_ASSET_BYTES}"
+        ));
+    }
+    let bytes = std::fs::read(file).map_err(|error| error.to_string())?;
+    gltf_mesh_from_bytes(&bytes)
 }
 
 /// Validate a document and resolve every relation into a transform.

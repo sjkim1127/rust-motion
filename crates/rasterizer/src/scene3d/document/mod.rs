@@ -32,7 +32,8 @@ pub use inspect::{
 pub use patch::{apply_patch, PatchOp};
 pub use picture::{render_png, Picture};
 pub use resolve::{
-    gltf_mesh_from_bytes, no_assets, resolve, ResolvedCamera, ResolvedNode, ResolvedScene,
+    gltf_mesh_from_bytes, no_assets, read_gltf_mesh, resolve, ResolvedCamera, ResolvedNode,
+    ResolvedScene, MAX_ASSET_BYTES,
 };
 pub use schema::{
     CameraSpec, FrameSpec, FrameView, LightSpec, MaterialSpec, NodeSpec, PlaceSide, Placement,

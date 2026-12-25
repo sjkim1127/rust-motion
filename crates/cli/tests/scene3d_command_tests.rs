@@ -2,7 +2,8 @@
 
 use serde_json::{json, Value};
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 fn render(dir: &Path, scene: &str) -> Output {
     std::fs::write(dir.join("scene.json"), scene).unwrap();
@@ -84,6 +85,48 @@ fn a_model_path_is_judged_by_its_text_before_the_disk_is_read() {
             "{path}: {message}"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_model_that_is_not_a_regular_file_is_refused_without_reading_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("fifo.gltf");
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    std::fs::write(
+        dir.path().join("scene.json"),
+        r#"{"nodes": [{"id": "a", "shape": {"type": "gltf", "path": "fifo.gltf"}}]}"#,
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rust-motion"))
+        .args(["scene3d", "render", "scene.json", "-o", "out.png"])
+        .current_dir(dir.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    // Nobody ever writes to the FIFO, so a program that reads it never ends.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            child.kill().unwrap();
+            panic!("still reading the FIFO after a minute");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let output = child.wait_with_output().unwrap();
+    let message = stderr(&output);
+    assert_eq!(output.status.code(), Some(4), "{message}");
+    assert!(
+        message.contains("[asset]") && message.contains("not a file"),
+        "{message}"
+    );
 }
 
 #[test]

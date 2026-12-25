@@ -96,8 +96,12 @@ impl SceneWatcher {
     }
 
     fn read(&self) -> Reading {
-        let text = std::fs::read_to_string(&self.path)
-            .map_err(|error| format!("cannot read {}: {error}", self.path.display()));
+        let unreadable = |reason: String| format!("cannot read {}: {reason}", self.path.display());
+        // Reading a FIFO need never end, and the watching would end with it.
+        let text = match std::fs::metadata(&self.path) {
+            Ok(found) if !found.is_file() => Err(unreadable("it is not a file".to_string())),
+            _ => std::fs::read_to_string(&self.path).map_err(|error| unreadable(error.to_string())),
+        };
         let document = text.as_deref().ok().map(Scene3DDocument::from_json);
         let models = match document {
             Some(Ok(document)) => document
@@ -404,6 +408,54 @@ mod tests {
 
         let error = view.error.as_deref().expect("an error");
         assert!(error.starts_with("[asset]"), "{error}");
+    }
+
+    /// The error that two polls report, from a thread of their own: a watcher that blocks fails
+    /// the test instead of hanging it.
+    #[cfg(unix)]
+    fn settled_error(mut watcher: SceneWatcher) -> String {
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let view = watcher.poll().or_else(|| watcher.poll());
+            let _ = send.send(view);
+        });
+        let view = receive
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the watcher is blocked")
+            .expect("a view");
+        view.error.expect("an error")
+    }
+
+    #[cfg(unix)]
+    fn mkfifo(path: &Path) {
+        let made = std::process::Command::new("mkfifo").arg(path).status();
+        assert!(made.unwrap().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_in_place_of_a_model_does_not_stop_the_watching() {
+        let text = json!({
+            "nodes": [ { "id": "a", "shape": { "type": "gltf", "path": "fifo.gltf" } } ]
+        });
+        let (dir, _file, watcher) = setup(&text.to_string());
+        mkfifo(&dir.path().join("fifo.gltf"));
+
+        let error = settled_error(watcher);
+
+        assert!(error.contains("not a file"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_in_place_of_the_scene_does_not_stop_the_watching() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("scene.json");
+        mkfifo(&file);
+
+        let error = settled_error(SceneWatcher::new(&file));
+
+        assert!(error.contains("cannot read"), "{error}");
     }
 
     #[test]

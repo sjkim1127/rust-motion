@@ -6,15 +6,12 @@
 use crate::session::McpSession;
 use rust_motion_rasterizer::mesh3d::Mesh3D;
 use rust_motion_rasterizer::scene3d::document::{
-    apply_patch, gltf_mesh_from_bytes, inspect, render_png, resolve, DocumentError, InspectReport,
+    apply_patch, inspect, read_gltf_mesh, render_png, resolve, DocumentError, InspectReport,
     PatchError, PatchOp, Picture, ResolvedScene, Scene3DDocument,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::sync::Arc;
-
-/// Largest glTF file a scene may reference.
-const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
 
 /// The session's current scene document and its resolution.
 pub struct Scene3DState {
@@ -32,17 +29,8 @@ fn patch_error(error: &PatchError) -> String {
 
 impl McpSession {
     fn load_scene_asset(&self, path: &str) -> Result<Arc<Mesh3D>, String> {
-        let resolved = self.resolve_media(path)?;
-        let size = std::fs::metadata(&resolved)
-            .map_err(|error| error.to_string())?
-            .len();
-        if size > MAX_ASSET_BYTES {
-            return Err(format!(
-                "the file is {size} bytes; the limit is {MAX_ASSET_BYTES}"
-            ));
-        }
-        let bytes = std::fs::read(&resolved).map_err(|error| error.to_string())?;
-        gltf_mesh_from_bytes(&bytes).map(Arc::new)
+        let file = self.resolve_media(path)?;
+        read_gltf_mesh(&file).map(Arc::new)
     }
 
     /// Replace the session's scene with `document`, if it resolves.
