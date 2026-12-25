@@ -77,9 +77,12 @@ second copy of the scene in JavaScript.
 
 ### 5.2 Drag record
 
-A drag is stored as `{ relative_to: <named object>, offset: [x, y, z] }` in that object's frame,
-in metres **(call)**. The reference is the supporting object, else the stage; never a moving
-character or prop unless the person attaches to it. The editor shows the reference before the
+A drag is stored as `{ relative_to: <named object>, offset: [x, y, z] }` in that object's frame.
+Each component is a multiple of the reference's width, height or depth ("0.3 of the tree's width"),
+so the object follows the reference when it moves or is resized. On an axis where the reference has
+no extent, such as the height of a floor, the component is in metres **(call)**. The reference is the
+supporting object, else the stage; never a moving character or prop unless the person attaches to
+it. The editor shows the reference before the
 drop. A word such as `front_left` replaces the numbers only when the drop matches it within a
 tolerance. A camera drag is stored as side, height and size relative to the shot's subjects.
 
