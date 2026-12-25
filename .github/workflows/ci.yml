@@ -246,3 +246,33 @@ jobs:
 
       - name: Run WASM crate native unit tests
         run: cargo test --locked -p rust-motion-wasm
+
+  # ── 5. Python Bindings (PyO3 / maturin) ───────────────────────────────────
+  python:
+    name: Python Bindings (PyO3 & Smoke Tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust toolchain
+        uses: ./.github/actions/setup-rust
+
+      - name: Install dependencies (Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Build Python extension and run binding tests
+        env:
+          RUST_MOTION_TEST_OUTPUT_DIR: ${{ runner.temp }}/rust-motion-python-ci
+        run: |
+          python3 -m pip install --upgrade pip "maturin>=1.5,<2.0"
+          maturin develop --manifest-path crates/python/Cargo.toml
+          python3 crates/python/tests/test_binding.py
