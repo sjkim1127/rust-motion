@@ -69,7 +69,7 @@ Choose Remotion when you need arbitrary web content or the React ecosystem. Choo
 One Rhai script, [`examples/luna-moth-collage.rhai`](examples/luna-moth-collage.rhai), with WGSL shaders and no image files. It needs `--backend gpu`, because shaders only run there. From a checkout of this repository:
 
 ```bash
-cargo run --release -p rust-motion-cli --features gpu -- render \
+cargo run --release -p rust-motion-cli -- render \
   --script examples/luna-moth-collage.rhai --backend gpu \
   --width 1080 --height 1350 --fps 30 --duration 120 -o luna-moth.mp4
 ```
@@ -94,10 +94,9 @@ How to run each project: [hearts and quill](examples/3d-art/hearts-quill/README.
 
 Rust Motion follows [SemVer 2.x](docs/specifications/stability.md).
 
-**Stable:** `Scene` / `SceneNode` types, `SceneEmitter` and the temporal containers (`SceneSequence`, `SceneSeries`, `SceneLoop`, `SceneTransitionSeries`), the project schema, the renderer API, the CLI commands `render`, `render-project`, `validate`, `inspect`, `doctor`, `probe`, `serve`, and the Python bindings.
+**Stable:** `Scene` / `SceneNode` types, `SceneEmitter` and the temporal containers (`SceneSequence`, `SceneSeries`, `SceneLoop`, `SceneTransitionSeries`), the project schema, the renderer API, the CLI commands `render`, `render-project`, `validate`, `inspect`, `doctor`, `probe`, `serve`, the `wgpu` GPU backend (`--backend gpu`; the CPU rasterizer stays the reference and the default), and the Python bindings.
 
 **Experimental** (may change in minor releases):
-- the `wgpu` GPU backend (the CPU rasterizer stays the reference),
 - the browser worker backend (`--backend browser`),
 - the optional Remotion compatibility bridge (`rust-motion remotion ...`), which delegates to Node.js and the Remotion packages installed in the user's project,
 - `rust-motion migrate`, a heuristic scaffolder for Remotion `.tsx` files — treat its output as a starting point, not a faithful port.
@@ -336,7 +335,7 @@ See [`crates/wasm/README.md`](crates/wasm/README.md) for the full `WasmPlayer` A
                   ▼                                     ▼
      ┌─────────────────────────┐           ┌─────────────────────────┐
      │ CPU rasterizer          │           │ GPU rasterizer          │
-     │ tiny-skia + Rayon       │           │ wgpu (experimental)     │
+     │ tiny-skia + Rayon       │           │ wgpu                    │
      │ (reference output)      │           │                         │
      └────────────┬────────────┘           └────────────┬────────────┘
                   └──────────────────┬──────────────────┘

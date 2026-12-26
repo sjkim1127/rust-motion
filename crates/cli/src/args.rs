@@ -349,7 +349,7 @@ pub enum Commands {
         #[arg(long, default_value_t = false)]
         profile: bool,
 
-        /// [EXPERIMENTAL] Fail instead of rendering any part of a frame on the CPU.
+        /// Fail instead of rendering any part of a frame on the CPU.
         /// Needs `--backend gpu` (or `auto`) and a hardware GPU adapter.
         #[arg(long, default_value_t = false)]
         strict_gpu: bool,

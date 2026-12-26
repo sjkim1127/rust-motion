@@ -210,7 +210,6 @@ impl RenderControl {
     ///
     /// The render engine does not read this flag; callers that build a GPU
     /// backend (such as the CLI) pass it on to `WgpuBackend::with_strict_gpu`.
-    /// Experimental, like the GPU backend itself.
     pub fn with_strict_gpu(mut self, strict: bool) -> Self {
         self.strict_gpu = strict;
         self

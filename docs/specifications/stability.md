@@ -23,6 +23,7 @@ Changes to these surfaces will be strictly backward-compatible across minor and 
 | **Media Emitters** | `rust-motion-media` | Native media nodes (`SceneVideo`, `SceneAudio`, `SceneImage`, `SceneGif`), and media metadata probing. |
 | **Project Schema** | `rust-motion-project` | `Project`, `ProjectSettings`, `Track`, `Clip`, `Asset`, `NamedTimeEvent`, project file loading, editing, saving, and local asset resolution. |
 | **Renderer** | `rust-motion-renderer` | Headless render invocation, render options, frame progress callbacks, and cancellation signals. |
+| **GPU backend** | `rust-motion-rasterizer` (`gpu` feature), `rust-motion-cli` | `WgpuBackend` as a `RasterizerBackend`, its options and errors, `--backend gpu` and `--strict-gpu`. It matches the CPU reference within the conformance tolerances, not byte for byte ([ADR 0012](../adr/0012-the-wgpu-backend-is-supported.md)). |
 | **CLI** | `rust-motion-cli` (`rust-motion`) | Stable commands: `render`, `render-project`, `validate`, `inspect`, `doctor`, `probe`, `serve`. Stable JSON modes and exit codes. |
 | **Python Bindings** | `rust-motion` (PyPI) | Python module exports, composition contexts, project rendering functions, and CLI invocation. |
 
@@ -30,7 +31,7 @@ Changes to these surfaces will be strictly backward-compatible across minor and 
 
 Features marked experimental may evolve across minor releases based on community feedback. They require explicit flags or module access:
 
-- **GPU Renderer (`wgpu_backend`)**: Hardware-accelerated texture rasterization and pipeline passes are operational but subject to driver variation. The native CPU rasterizer remains the reference implementation for 2.x.
+- **APIs that name `wgpu` types** (`WgpuBackend::render_frame_gpu`, `WgpuBackend::render_stream_gpu` and `shader::WgpuShaderRunner`): they follow the `wgpu` version, so a minor release that upgrades `wgpu` can change them ([ADR 0012](../adr/0012-the-wgpu-backend-is-supported.md)).
 - **Browser Worker Transport (`web_backend`)**: Headless WebCodecs execution via external browser workers.
 - **Remotion Compatibility Bridge (`rust-motion remotion ...`)**: Delegates bundling and rendering to the official Remotion packages installed in a user project via Node.js. It requires Node.js, Remotion and Remotion's browser prerequisites; the native Rust renderer is not used in this mode. See [Remotion compatibility bridge](../user-guide/remotion-compat.md).
 - **Remotion Transpiler (`rust-motion migrate`)**: Heuristic migration scaffolding for Remotion `.tsx` files.

@@ -7866,9 +7866,27 @@ fn gpu_colour_filters_after_a_blur_render_natively() {
     assert_cases_native(&[crate::scene::SceneFilter::Blur { sigma: 1.5 }]);
 }
 
+/// A backend, or `None` on a machine without an adapter, unless
+/// `RUST_MOTION_REQUIRE_GPU` says there has to be one.
+fn backend_or_skip(test: &str) -> Option<WgpuBackend> {
+    match WgpuBackend::new() {
+        Ok(backend) => Some(backend),
+        Err(error) => {
+            assert!(
+                !std::env::var("RUST_MOTION_REQUIRE_GPU").is_ok_and(|v| !v.is_empty() && v != "0"),
+                "{test}: RUST_MOTION_REQUIRE_GPU is set but no GPU adapter works: {error}"
+            );
+            println!("{test}: skipped, no GPU adapter ({error})");
+            None
+        }
+    }
+}
+
 #[test]
 fn non_text_gpu_frame_skips_text_atlas_upload() {
-    let gpu = WgpuBackend::new().expect("GPU adapter");
+    let Some(gpu) = backend_or_skip("non_text_gpu_frame_skips_text_atlas_upload") else {
+        return;
+    };
     let cfg = FrameConfig::new(128, 128, 0, 30.0);
     let rect_scene = Scene {
         nodes: vec![SceneNode::Rect {
@@ -7903,7 +7921,9 @@ fn non_text_gpu_frame_skips_text_atlas_upload() {
 
 #[test]
 fn wgpu_backend_shares_image_cache_with_fallback() {
-    let gpu = WgpuBackend::new().expect("GPU adapter");
+    let Some(gpu) = backend_or_skip("wgpu_backend_shares_image_cache_with_fallback") else {
+        return;
+    };
     assert!(Arc::ptr_eq(&gpu.image_cache, &gpu.fallback.image_cache()));
     let resized = gpu.with_image_cache_bytes(1024 * 1024);
     assert!(Arc::ptr_eq(
