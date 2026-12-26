@@ -75,8 +75,16 @@ fn parse_cli() -> (Cli, ValidateOptions) {
     (cli, options)
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    // Box the async dispatch future so it lives on the heap instead of the main
+    // thread stack (1 MB default on Windows debug builds).
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(Box::pin(async_main()))
+}
+
+async fn async_main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_env_filter("info,rust_motion_renderer=debug,rust_motion_rasterizer=debug")
