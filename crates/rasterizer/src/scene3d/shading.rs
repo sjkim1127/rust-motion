@@ -523,10 +523,17 @@ mod tests {
     }
 
     #[test]
-    fn fast_decay_matches_powf_bit_for_bit() {
+    fn fast_decay_matches_powf() {
         for i in 1..=10_000u32 {
             let x = i as f32 / 10_000.0;
-            assert_eq!((x * x).to_bits(), x.powf(2.0).to_bits(), "x={x}");
+            // `x * x` is correctly rounded IEEE-754; some libm `powf` implementations
+            // (e.g. glibc x86_64 at x = 0.0001) differ from it by 1 ULP.
+            assert!(
+                (x * x).to_bits().abs_diff(x.powf(2.0).to_bits()) <= 1,
+                "x={x}: {} vs {}",
+                (x * x).to_bits(),
+                x.powf(2.0).to_bits()
+            );
             assert_eq!(x.to_bits(), x.powf(1.0).to_bits(), "x={x}");
             assert_eq!(1.0f32.to_bits(), x.powf(0.0).to_bits(), "x={x}");
         }
