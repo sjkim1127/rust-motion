@@ -64,7 +64,9 @@ fn cs_planes(@builtin(global_invocation_id) gid: vec3<u32>) {
     let blue = pixel.b - light;
     let red = pixel.r - light;
     let inner = all(gid.xy > vec2<u32>(0u)) && all(gid.xy + 1u < textureDimensions(out_tex));
-    let grid = ((at % 8) + 8) % 8;
+    // The position modulo 8. `at` is negative in the margin, where Vulkan
+    // leaves `%` undefined.
+    let grid = at & vec2<i32>(7);
     if values[8] > 0.5 && inner && (grid.x == 0 || grid.x == 7 || grid.y == 0 || grid.y == 7) {
         var sum = 0.0;
         for (var j = -1; j <= 1; j++) {
