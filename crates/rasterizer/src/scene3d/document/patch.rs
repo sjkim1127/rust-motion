@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::sync::Arc;
 
+/// Longest accepted `set` path, in segments. The deepest field of a node takes two.
+const MAX_PATH_SEGMENTS: usize = 8;
+
 /// One edit. Operations run in order on a copy of the document; the copy replaces the document
 /// only when every operation succeeds and the result resolves.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -19,7 +22,8 @@ pub enum PatchOp {
     /// must be re-placed or removed in the same patch.
     Remove { id: String },
     /// Replace one field of a node, addressed by a dotted path such as `material.color`,
-    /// `shape.radius` or `position`. A `null` value clears an optional field.
+    /// `shape.radius` or `position`, of at most 8 segments. A `null` value clears an optional
+    /// field.
     Set {
         id: String,
         path: String,
@@ -197,6 +201,14 @@ fn apply_one(document: &mut Scene3DDocument, op: &PatchOp) -> Result<(), Documen
 
 /// A copy of `node` with the field at the dotted `path` replaced by `value`.
 fn set_path(node: &NodeSpec, path: &str, value: Value) -> Result<NodeSpec, DocumentError> {
+    // Each segment nests the value one level deeper, and a value nested some thousands of levels
+    // overflows the stack, which ends the process. The path is not echoed: it may be huge.
+    if path.split('.').nth(MAX_PATH_SEGMENTS).is_some() {
+        return Err(DocumentError::invalid(
+            format!("nodes.{}", node.id),
+            format!("a field path has at most {MAX_PATH_SEGMENTS} segments"),
+        ));
+    }
     let field = format!("nodes.{}.{path}", node.id);
     let segments: Vec<&str> = path.split('.').collect();
     if segments.iter().any(|segment| segment.is_empty()) {

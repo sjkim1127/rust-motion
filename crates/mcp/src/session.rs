@@ -10,8 +10,8 @@ use rust_motion_project::nle::{
 };
 use rust_motion_project::{AssetKind, BackendKind, Clip, Project, ProjectSettings, Track};
 use rust_motion_rasterizer::lut3d::Lut3d;
+use rust_motion_rasterizer::security::MediaRoot;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 
 /// Largest frame index the session accepts, so that frame deltas always fit in `i32`.
 pub const MAX_TIMELINE_FRAMES: u32 = i32::MAX as u32;
@@ -66,8 +66,8 @@ pub struct McpSession {
     pub captions: Vec<(String, String)>,
     /// Requested composition length; edits can extend the timeline past it but not shorten it.
     base_duration_frames: u32,
-    /// Canonical directory media may be read from; `None` permits no files.
-    pub(crate) media_root: Option<PathBuf>,
+    /// The folder media may be read from; `None` permits no files.
+    pub(crate) media_root: Option<MediaRoot>,
     /// The declarative 3D scene, independent of the timeline.
     pub scene3d: Option<crate::scene3d::Scene3DState>,
 }
@@ -253,9 +253,9 @@ impl McpSession {
             base_duration_frames: 0,
             // Hosts may start servers in `/`, which would open up the whole file system.
             media_root: std::env::current_dir()
-                .and_then(|dir| dir.canonicalize())
+                .and_then(MediaRoot::new)
                 .ok()
-                .filter(|dir| dir.parent().is_some()),
+                .filter(|root| root.path().parent().is_some()),
             scene3d: None,
         }
     }

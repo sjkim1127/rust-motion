@@ -1383,6 +1383,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_colour_in_non_ascii_text_is_rejected_without_a_panic() {
+        // Six and eight bytes, the lengths of rrggbb and rrggbbaa.
+        assert!(Color::from_hex("빨강").is_none());
+        assert!(Color::from_css("a红b中").is_none());
+    }
+
+    #[test]
     fn from_hex_rejects_what_is_not_hex_digits() {
         // Six and eight bytes, so only the digits can tell them apart from colors.
         for text in ["#aé€", "#é€é", "#+f+f+f", "#ffffff+f"] {

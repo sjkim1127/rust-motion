@@ -244,7 +244,7 @@ impl ToolProvider for Arc<Mutex<McpSession>> {
     }
 
     fn instructions(&self) -> &str {
-        "Video/audio editing server: create projects, edit timeline tracks and clips, apply color grading, and add captions. Register media with asset_import before using it in clips. preview_frame decodes image and video assets but is not a final render, and render_composition is not implemented. For 3D, describe a scene with scene3d_create (nodes, relations such as place.on and place.next_to, camera framing), edit it with scene3d_apply and check the facts it returns; positions are resolved by the engine. 3D scenes are not rendered to images or placed on the timeline by this server yet."
+        "Video/audio editing server: create projects, edit timeline tracks and clips, apply color grading, and add captions. Register media with asset_import before using it in clips. preview_frame decodes image and video assets but is not a final render, and render_composition is not implemented. For 3D, describe a scene with scene3d_create (nodes, relations such as place.on and place.next_to, camera framing), edit it with scene3d_apply and check the facts it returns; positions are resolved by the engine. scene3d_render draws the scene as an image so that you can look at it; it is a CPU preview, not a final render. 3D scenes are not placed on the timeline by this server yet."
     }
 
     fn tools(&self) -> Vec<tools::ToolDef> {
@@ -256,8 +256,7 @@ impl ToolProvider for Arc<Mutex<McpSession>> {
     }
 
     fn content(&self, tool_name: &str, result: Value) -> Vec<Value> {
-        let is_preview = tool_name == "preview_frame";
-        if is_preview {
+        if matches!(tool_name, "preview_frame" | "scene3d_render") {
             let data_url = result
                 .get("image_data_url")
                 .and_then(|v| v.as_str())
@@ -266,14 +265,21 @@ impl ToolProvider for Arc<Mutex<McpSession>> {
             if let Some(report) = report.as_object_mut() {
                 report.remove("image_data_url");
             }
-            let label = match result.get("preview_kind").and_then(Value::as_str) {
-                Some("media") => "Media",
-                Some("mixed") => "Mixed",
-                _ => "Schematic",
+            let heading = if tool_name == "scene3d_render" {
+                "3D scene (CPU preview)".to_string()
+            } else {
+                let label = match result.get("preview_kind").and_then(Value::as_str) {
+                    Some("media") => "Media",
+                    Some("mixed") => "Mixed",
+                    _ => "Schematic",
+                };
+                format!(
+                    "{label} preview (not a final render) at frame {}",
+                    result.get("frame_number").unwrap_or(&json!(0))
+                )
             };
             let summary = format!(
-                "{label} preview (not a final render) at frame {}\n{}",
-                result.get("frame_number").unwrap_or(&json!(0)),
+                "{heading}\n{}",
                 serde_json::to_string_pretty(&report).unwrap_or_default()
             );
             vec![
@@ -303,7 +309,9 @@ impl ToolProvider for Arc<Mutex<McpSession>> {
     }
 
     fn read_resource(&self, uri: &str) -> Option<String> {
-        let session = self.lock().ok()?;
+        let session = self
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match uri {
             "motion://project" => {
                 Some(serde_json::to_string_pretty(&session.project).unwrap_or_default())

@@ -75,8 +75,16 @@ fn parse_cli() -> (Cli, ValidateOptions) {
     (cli, options)
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    // Box the async dispatch future so it lives on the heap instead of the main
+    // thread stack (1 MB default on Windows debug builds).
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(Box::pin(async_main()))
+}
+
+async fn async_main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_env_filter("info,rust_motion_renderer=debug,rust_motion_rasterizer=debug")
@@ -206,6 +214,24 @@ async fn main() -> anyhow::Result<()> {
                     std::process::exit(rust_motion_cli::EXIT_GENERAL_ERROR);
                 }
                 Err(error) => return Err(error),
+            }
+        }
+        Commands::Scene3d { command } => {
+            let json_mode = cli.json || std::env::var_os("RUST_MOTION_JSON").is_some();
+            match rust_motion_cli::scene3d::run(command) {
+                Ok(output) if json_mode => {
+                    println!("{}", serde_json::to_string_pretty(&output.json)?);
+                }
+                Ok(output) => println!("{}", output.human),
+                Err(failure) => {
+                    if json_mode {
+                        let report = serde_json::json!({"ok": false, "error": failure.message});
+                        println!("{report}");
+                    } else {
+                        eprintln!("Error: {}", failure.message);
+                    }
+                    std::process::exit(failure.exit_code);
+                }
             }
         }
         Commands::Skill { command } => {

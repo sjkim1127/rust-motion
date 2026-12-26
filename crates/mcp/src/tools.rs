@@ -3,10 +3,12 @@
 use crate::args::Args;
 use crate::preview::PREVIEW_LIMITATIONS;
 use crate::session::{ColorGradeParams, McpSession};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use rust_motion_project::nle::TrackKind;
 use rust_motion_project::AssetKind;
 use serde_json::{json, Value};
-use std::sync::{Arc, Mutex};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Metadata describing an MCP tool.
 ///
@@ -182,7 +184,7 @@ pub fn get_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "scene3d_create",
-            description: "Create (or replace) the session's 3D scene from a declarative JSON document and return facts about it. Units are meters, +Y is up, front views look from +Z. Give nodes ids and shapes (box size [w,h,d], sphere radius, cylinder radius+height, torus major_radius+minor_radius, plane width+depth, gltf path inside the media root) and position them by relation instead of coordinates: place {\"on\": id} rests a node on another, place {\"next_to\": id, \"side\": left|right|front|back, \"gap\": meters} stands it beside one. Without a camera, the camera frames every node with a 10% margin; camera.frame {targets, margin, view: front|back|left|right|top|three_quarter} frames chosen nodes. The result reports each node's world bounds, screen box and whether it is in frame, plus bounding-box interpenetrations. Errors start with a code such as [missing_id], [relation_cycle] or [empty_bounds]. Does not render an image.",
+            description: "Create (or replace) the session's 3D scene from a declarative JSON document and return facts about it. Units are meters, +Y is up, front views look from +Z. Give nodes ids and shapes (box size [w,h,d], sphere radius, cylinder radius+height, torus major_radius+minor_radius, plane width+depth, gltf path inside the media root) and position them by relation instead of coordinates: place {\"on\": id} rests a node on another, place {\"next_to\": id, \"side\": left|right|front|back, \"gap\": meters} stands it beside one. Without a camera, the camera frames every node with a 10% margin; camera.frame {targets, margin, view: front|back|left|right|top|three_quarter} frames chosen nodes. The result reports each node's world bounds, screen box and whether it is in frame, plus bounding-box interpenetrations (the first 1000 pairs; the notes give the total when there are more). Errors start with a code such as [missing_id], [relation_cycle] or [empty_bounds]. Returns facts, not a picture; call scene3d_render to see the scene.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -207,11 +209,21 @@ pub fn get_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "scene3d_inspect",
-            description: "Report facts about the current 3D scene: camera, each node's world bounds, size, screen box, frame coverage and clipping, the ids not fully in frame, and bounding-box interpenetrations. Occlusion is not computed.",
+            description: "Report facts about the current 3D scene: camera, each node's world bounds, size, screen box, frame coverage and clipping, the ids not fully in frame, and bounding-box interpenetrations (the first 1000 pairs; the notes give the total when there are more). Occlusion is not computed.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "include_document": { "type": "boolean", "default": false, "description": "Also return the current document" }
+                }
+            }),
+        },
+        ToolDef {
+            name: "scene3d_render",
+            description: "Draw the current 3D scene and return it as a PNG, so that you can look at it. It uses the CPU preview renderer, which is rough: flat shading, no shadows and visible seams. It paints whole faces from far to near, so a floor or another large face can hide objects on it, and it leaves out a face with a corner behind the camera or outside its near and far planes. An object missing from the picture may still be in the scene: check positions and framing with scene3d_inspect.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "max_side": { "type": "integer", "default": 1280, "minimum": 64, "maximum": 4096, "description": "Longest side of the picture in pixels. The viewport's shape is kept, and a smaller viewport is not enlarged." }
                 }
             }),
         },
@@ -232,6 +244,18 @@ pub fn get_tools() -> Vec<ToolDef> {
     ]
 }
 
+/// Run a tool so that a panic fails that call instead of ending the server.
+fn contained(name: &str, tool: impl FnOnce() -> Result<Value, String>) -> Result<Value, String> {
+    catch_unwind(AssertUnwindSafe(tool)).unwrap_or_else(|panic| {
+        let reason = panic
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("no message");
+        Err(format!("{name} failed inside the server: {reason}"))
+    })
+}
+
 /// Execute an MCP tool call against the session.
 pub fn execute_tool(
     session: &Arc<Mutex<McpSession>>,
@@ -239,10 +263,15 @@ pub fn execute_tool(
     args: Value,
 ) -> Result<Value, String> {
     let args = Args::new(args)?;
-    let mut sess = session
-        .lock()
-        .map_err(|e| format!("session lock error: {e}"))?;
+    contained(name, || {
+        // A panic poisons the lock. The session is still there, and refusing it
+        // would fail every call after the one that panicked.
+        let mut sess = session.lock().unwrap_or_else(PoisonError::into_inner);
+        run_tool(&mut sess, name, &args)
+    })
+}
 
+fn run_tool(sess: &mut McpSession, name: &str, args: &Args) -> Result<Value, String> {
     match name {
         "project_create" => {
             let p_name = args.str("name")?;
@@ -367,6 +396,16 @@ pub fn execute_tool(
             let include_document = args.opt_bool("include_document")?.unwrap_or(false);
             sess.scene3d_inspect(include_document)
         }
+        "scene3d_render" => {
+            let max_side = args.opt_u32("max_side")?.unwrap_or(1280);
+            let picture = sess.scene3d_render(max_side)?;
+            Ok(json!({
+                "status": "ok",
+                "width": picture.width,
+                "height": picture.height,
+                "image_data_url": format!("data:image/png;base64,{}", BASE64.encode(&picture.png)),
+            }))
+        }
         "render_composition" => {
             // Validate the request anyway, so that callers learn about bad input first.
             let output_path = args.str("output_path")?;
@@ -387,5 +426,18 @@ pub fn execute_tool(
             Err(RENDER_UNSUPPORTED.to_string())
         }
         _ => Err(format!("unknown tool '{name}'")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panicking_tool_fails_its_own_call() {
+        let error = contained("scene3d_render", || panic!("index out of range")).unwrap_err();
+
+        assert!(error.contains("scene3d_render"), "{error}");
+        assert!(error.contains("index out of range"), "{error}");
     }
 }

@@ -262,3 +262,236 @@ fn gltf_assets_load_through_the_media_sandbox() {
     );
     assert!(text.contains("[asset]"), "{text}");
 }
+
+/// Call a tool and return the whole `result`, with every content part.
+fn raw(server: &mut McpServer, name: &str, arguments: Value) -> Value {
+    let message = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": name, "arguments": arguments }
+    });
+    let response = server
+        .handle_message(&message.to_string())
+        .expect("response");
+    let response: Value = serde_json::from_str(&response).expect("json");
+    response["result"].clone()
+}
+
+fn image_size(part: &Value) -> (u32, u32) {
+    assert_eq!(part["type"], "image");
+    assert_eq!(part["mimeType"], "image/png");
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(part["data"].as_str().expect("data"))
+        .expect("base64");
+    let picture = image::load_from_memory(&png).expect("a PNG");
+    (picture.width(), picture.height())
+}
+
+#[test]
+fn render_before_create_says_what_to_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = server_in(dir.path());
+
+    let text = error(&mut server, "scene3d_render", json!({}));
+
+    assert!(text.contains("scene3d_create"), "{text}");
+}
+
+#[test]
+fn render_returns_an_image_of_the_current_scene() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = server_in(dir.path());
+    ok(
+        &mut server,
+        "scene3d_create",
+        json!({ "document": {
+            "viewport": { "width": 640, "height": 360 },
+            "nodes": [ { "id": "block", "shape": { "type": "box", "size": [1.0, 1.0, 1.0] } } ]
+        } }),
+    );
+
+    let result = raw(&mut server, "scene3d_render", json!({}));
+
+    assert_eq!(result["isError"], false, "{result}");
+    let summary = result["content"][0]["text"].as_str().expect("text");
+    assert!(summary.contains("CPU preview"), "{summary}");
+    assert_eq!(image_size(&result["content"][1]), (640, 360));
+
+    let small = raw(&mut server, "scene3d_render", json!({ "max_side": 320 }));
+    assert_eq!(image_size(&small["content"][1]), (320, 180));
+
+    let text = error(&mut server, "scene3d_render", json!({ "max_side": 10 }));
+    assert!(text.contains("max_side"), "{text}");
+}
+
+#[test]
+fn the_instructions_say_that_scenes_can_be_drawn() {
+    let mut server = McpServer::new();
+    let response = server
+        .handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
+        .expect("response");
+    let response: Value = serde_json::from_str(&response).expect("json");
+    let instructions = response["result"]["instructions"]
+        .as_str()
+        .expect("instructions");
+
+    assert!(instructions.contains("scene3d_render"), "{instructions}");
+    assert!(
+        !instructions.contains("not rendered to images"),
+        "{instructions}"
+    );
+}
+
+#[test]
+fn a_session_poisoned_by_a_panic_still_answers() {
+    let root = tempfile::tempdir().expect("root");
+    let session = Arc::new(Mutex::new(McpSession::with_media_root(root.path())));
+    let held = Arc::clone(&session);
+    std::thread::spawn(move || {
+        let _session = held.lock().expect("lock");
+        panic!("a tool panics while it holds the session");
+    })
+    .join()
+    .expect_err("the thread panics");
+    let mut server = McpServer::with_session(session);
+
+    ok(
+        &mut server,
+        "scene3d_create",
+        json!({ "document": table_scene() }),
+    );
+
+    let response = server
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"motion://project"}}"#,
+        )
+        .expect("response");
+    let response: Value = serde_json::from_str(&response).expect("json");
+    assert!(response.get("result").is_some(), "{response}");
+}
+
+/// A self-contained glTF of one triangle.
+fn triangle_gltf() -> String {
+    let bin: Vec<u8> = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    json!({
+        "asset": { "version": "2.0" },
+        "buffers": [{ "byteLength": bin.len(), "uri": format!(
+            "data:application/octet-stream;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&bin)
+        )}],
+        "bufferViews": [{ "buffer": 0, "byteLength": bin.len() }],
+        "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
+        "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+    })
+    .to_string()
+}
+
+fn model_scene(path: &str) -> Value {
+    json!({ "document": { "nodes": [ { "id": "m", "shape": { "type": "gltf", "path": path } } ] } })
+}
+
+#[test]
+fn a_refused_path_says_nothing_about_what_is_outside_the_media_root() {
+    let base = tempfile::tempdir().expect("base");
+    let root = base.path().join("root");
+    let outside = base.path().join("outside");
+    std::fs::create_dir(&root).expect("root");
+    std::fs::create_dir(&outside).expect("outside");
+    std::fs::write(outside.join("there.gltf"), triangle_gltf()).expect("write");
+    let absolute = format!("{}/", outside.display());
+    // Each pair names a file that exists and one that does not.
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut pairs = vec![
+        (
+            "../outside/there.gltf".to_string(),
+            "../outside/absent.gltf".to_string(),
+        ),
+        (
+            format!("{absolute}there.gltf"),
+            format!("{absolute}absent.gltf"),
+        ),
+        (
+            format!("file://{absolute}there.gltf"),
+            format!("file://{absolute}absent.gltf"),
+        ),
+    ];
+    // Links that the user keeps in the root and that lead out of it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(&outside, root.join("folder")).expect("link");
+        symlink(outside.join("there.gltf"), root.join("there.gltf")).expect("link");
+        symlink("../outside/absent.gltf", root.join("absent.gltf")).expect("link");
+        pairs.push((
+            "folder/there.gltf".to_string(),
+            "folder/absent.gltf".to_string(),
+        ));
+        pairs.push(("there.gltf".to_string(), "absent.gltf".to_string()));
+    }
+    let mut server = server_in(&root);
+    ok(&mut server, "project_create", json!({ "name": "p" }));
+    let target = outside.canonicalize().expect("canonical");
+
+    for (there, absent) in pairs {
+        let refusals = |server: &mut McpServer, path: &str| {
+            [
+                error(server, "scene3d_create", model_scene(path)),
+                error(
+                    server,
+                    "asset_import",
+                    json!({ "path": path, "kind": "audio" }),
+                ),
+            ]
+        };
+        let found = refusals(&mut server, &there);
+        let missing = refusals(&mut server, &absent);
+
+        for (found, missing) in found.iter().zip(&missing) {
+            assert!(found.contains("outside the media root"), "{there}: {found}");
+            assert_eq!(
+                found.replace(&there, "X"),
+                missing.replace(&absent, "X"),
+                "{there}"
+            );
+            // Only what the caller wrote is said back, not where it leads.
+            if !there.contains(&absolute) {
+                assert!(!found.contains(&target.display().to_string()), "{found}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_absolute_path_inside_the_media_root_is_read() {
+    let base = tempfile::tempdir().expect("base");
+    let root = base.path().join("root");
+    std::fs::create_dir(&root).expect("root");
+    std::fs::write(root.join("tri.gltf"), triangle_gltf()).expect("write");
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut spellings = vec![root.clone(), root.canonicalize().expect("canonical")];
+    // A root that is reached through a link, as `/tmp` is on macOS.
+    #[cfg(unix)]
+    {
+        let alias = base.path().join("alias");
+        std::os::unix::fs::symlink(&root, &alias).expect("link");
+        spellings.push(alias);
+    }
+
+    for given in &spellings {
+        let mut server = server_in(given);
+        ok(&mut server, "project_create", json!({ "name": "p" }));
+        // Every spelling of the folder, whichever one the server was given.
+        for (i, folder) in spellings.iter().enumerate() {
+            let path = folder.join("tri.gltf");
+            let path = path.to_str().expect("utf-8");
+            ok(&mut server, "scene3d_create", model_scene(path));
+            ok(
+                &mut server,
+                "asset_import",
+                json!({ "path": path, "kind": "audio", "asset_id": format!("a{i}") }),
+            );
+        }
+    }
+}

@@ -113,6 +113,42 @@ mod tests {
     }
 
     #[test]
+    fn accepts_the_local_names() {
+        // Browsers leave the default port out.
+        for name in ["localhost:1420", "127.0.0.1:1420", "localhost"] {
+            assert_eq!(refusal(&headers(&[name], &[]), None), None, "{name}");
+            let origin = format!("http://{name}");
+            let headers = headers(&[name], &[&origin]);
+            assert_eq!(refusal(&headers, None), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn refuses_everything_else() {
+        let refused: [(&[&str], &[&str]); 7] = [
+            (&[], &[]),
+            (&["evil.example:1420"], &[]),
+            (&["localhost.evil.example:1420"], &[]),
+            (&["localhost:1420"], &["http://evil.example"]),
+            (&["localhost:1420"], &["null"]),
+            (&["localhost:1420"], &["https://localhost:1420"]),
+            (&["localhost:1420"], &["http://localhost:1421"]),
+        ];
+        for (host, origin) in refused {
+            assert!(
+                refusal(&headers(host, origin), None).is_some(),
+                "accepted host {host:?} origin {origin:?}"
+            );
+        }
+        // A `Host` with another port than the studio's passes, so that a forwarded port works.
+        // That lets no web page in: a browser sets `Host` from the address it connects to, and a
+        // page from another port of this machine has that port in its `Origin`, not in `Host`.
+        for host in ["localhost:1421", "localhost:8000"] {
+            assert_eq!(refusal(&headers(&[host], &[]), None), None, "{host}");
+        }
+    }
+
+    #[test]
     fn missing_or_repeated_headers_are_refused() {
         assert!(refusal(&headers(&[], &[]), None).is_some());
         assert_eq!(refusal(&headers(&[], &[]), Some("localhost:1420")), None);

@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rust Motion Studio: scene</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; min-height: 100vh; display: flex; flex-direction: column;
+           background: #090a0f; color: #e7e9f0; font: 14px system-ui, sans-serif; }
+    header { display: flex; gap: 12px; align-items: center; padding: 10px 14px;
+             border-bottom: 1px solid #232738; }
+    .badge { padding: 2px 8px; border: 1px solid #232738; border-radius: 999px; color: #a6abbd; }
+    .note { margin-left: auto; color: #a6abbd; }
+    main { flex: 1; display: grid; place-items: center; padding: 14px; }
+    /* The picture and the error share one cell, so the error sits over the last good picture and
+       still shows when there is none. */
+    figure { margin: 0; display: grid; max-width: 100%; }
+    figure > * { grid-area: 1 / 1; }
+    img { display: block; max-width: 100%; max-height: calc(100vh - 90px); }
+    #error { align-self: end; z-index: 1; margin: 0; padding: 10px 12px; background: #7f1d1d;
+             color: #fff; white-space: pre-wrap; font: 13px ui-monospace, monospace; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>Rust Motion Studio</strong>
+    <span class="badge">CPU preview</span>
+    <span id="status">connecting</span>
+    <span class="note">Rough picture: a floor or another large face can hide objects on it.</span>
+  </header>
+  <main>
+    <figure>
+      <img id="frame" alt="The scene" hidden>
+      <pre id="error" hidden></pre>
+    </figure>
+  </main>
+  <script>
+    const frame = document.getElementById("frame");
+    const error = document.getElementById("error");
+    const status = document.getElementById("status");
+    // Part of the picture's address, so that a restarted studio never shows a stale one.
+    let loads = 0;
+
+    function show(scene) {
+      status.textContent = "revision " + scene.revision + (scene.error ? ", with an error" : "");
+      error.textContent = scene.error ?? "";
+      error.hidden = !scene.error;
+      frame.hidden = !scene.has_frame;
+      if (scene.has_frame) {
+        loads += 1;
+        frame.src = "/api/scene/frame.png?rev=" + scene.revision + "&load=" + loads;
+      }
+    }
+
+    function connect() {
+      const socket = new WebSocket("ws://" + location.host + "/ws");
+      socket.onmessage = (event) => {
+        const message = JSON.parse(event.data);
+        // Anything else means the studio was restarted on a project.
+        if (message.type !== "scene") {
+          location.reload();
+          return;
+        }
+        show(message);
+      };
+      socket.onclose = () => {
+        status.textContent = "studio not reachable, retrying";
+        setTimeout(connect, 1000);
+      };
+    }
+
+    connect();
+  </script>
+</body>
+</html>

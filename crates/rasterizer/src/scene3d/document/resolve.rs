@@ -12,7 +12,15 @@ use crate::scene3d::{
     Scene3DLight, Transform3D,
 };
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
+
+/// Largest glTF file a scene may reference.
+pub const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Longest accepted node id, in bytes. Reports repeat ids (each interpenetrating pair names two),
+/// so one long id would be copied many times over.
+const MAX_ID_BYTES: usize = 256;
 
 /// Largest accepted viewport side, in pixels.
 const MAX_VIEWPORT_SIDE: u32 = 16_384;
@@ -76,12 +84,8 @@ pub fn no_assets(path: &str) -> Result<Arc<Mesh3D>, String> {
 
 /// Decode a `.glb` (binary) or self-contained `.gltf` file into a mesh in the file's own units.
 pub fn gltf_mesh_from_bytes(bytes: &[u8]) -> Result<Mesh3D, String> {
-    let model = if bytes.starts_with(b"glTF") {
-        crate::gltf::parse_glb(bytes)?
-    } else {
-        let text = std::str::from_utf8(bytes).map_err(|_| "not a glTF file".to_string())?;
-        crate::gltf::parse_gltf(text, None)?
-    };
+    // A scene document never plays a model's animations, so they are not decoded.
+    let model = crate::gltf::parse_mesh(bytes)?;
     // The parser normalizes vertices to a unit size around the origin; undo that so the mesh keeps
     // its authored dimensions.
     let scale = model.rest_scale;
@@ -100,10 +104,79 @@ pub fn gltf_mesh_from_bytes(bytes: &[u8]) -> Result<Mesh3D, String> {
     Ok(mesh)
 }
 
+/// Read the `.glb` or `.gltf` file `file` as a mesh in the file's own units.
+///
+/// Where the file lies is not judged here: resolve an untrusted path with
+/// [`crate::security::MediaRoot`] first.
+///
+/// # Errors
+///
+/// Returns a message for anything but a regular file (reading a FIFO or a device need never end),
+/// for a file larger than [`MAX_ASSET_BYTES`], and for one that cannot be read or decoded.
+pub fn read_gltf_mesh(file: &Path) -> Result<Mesh3D, String> {
+    let found = std::fs::metadata(file).map_err(|error| error.to_string())?;
+    if !found.is_file() {
+        return Err("it is not a file".to_string());
+    }
+    let size = found.len();
+    if size > MAX_ASSET_BYTES {
+        return Err(format!(
+            "the file is {size} bytes; the limit is {MAX_ASSET_BYTES}"
+        ));
+    }
+    let bytes = std::fs::read(file).map_err(|error| error.to_string())?;
+    gltf_mesh_from_bytes(&bytes)
+}
+
+/// The models read for one scene. Each file is decoded once, however its path is written, so that
+/// many spellings of one path do not hold many copies of the model.
+#[derive(Debug, Default)]
+pub struct ModelCache {
+    meshes: HashMap<FileIdentity, Arc<Mesh3D>>,
+}
+
+impl ModelCache {
+    /// [`read_gltf_mesh`], or the mesh already read from the same file.
+    ///
+    /// # Errors
+    ///
+    /// As for [`read_gltf_mesh`].
+    pub fn read(&mut self, file: &Path) -> Result<Arc<Mesh3D>, String> {
+        let identity = identity(file).map_err(|error| error.to_string())?;
+        if let Some(mesh) = self.meshes.get(&identity) {
+            return Ok(Arc::clone(mesh));
+        }
+        let mesh = Arc::new(read_gltf_mesh(file)?);
+        self.meshes.insert(identity, Arc::clone(&mesh));
+        Ok(mesh)
+    }
+}
+
+/// What stays the same under every name of a file: its device and inode.
+#[cfg(unix)]
+type FileIdentity = (u64, u64);
+
+#[cfg(unix)]
+fn identity(file: &Path) -> std::io::Result<FileIdentity> {
+    use std::os::unix::fs::MetadataExt as _;
+    let found = std::fs::metadata(file)?;
+    Ok((found.dev(), found.ino()))
+}
+
+/// Without inodes, the canonical path, which has the names as they are stored.
+#[cfg(not(unix))]
+type FileIdentity = std::path::PathBuf;
+
+#[cfg(not(unix))]
+fn identity(file: &Path) -> std::io::Result<FileIdentity> {
+    file.canonicalize()
+}
+
 /// Validate a document and resolve every relation into a transform.
 ///
 /// `load_asset` turns a `gltf` shape path into a mesh; pass [`no_assets`] when files are not
-/// allowed. Each path is requested once per call.
+/// allowed. Each path is requested once per call. A loader that reads files should read them
+/// through a [`ModelCache`], because different paths can name one file.
 pub fn resolve(
     document: &Scene3DDocument,
     load_asset: &mut dyn FnMut(&str) -> Result<Arc<Mesh3D>, String>,
@@ -636,6 +709,17 @@ fn validate(document: &Scene3DDocument) -> Result<(), DocumentError> {
 
     let mut ids = HashSet::new();
     for node in &document.nodes {
+        if node.id.len() > MAX_ID_BYTES {
+            // Only its start is said back: it may be huge.
+            let start: String = node.id.chars().take(16).collect();
+            return Err(DocumentError::InvalidId {
+                id: format!("{start}..."),
+                reason: format!(
+                    "ids are at most {MAX_ID_BYTES} bytes; this one has {}",
+                    node.id.len()
+                ),
+            });
+        }
         if node.id.trim().is_empty() {
             return Err(DocumentError::InvalidId {
                 id: node.id.clone(),

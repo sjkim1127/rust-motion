@@ -1,0 +1,14 @@
+{
+  "viewport": { "width": 1280, "height": 720 },
+  "background": "#1d2430",
+  "nodes": [
+    { "id": "table", "shape": { "type": "box", "size": [1.2, 0.75, 0.8] },
+      "material": { "color": "#8b5a2b" } },
+    { "id": "cup", "shape": { "type": "cylinder", "radius": 0.04, "height": 0.1 },
+      "material": { "color": "#c0392b" }, "place": { "on": "table" } },
+    { "id": "lamp", "shape": { "type": "cylinder", "radius": 0.1, "height": 1.4 },
+      "material": { "color": "#f1c40f" },
+      "place": { "next_to": "table", "side": "left", "gap": 0.1 } }
+  ],
+  "camera": { "frame": { "margin": 0.1, "view": "three_quarter" } }
+}

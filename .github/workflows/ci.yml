@@ -138,12 +138,13 @@ jobs:
 
       # The `gpu` job below runs the GPU tests on WARP one at a time. Run in parallel here they
       # kill the test process. Windows has no Metal adapter, so asking for one makes them skip,
-      # as they do on the Linux runner.
+      # as they do on the Linux runner. `--no-fail-fast` reports every failure in one run, as the
+      # nextest `ci` profile does.
       - name: Run All Workspace Tests (Windows)
         if: runner.os == 'Windows'
         env:
           WGPU_BACKEND: metal
-        run: cargo test --locked --workspace --exclude rust-motion-python
+        run: cargo test --locked --workspace --exclude rust-motion-python --no-fail-fast
 
   # ── 2b. GPU backend on real wgpu adapters ──────────────────────────────────
   # Hosted runners have no GPU, so Linux uses lavapipe (software Vulkan) and Windows uses

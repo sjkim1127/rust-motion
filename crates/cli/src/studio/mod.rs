@@ -1,14 +1,21 @@
-//! `rust-motion studio` — live project editing backend API, WebSocket preview
-//! protocol (latest-wins `tiny-skia` rendering), and lightweight embedded UI.
-//! `rust-motion mcp` runs the same server next to an MCP server on the same session.
+//! `rust-motion studio`: a local web server in one of two modes, settled by what `--project`
+//! holds when it starts. `rust-motion mcp` runs the same server next to an MCP server on the
+//! same session.
 //!
-//! The protocol is described in `docs/user-guide/cli.md`.
+//! - A **project** (or no file) is edited live: a REST and a WebSocket protocol, `tiny-skia`
+//!   previews and an embedded page.
+//! - A **3D scene document** is followed and drawn again on every save; nothing is written.
+//!
+//! Every route of both modes is behind the same `Host` and `Origin` check. The protocols are
+//! described in `docs/user-guide/cli.md`.
 
 mod guard;
 mod mcp;
 mod preview;
+mod scene;
 pub mod session;
 mod socket;
+mod source;
 #[cfg(test)]
 mod tests;
 
@@ -20,7 +27,7 @@ use axum::{
     http::{header, HeaderMap, StatusCode},
     middleware,
     response::{Html, IntoResponse, Response},
-    routing::{get, post},
+    routing::{any, get, post},
     Json, Router,
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
@@ -39,6 +46,7 @@ use tracing::info;
 
 use self::preview::{render_project_frame, PreviewCache, PreviewCacheKey, MAX_CONCURRENT_RENDERS};
 use self::session::{EditOp, EditSession, SessionError, SessionSnapshot, MAX_PROJECT_BYTES};
+use self::source::Source;
 
 /// Updates a slow client can fall behind before the oldest are skipped. The newest is kept.
 const BROADCAST_CAPACITY: usize = 4;
@@ -292,7 +300,7 @@ fn detached(command: &mut Command) -> &mut Command {
         .stderr(Stdio::null())
 }
 
-/// Build the Axum router for `rust-motion studio` (reused by integration tests).
+/// Build the Axum router of the studio's project mode (reused by integration tests).
 ///
 /// Every route, including static files, refuses requests that a web page from elsewhere could
 /// have made: see [the trust model](https://github.com/rust-motion/rust-motion/blob/main/docs/user-guide/cli.md#trust-model).
@@ -306,7 +314,10 @@ pub fn studio_router(state: StudioState, dist_dir: Option<&Path>) -> Router {
         .route("/api/project/ops", post(api_apply_ops_handler))
         .route("/api/project/undo", post(api_undo_handler))
         .route("/api/project/redo", post(api_redo_handler))
-        .route("/api/project/save", post(api_save_handler));
+        .route("/api/project/save", post(api_save_handler))
+        // Named, so that a client that expects a scene learns why there is none.
+        .route("/api/scene", any(no_scene_handler))
+        .route("/api/scene/frame.png", any(no_scene_handler));
 
     if let Some(dir) = dist_dir {
         info!("Serving static web studio frontend from {}", dir.display());
@@ -315,40 +326,52 @@ pub fn studio_router(state: StudioState, dist_dir: Option<&Path>) -> Router {
         router = router.route("/", get(embedded_studio_html));
     }
 
+    guarded(router.with_state(state))
+}
+
+/// What every route of either mode goes through: the request size limit and the trust model.
+fn guarded(router: Router) -> Router {
     router
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
         .layer(middleware::from_fn(guard::require_local_caller))
-        .with_state(state)
 }
 
+/// Run the studio on `127.0.0.1:port` until it fails. Port 0 picks a free port.
+///
+/// # Errors
+///
+/// Fails before anything is served when `project` cannot be opened, and afterwards when the port
+/// cannot be bound or the server stops.
 pub async fn run_studio(port: u16, open: bool, project: Option<&Path>) -> anyhow::Result<()> {
-    let session = EditSession::open(project)?;
-    let state = StudioState::new(port, session);
-
-    let dist_candidates = [
-        PathBuf::from("apps/studio/dist"),
-        PathBuf::from("apps/studio-web/dist"),
-        PathBuf::from("dist"),
-    ];
-    let dist_dir = dist_candidates
-        .into_iter()
-        .find(|p| p.is_dir() && p.join("index.html").is_file());
-
-    let router = studio_router(state, dist_dir.as_deref());
-
+    let source = Source::open(project)?;
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    let port = listener.local_addr()?.port();
     let local_url = format!("http://localhost:{port}");
 
     println!("\n=======================================================");
-    println!("  Rust Motion Studio (Live Edit API + Preview)");
-    println!("=======================================================");
-    println!("  • Web Studio:  {local_url}");
-    println!("  • WebSocket:   ws://localhost:{port}/ws");
-    println!("  • Project API: http://localhost:{port}/api/project");
-    println!("  • Preview:     tiny-skia (cached, latest-wins)");
-    if let Some(p) = project {
-        println!("  • Loaded Project: {}", p.display());
+    match &source {
+        Source::Project(_) => {
+            println!("  Rust Motion Studio (Live Edit API + Preview)");
+            println!("=======================================================");
+            println!("  • Web Studio:  {local_url}");
+            println!("  • WebSocket:   ws://localhost:{port}/ws");
+            println!("  • Project API: http://localhost:{port}/api/project");
+            println!("  • Preview:     tiny-skia (cached, latest-wins)");
+            if let Some(p) = project {
+                println!("  • Loaded Project: {}", p.display());
+            }
+        }
+        Source::Scene(path) => {
+            println!("  Rust Motion Studio (3D Scene Preview)");
+            println!("=======================================================");
+            println!("  • Web Studio:  {local_url}");
+            println!("  • Scene API:   http://localhost:{port}/api/scene");
+            println!(
+                "  • 3D scene:    {} (CPU preview, redrawn on every save)",
+                path.display()
+            );
+        }
     }
     println!("=======================================================\n");
 
@@ -357,8 +380,50 @@ pub async fn run_studio(port: u16, open: bool, project: Option<&Path>) -> anyhow
         open_browser(&local_url);
     }
 
+    serve(listener, source).await
+}
+
+/// Serve the studio on `listener` until it fails, as `rust-motion studio` does.
+///
+/// # Errors
+///
+/// Fails before anything is served when `project` cannot be opened (it is missing, cannot be
+/// read, is neither a project nor a 3D scene document, or is an invalid project), and afterwards
+/// when the listener has no address or the server stops.
+pub async fn serve_studio(
+    listener: tokio::net::TcpListener,
+    project: Option<&Path>,
+) -> anyhow::Result<()> {
+    serve(listener, Source::open(project)?).await
+}
+
+async fn serve(listener: tokio::net::TcpListener, source: Source) -> anyhow::Result<()> {
+    let port = listener.local_addr()?.port();
+    let router = match source {
+        Source::Project(session) => {
+            let dist_candidates = [
+                PathBuf::from("apps/studio/dist"),
+                PathBuf::from("apps/studio-web/dist"),
+                PathBuf::from("dist"),
+            ];
+            let dist_dir = dist_candidates
+                .into_iter()
+                .find(|p| p.is_dir() && p.join("index.html").is_file());
+            studio_router(StudioState::new(port, *session), dist_dir.as_deref())
+        }
+        Source::Scene(path) => guarded(scene::routes(&path, port)),
+    };
     axum::serve(listener, router).await?;
     Ok(())
+}
+
+async fn no_scene_handler() -> Response {
+    error_response(
+        StatusCode::NOT_FOUND,
+        "project_mode",
+        "the studio is editing a project; start it with --project <SCENE DOCUMENT> to show a 3D \
+         scene",
+    )
 }
 
 fn error_response(status: StatusCode, code: &str, message: &str) -> Response {
@@ -592,7 +657,7 @@ async fn embedded_studio_html(State(state): State<StudioState>) -> Html<String> 
     </div>
   </main>
   <script>
-    const ws = new WebSocket(`ws://${{location.host}}/ws`);
+    let ws;
     const img = document.getElementById('preview-image');
     const scrubber = document.getElementById('scrubber');
     const counter = document.getElementById('frame-counter');
@@ -601,26 +666,39 @@ async fn embedded_studio_html(State(state): State<StudioState>) -> Html<String> 
     const playBtn = document.getElementById('play-btn');
     let maxFrame = {max_frame};
     let timer = null;
-    ws.onclose = () => {{
-      clearInterval(timer);
-      timer = null;
-      playBtn.textContent = '▶ Play';
-      document.querySelectorAll('button, input').forEach((control) => control.disabled = true);
-      document.getElementById('lost').hidden = false;
-    }};
-    ws.onmessage = (e) => {{
-      const msg = JSON.parse(e.data);
-      if (msg.type === 'frame' && msg.data) {{
-        img.src = 'data:image/png;base64,' + msg.data;
-        counter.textContent = `Frame: ${{msg.frame}} / ${{maxFrame}}`;
-        scrubber.value = msg.frame;
-      }} else if (msg.type === 'project_updated') {{
-        revEl.textContent = `rev ${{msg.revision}}${{msg.dirty ? ' *' : ''}}`;
-        maxFrame = Math.max(0, (msg.project?.settings?.duration || 1) - 1);
-        scrubber.max = maxFrame;
-        projectEl.textContent = JSON.stringify(msg.project, null, 2);
-      }}
-    }};
+    // A studio that is restarted is heard from only over a new socket.
+    function connect() {{
+      ws = new WebSocket(`ws://${{location.host}}/ws`);
+      ws.onopen = () => {{
+        document.querySelectorAll('button, input').forEach((control) => control.disabled = false);
+        document.getElementById('lost').hidden = true;
+      }};
+      ws.onclose = () => {{
+        clearInterval(timer);
+        timer = null;
+        playBtn.textContent = '▶ Play';
+        document.querySelectorAll('button, input').forEach((control) => control.disabled = true);
+        document.getElementById('lost').hidden = false;
+        setTimeout(connect, 1000);
+      }};
+      ws.onmessage = (e) => {{
+        const msg = JSON.parse(e.data);
+        if (msg.type === 'frame' && msg.data) {{
+          img.src = 'data:image/png;base64,' + msg.data;
+          counter.textContent = `Frame: ${{msg.frame}} / ${{maxFrame}}`;
+          scrubber.value = msg.frame;
+        }} else if (msg.type === 'scene') {{
+          // The studio was restarted on a 3D scene document.
+          location.reload();
+        }} else if (msg.type === 'project_updated') {{
+          revEl.textContent = `rev ${{msg.revision}}${{msg.dirty ? ' *' : ''}}`;
+          maxFrame = Math.max(0, (msg.project?.settings?.duration || 1) - 1);
+          scrubber.max = maxFrame;
+          projectEl.textContent = JSON.stringify(msg.project, null, 2);
+        }}
+      }};
+    }}
+    connect();
     scrubber.addEventListener('input', (e) => {{
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({{ type: 'seek', frame: Number(e.target.value) }}));
     }});

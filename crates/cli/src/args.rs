@@ -388,6 +388,13 @@ pub enum Commands {
         command: VectorCommands,
     },
 
+    /// Work with 3D scene documents.
+    #[command(name = "scene3d")]
+    Scene3d {
+        #[command(subcommand)]
+        command: Scene3dCommands,
+    },
+
     /// List compositions available to the native registry.
     ListCompositions,
 
@@ -564,7 +571,7 @@ pub enum Commands {
     /// Verify the local environment, optional Node.js runtime, and hardware encoding capabilities.
     Doctor,
 
-    /// Launch the lightweight web studio in your default browser.
+    /// Launch the web studio: edit a project live, or preview a 3D scene document.
     Studio {
         /// TCP port to bind on.
         #[arg(long, default_value_t = 1420)]
@@ -574,8 +581,9 @@ pub enum Commands {
         #[arg(long, default_value_t = true)]
         open: bool,
 
-        /// Project file (.rust_motion.json) to edit. It must exist; without it the studio
-        /// starts with a default project that cannot be saved.
+        /// Project file (.rust_motion.json) to edit, or 3D scene document (JSON) to preview,
+        /// told apart by what the file holds. It must exist; without it the studio starts with a
+        /// default project that cannot be saved.
         #[arg(long, short)]
         project: Option<PathBuf>,
     },
@@ -593,6 +601,20 @@ pub enum Commands {
         /// Open the preview in the browser.
         #[arg(long)]
         open: bool,
+    },
+}
+
+/// Subcommands of `rust-motion scene3d`.
+#[derive(Subcommand, Debug, Clone, PartialEq)]
+pub enum Scene3dCommands {
+    /// Draw a scene document to a PNG with the CPU renderer.
+    Render {
+        /// Scene document (JSON).
+        scene: PathBuf,
+
+        /// PNG file to write.
+        #[arg(long, short)]
+        output: PathBuf,
     },
 }
 

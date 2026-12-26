@@ -12,6 +12,10 @@ use serde::{Deserialize, Serialize};
 /// Overlap below this many meters on any axis counts as touching, not interpenetrating.
 const CONTACT_TOLERANCE: f32 = 1e-4;
 
+/// The most interpenetrating pairs a report lists. The pairs grow with the square of the number of
+/// nodes, so a report of all of them can take gigabytes.
+const MAX_LISTED_INTERPENETRATIONS: usize = 1000;
+
 const NOTES: [&str; 3] = [
     "bounds are axis-aligned boxes around the transformed mesh vertices",
     "interpenetration compares those boxes, so rotated or concave shapes can report overlap their meshes do not have",
@@ -25,7 +29,8 @@ pub struct InspectReport {
     pub camera: CameraFacts,
     /// One entry per node, in document order.
     pub nodes: Vec<NodeFacts>,
-    /// Pairs of nodes whose bounds overlap by more than 0.1 mm on every axis.
+    /// Pairs of nodes whose bounds overlap by more than 0.1 mm on every axis, in document order.
+    /// Only the first 1000 are listed; when there are more, `notes` says how many there are.
     pub interpenetrations: Vec<Interpenetration>,
     /// Ids of nodes that are not entirely inside the frame.
     pub out_of_frame: Vec<String>,
@@ -185,16 +190,27 @@ pub fn inspect(resolved: &ResolvedScene) -> InspectReport {
     }
 
     let mut interpenetrations = Vec::new();
+    let mut pairs = 0_u64;
     for (i, a) in resolved.nodes.iter().enumerate() {
         for b in &resolved.nodes[i + 1..] {
             if let Some(overlap) = overlap(&a.world_aabb, &b.world_aabb) {
-                interpenetrations.push(Interpenetration {
-                    a: a.id.clone(),
-                    b: b.id.clone(),
-                    overlap: vec_facts(overlap),
-                });
+                pairs += 1;
+                if interpenetrations.len() < MAX_LISTED_INTERPENETRATIONS {
+                    interpenetrations.push(Interpenetration {
+                        a: a.id.clone(),
+                        b: b.id.clone(),
+                        overlap: vec_facts(overlap),
+                    });
+                }
             }
         }
+    }
+    let mut notes: Vec<String> = NOTES.iter().map(|note| (*note).to_string()).collect();
+    if pairs > interpenetrations.len() as u64 {
+        notes.push(format!(
+            "interpenetrations lists only the first {} of {pairs} overlapping pairs",
+            interpenetrations.len()
+        ));
     }
 
     InspectReport {
@@ -217,7 +233,7 @@ pub fn inspect(resolved: &ResolvedScene) -> InspectReport {
         nodes,
         interpenetrations,
         out_of_frame,
-        notes: NOTES.iter().map(|note| (*note).to_string()).collect(),
+        notes,
     }
 }
 

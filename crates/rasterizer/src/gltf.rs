@@ -7,6 +7,7 @@ use crate::mesh3d::{Mat4, Mesh3D, Quat, SkinnedVertex, Vec3};
 use crate::scene::Color;
 use base64::Engine;
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// Result of loading a glTF model.
@@ -194,34 +195,74 @@ struct GltfAnimSamplerDef {
     output: usize,
 }
 
+/// The most bytes of keyframes that the animations of one model may decode to. Channels may read
+/// the same accessor over and over, so the size of the file does not bound this.
+const MAX_KEYFRAME_BYTES: usize = 256 * 1024 * 1024;
+
 /// Load a glTF model from a JSON string, optionally with external/binary buffer data.
+///
+/// The model must be well formed where it is read: finite positions, accessors inside their
+/// buffer views, no URI only on the first buffer (the binary chunk of a GLB), and at most
+/// 256 MiB of decoded animation keyframes.
 pub fn parse_gltf(json_str: &str, bin_buffer: Option<&[u8]>) -> Result<GltfModel, String> {
+    parse(json_str, bin_buffer, Parts::All)
+}
+
+/// What of a model is decoded.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Parts {
+    /// The mesh with its skin, nodes and animations.
+    All,
+    /// The mesh as it stands: what a still picture needs, and nothing that could cost more than
+    /// the file is large.
+    Mesh,
+}
+
+/// The mesh of a `.glb` or `.gltf` file, without its skin, nodes and animations, which are left
+/// empty and are not decoded.
+pub(crate) fn parse_mesh(bytes: &[u8]) -> Result<GltfModel, String> {
+    if bytes.starts_with(b"glTF") {
+        let (json, bin) = glb_chunks(bytes)?;
+        parse(json, bin, Parts::Mesh)
+    } else {
+        let json = std::str::from_utf8(bytes).map_err(|_| "not a glTF file".to_string())?;
+        parse(json, None, Parts::Mesh)
+    }
+}
+
+fn parse(json_str: &str, bin_buffer: Option<&[u8]>, parts: Parts) -> Result<GltfModel, String> {
     let root: GltfRoot =
         serde_json::from_str(json_str).map_err(|e| format!("glTF JSON parse error: {e}"))?;
 
     // Resolve buffers
-    let mut resolved_buffers: Vec<Vec<u8>> = Vec::new();
+    let mut resolved_buffers: Vec<Cow<'_, [u8]>> = Vec::new();
     for (i, buf) in root.buffers.iter().enumerate() {
         if let Some(ref uri) = buf.uri {
             if let Some(base64_data) = uri.strip_prefix("data:application/octet-stream;base64,") {
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(base64_data)
                     .map_err(|e| format!("Base64 decode error in buffer {i}: {e}"))?;
-                resolved_buffers.push(bytes);
+                resolved_buffers.push(Cow::Owned(bytes));
             } else if let Some(base64_data) =
                 uri.strip_prefix("data:application/gltf-buffer;base64,")
             {
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(base64_data)
                     .map_err(|e| format!("Base64 decode error in buffer {i}: {e}"))?;
-                resolved_buffers.push(bytes);
+                resolved_buffers.push(Cow::Owned(bytes));
             } else {
                 return Err(format!(
                     "External file URIs not supported in sandboxed glTF parser: {uri}"
                 ));
             }
+        } else if i > 0 {
+            // As GLB requires. A copy of the chunk for every such buffer would let a small file
+            // take memory without bound.
+            return Err(format!(
+                "Buffer {i} has no URI; only the first buffer may use the binary chunk of a GLB"
+            ));
         } else if let Some(bin) = bin_buffer {
-            resolved_buffers.push(bin.to_vec());
+            resolved_buffers.push(Cow::Borrowed(bin));
         } else {
             return Err(format!(
                 "Buffer {i} has no URI and no binary chunk was provided"
@@ -257,6 +298,17 @@ pub fn parse_gltf(json_str: &str, bin_buffer: Option<&[u8]>) -> Result<GltfModel
             .collect()
     };
 
+    if let Some(index) = faces
+        .iter()
+        .flatten()
+        .find(|&&index| index >= vertices.len())
+    {
+        return Err(format!(
+            "Face index {index} is out of range: the mesh has {} vertices",
+            vertices.len()
+        ));
+    }
+
     // Extract base color
     let mut base_color = Color::rgb(0x3b, 0x82, 0xf6);
     if let Some(mat_idx) = prim.material {
@@ -272,6 +324,25 @@ pub fn parse_gltf(json_str: &str, bin_buffer: Option<&[u8]>) -> Result<GltfModel
                 }
             }
         }
+    }
+
+    let (rest_center, rest_scale) = compute_bounds(&vertices);
+    let name = mesh_def.name.clone().unwrap_or_else(|| "Model3D".into());
+
+    if parts == Parts::Mesh {
+        let mut mesh = Mesh3D::new(vertices, faces);
+        apply_normalization(&mut mesh, rest_center, rest_scale);
+        return Ok(GltfModel {
+            name,
+            mesh,
+            base_color,
+            skinned_vertices: Vec::new(),
+            skin: None,
+            nodes: Vec::new(),
+            animations: Vec::new(),
+            rest_center,
+            rest_scale,
+        });
     }
 
     // Parse JOINTS_0 & WEIGHTS_0
@@ -350,20 +421,19 @@ pub fn parse_gltf(json_str: &str, bin_buffer: Option<&[u8]>) -> Result<GltfModel
     };
 
     // Parse Animations
+    if keyframe_bytes(&root, &resolved_buffers) > MAX_KEYFRAME_BYTES {
+        return Err(format!(
+            "The animations decode to more than {MAX_KEYFRAME_BYTES} bytes of keyframes"
+        ));
+    }
     let mut animations = Vec::new();
     for anim_def in &root.animations {
         let mut channels = Vec::new();
         let mut max_time = 0.0f32;
 
         for ch in &anim_def.channels {
-            let Some(target_node) = ch.target.node else {
+            let Some((target_node, property)) = animated(ch) else {
                 continue;
-            };
-            let property = match ch.target.path.as_str() {
-                "translation" => AnimationProperty::Translation,
-                "rotation" => AnimationProperty::Rotation,
-                "scale" => AnimationProperty::Scale,
-                _ => continue,
             };
 
             let Some(sampler) = anim_def.samplers.get(ch.sampler) else {
@@ -400,13 +470,11 @@ pub fn parse_gltf(json_str: &str, bin_buffer: Option<&[u8]>) -> Result<GltfModel
         });
     }
 
-    let (rest_center, rest_scale) = compute_bounds(&vertices);
-
     let mut mesh = Mesh3D::new(vertices, faces);
     apply_normalization(&mut mesh, rest_center, rest_scale);
 
     Ok(GltfModel {
-        name: mesh_def.name.clone().unwrap_or_else(|| "Model3D".into()),
+        name,
         mesh,
         base_color,
         skinned_vertices,
@@ -599,8 +667,60 @@ impl GltfModel {
     }
 }
 
+/// The node and the property that a channel animates; `None` for a channel that is not decoded,
+/// such as one of morph target weights.
+fn animated(channel: &GltfAnimChannelDef) -> Option<(usize, AnimationProperty)> {
+    let property = match channel.target.path.as_str() {
+        "translation" => AnimationProperty::Translation,
+        "rotation" => AnimationProperty::Rotation,
+        "scale" => AnimationProperty::Scale,
+        _ => return None,
+    };
+    Some((channel.target.node?, property))
+}
+
+/// The bytes that the channels of all the animations would decode to. It is worked out from the
+/// accessor counts before any channel is read, so that neither the memory nor the time it takes to
+/// refuse a model grows with them, and a channel that turns out to be broken costs like any other.
+fn keyframe_bytes(root: &GltfRoot, buffers: &[Cow<'_, [u8]>]) -> usize {
+    // A keyframe takes at least four bytes of a buffer, so no accessor that can be read holds
+    // more of them than this. One that claims more is broken, and its channel is left out.
+    let most = buffers.iter().map(|buffer| buffer.len()).max().unwrap_or(0) / 4;
+    let count = |index: usize| {
+        root.accessors
+            .get(index)
+            .map_or(0, |accessor| accessor.count.min(most))
+    };
+    let channel_bytes = |animation: &GltfAnimationDef, channel: &GltfAnimChannelDef| {
+        animation
+            .samplers
+            .get(channel.sampler)
+            .map_or(0, |sampler| {
+                let times = count(sampler.input).saturating_mul(std::mem::size_of::<f32>());
+                let values = count(sampler.output).saturating_mul(std::mem::size_of::<[f32; 4]>());
+                times.saturating_add(values)
+            })
+    };
+    root.animations
+        .iter()
+        .flat_map(|animation| {
+            animation
+                .channels
+                .iter()
+                .filter(|channel| animated(channel).is_some())
+                .map(move |channel| channel_bytes(animation, channel))
+        })
+        .fold(0, usize::saturating_add)
+}
+
 /// Load a binary `.glb` model from raw bytes.
 pub fn parse_glb(bytes: &[u8]) -> Result<GltfModel, String> {
+    let (json, bin) = glb_chunks(bytes)?;
+    parse_gltf(json, bin)
+}
+
+/// The JSON chunk of a GLB, and its binary chunk if it has one.
+fn glb_chunks(bytes: &[u8]) -> Result<(&str, Option<&[u8]>), String> {
     if bytes.len() < 12 {
         return Err("Invalid GLB: file too short".into());
     }
@@ -646,12 +766,45 @@ pub fn parse_glb(bytes: &[u8]) -> Result<GltfModel, String> {
     }
 
     let json = json_str.ok_or_else(|| "GLB contains no JSON chunk".to_string())?;
-    parse_gltf(json, bin_chunk)
+    Ok((json, bin_chunk))
+}
+
+/// Where the accessor's data starts, once its buffer view and the buffer are known to hold all of
+/// it.
+///
+/// The count and the offsets come from the file, so nothing is indexed or
+/// allocated with them before this check.
+fn accessor_start(
+    buf: &[u8],
+    view: &GltfBufferView,
+    accessor: &GltfAccessor,
+    item_size: usize,
+    what: &str,
+) -> Result<usize, String> {
+    let start = view.byte_offset.checked_add(accessor.byte_offset);
+    let length = accessor.count.checked_mul(item_size);
+    // Past its view lie bytes that belong to something else.
+    let end_in_view = length.and_then(|length| accessor.byte_offset.checked_add(length));
+    if end_in_view.is_none_or(|end| end > view.byte_length) {
+        return Err(format!(
+            "Buffer overrun reading {what}: the accessor runs past its bufferView"
+        ));
+    }
+    match (start, length) {
+        (Some(start), Some(length))
+            if start
+                .checked_add(length)
+                .is_some_and(|end| end <= buf.len()) =>
+        {
+            Ok(start)
+        }
+        _ => Err(format!("Buffer overrun reading {what}")),
+    }
 }
 
 fn read_vec3_accessor(
     root: &GltfRoot,
-    buffers: &[Vec<u8>],
+    buffers: &[Cow<'_, [u8]>],
     accessor_idx: usize,
 ) -> Result<Vec<Vec3>, String> {
     let accessor = root
@@ -675,13 +828,8 @@ fn read_vec3_accessor(
         .get(bv.buffer)
         .ok_or_else(|| format!("Invalid buffer index {}", bv.buffer))?;
 
-    let start = bv.byte_offset + accessor.byte_offset;
     let float_bytes = 12;
-    let total_bytes = accessor.count * float_bytes;
-
-    if start + total_bytes > buf.len() {
-        return Err("Buffer overrun reading VEC3 positions".into());
-    }
+    let start = accessor_start(buf, bv, accessor, float_bytes, "VEC3 positions")?;
 
     let mut vertices = Vec::with_capacity(accessor.count);
     for i in 0..accessor.count {
@@ -689,6 +837,9 @@ fn read_vec3_accessor(
         let x = f32::from_le_bytes(buf[o..o + 4].try_into().unwrap());
         let y = f32::from_le_bytes(buf[o + 4..o + 8].try_into().unwrap());
         let z = f32::from_le_bytes(buf[o + 8..o + 12].try_into().unwrap());
+        if !(x.is_finite() && y.is_finite() && z.is_finite()) {
+            return Err(format!("POSITION of vertex {i} is not a finite number"));
+        }
         vertices.push(Vec3::new(x, y, z));
     }
 
@@ -697,7 +848,7 @@ fn read_vec3_accessor(
 
 fn read_mat4_accessor(
     root: &GltfRoot,
-    buffers: &[Vec<u8>],
+    buffers: &[Cow<'_, [u8]>],
     accessor_idx: usize,
 ) -> Result<Vec<Mat4>, String> {
     let accessor = root
@@ -717,11 +868,8 @@ fn read_mat4_accessor(
         .get(bv.buffer)
         .ok_or_else(|| format!("Invalid buffer index {}", bv.buffer))?;
 
-    let start = bv.byte_offset + accessor.byte_offset;
     let matrix_bytes = 64; // 16 * 4
-    if start + accessor.count * matrix_bytes > buf.len() {
-        return Err("Buffer overrun reading MAT4".into());
-    }
+    let start = accessor_start(buf, bv, accessor, matrix_bytes, "MAT4")?;
 
     let mut matrices = Vec::with_capacity(accessor.count);
     for i in 0..accessor.count {
@@ -739,7 +887,7 @@ fn read_mat4_accessor(
 
 fn read_vec4_u16_accessor(
     root: &GltfRoot,
-    buffers: &[Vec<u8>],
+    buffers: &[Cow<'_, [u8]>],
     accessor_idx: usize,
 ) -> Result<Vec<[u16; 4]>, String> {
     let accessor = root
@@ -759,15 +907,12 @@ fn read_vec4_u16_accessor(
         .get(bv.buffer)
         .ok_or_else(|| format!("Invalid buffer index {}", bv.buffer))?;
 
-    let start = bv.byte_offset + accessor.byte_offset;
-    let mut out = Vec::with_capacity(accessor.count);
+    let mut out = Vec::new();
 
     match accessor.component_type {
         5121 => {
             let item_size = 4;
-            if start + accessor.count * item_size > buf.len() {
-                return Err("Buffer overrun reading u8 JOINTS_0".into());
-            }
+            let start = accessor_start(buf, bv, accessor, item_size, "u8 JOINTS_0")?;
             for i in 0..accessor.count {
                 let o = start + i * item_size;
                 out.push([
@@ -780,9 +925,7 @@ fn read_vec4_u16_accessor(
         }
         5123 => {
             let item_size = 8;
-            if start + accessor.count * item_size > buf.len() {
-                return Err("Buffer overrun reading u16 JOINTS_0".into());
-            }
+            let start = accessor_start(buf, bv, accessor, item_size, "u16 JOINTS_0")?;
             for i in 0..accessor.count {
                 let o = start + i * item_size;
                 out.push([
@@ -801,7 +944,7 @@ fn read_vec4_u16_accessor(
 
 fn read_vec4_f32_accessor(
     root: &GltfRoot,
-    buffers: &[Vec<u8>],
+    buffers: &[Cow<'_, [u8]>],
     accessor_idx: usize,
 ) -> Result<Vec<[f32; 4]>, String> {
     let accessor = root
@@ -821,15 +964,12 @@ fn read_vec4_f32_accessor(
         .get(bv.buffer)
         .ok_or_else(|| format!("Invalid buffer index {}", bv.buffer))?;
 
-    let start = bv.byte_offset + accessor.byte_offset;
-    let mut out = Vec::with_capacity(accessor.count);
+    let mut out = Vec::new();
 
     match accessor.component_type {
         5126 => {
             let item_size = 16;
-            if start + accessor.count * item_size > buf.len() {
-                return Err("Buffer overrun reading f32 WEIGHTS_0".into());
-            }
+            let start = accessor_start(buf, bv, accessor, item_size, "f32 WEIGHTS_0")?;
             for i in 0..accessor.count {
                 let o = start + i * item_size;
                 out.push([
@@ -842,9 +982,7 @@ fn read_vec4_f32_accessor(
         }
         5121 => {
             let item_size = 4;
-            if start + accessor.count * item_size > buf.len() {
-                return Err("Buffer overrun reading u8 WEIGHTS_0".into());
-            }
+            let start = accessor_start(buf, bv, accessor, item_size, "u8 WEIGHTS_0")?;
             for i in 0..accessor.count {
                 let o = start + i * item_size;
                 out.push([
@@ -863,7 +1001,7 @@ fn read_vec4_f32_accessor(
 
 fn read_f32_accessor(
     root: &GltfRoot,
-    buffers: &[Vec<u8>],
+    buffers: &[Cow<'_, [u8]>],
     accessor_idx: usize,
 ) -> Result<Vec<f32>, String> {
     let accessor = root
@@ -883,11 +1021,8 @@ fn read_f32_accessor(
         .get(bv.buffer)
         .ok_or_else(|| format!("Invalid buffer index {}", bv.buffer))?;
 
-    let start = bv.byte_offset + accessor.byte_offset;
     let item_size = 4;
-    if start + accessor.count * item_size > buf.len() {
-        return Err("Buffer overrun reading f32 timeline".into());
-    }
+    let start = accessor_start(buf, bv, accessor, item_size, "f32 timeline")?;
 
     let mut out = Vec::with_capacity(accessor.count);
     for i in 0..accessor.count {
@@ -900,7 +1035,7 @@ fn read_f32_accessor(
 
 fn read_anim_values_accessor(
     root: &GltfRoot,
-    buffers: &[Vec<u8>],
+    buffers: &[Cow<'_, [u8]>],
     accessor_idx: usize,
     property: AnimationProperty,
 ) -> Result<Vec<[f32; 4]>, String> {
@@ -921,15 +1056,12 @@ fn read_anim_values_accessor(
         .get(bv.buffer)
         .ok_or_else(|| format!("Invalid buffer index {}", bv.buffer))?;
 
-    let start = bv.byte_offset + accessor.byte_offset;
-    let mut out = Vec::with_capacity(accessor.count);
+    let mut out = Vec::new();
 
     match property {
         AnimationProperty::Rotation => {
             let item_size = 16;
-            if start + accessor.count * item_size > buf.len() {
-                return Err("Buffer overrun reading rotation values".into());
-            }
+            let start = accessor_start(buf, bv, accessor, item_size, "rotation values")?;
             for i in 0..accessor.count {
                 let o = start + i * item_size;
                 out.push([
@@ -942,9 +1074,7 @@ fn read_anim_values_accessor(
         }
         AnimationProperty::Translation | AnimationProperty::Scale => {
             let item_size = 12;
-            if start + accessor.count * item_size > buf.len() {
-                return Err("Buffer overrun reading translation/scale values".into());
-            }
+            let start = accessor_start(buf, bv, accessor, item_size, "translation/scale values")?;
             for i in 0..accessor.count {
                 let o = start + i * item_size;
                 out.push([
@@ -962,7 +1092,7 @@ fn read_anim_values_accessor(
 
 fn read_indices_accessor(
     root: &GltfRoot,
-    buffers: &[Vec<u8>],
+    buffers: &[Cow<'_, [u8]>],
     accessor_idx: usize,
 ) -> Result<Vec<Vec<usize>>, String> {
     let accessor = root
@@ -982,15 +1112,12 @@ fn read_indices_accessor(
         .get(bv.buffer)
         .ok_or_else(|| format!("Invalid buffer index {}", bv.buffer))?;
 
-    let start = bv.byte_offset + accessor.byte_offset;
-    let mut flat_indices = Vec::with_capacity(accessor.count);
+    let mut flat_indices = Vec::new();
 
     match accessor.component_type {
         5123 => {
             let item_size = 2;
-            if start + accessor.count * item_size > buf.len() {
-                return Err("Buffer overrun reading u16 indices".into());
-            }
+            let start = accessor_start(buf, bv, accessor, item_size, "u16 indices")?;
             for i in 0..accessor.count {
                 let o = start + i * item_size;
                 let idx = u16::from_le_bytes(buf[o..o + 2].try_into().unwrap());
@@ -999,9 +1126,7 @@ fn read_indices_accessor(
         }
         5125 => {
             let item_size = 4;
-            if start + accessor.count * item_size > buf.len() {
-                return Err("Buffer overrun reading u32 indices".into());
-            }
+            let start = accessor_start(buf, bv, accessor, item_size, "u32 indices")?;
             for i in 0..accessor.count {
                 let o = start + i * item_size;
                 let idx = u32::from_le_bytes(buf[o..o + 4].try_into().unwrap());
@@ -1099,6 +1224,212 @@ mod tests {
         assert_eq!(model.mesh.vertices.len(), 3);
         assert_eq!(model.mesh.faces.len(), 1);
         assert_eq!(model.mesh.faces[0], vec![0, 1, 2]);
+    }
+
+    /// A one-triangle model whose index buffer holds `indices` and claims `count` of them.
+    fn indexed_triangle(indices: [u16; 3], position_count: u64, index_count: u64) -> String {
+        let mut bin = Vec::new();
+        for value in [-1.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            bin.extend_from_slice(&value.to_le_bytes());
+        }
+        for index in indices {
+            bin.extend_from_slice(&index.to_le_bytes());
+        }
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bin);
+        format!(
+            r#"{{
+                "asset": {{ "version": "2.0" }},
+                "buffers": [{{ "byteLength": {}, "uri": "data:application/octet-stream;base64,{b64}" }}],
+                "bufferViews": [
+                    {{ "buffer": 0, "byteOffset": 0, "byteLength": 36 }},
+                    {{ "buffer": 0, "byteOffset": 36, "byteLength": 6 }}
+                ],
+                "accessors": [
+                    {{ "bufferView": 0, "componentType": 5126, "count": {position_count}, "type": "VEC3" }},
+                    {{ "bufferView": 1, "componentType": 5123, "count": {index_count}, "type": "SCALAR" }}
+                ],
+                "meshes": [{{ "primitives": [{{ "attributes": {{ "POSITION": 0 }}, "indices": 1 }}] }}]
+            }}"#,
+            bin.len()
+        )
+    }
+
+    #[test]
+    fn a_face_that_points_past_the_vertices_is_an_error() {
+        assert!(parse_gltf(&indexed_triangle([0, 1, 2], 3, 3), None).is_ok());
+
+        let error = parse_gltf(&indexed_triangle([0, 1, 3], 3, 3), None).unwrap_err();
+
+        assert!(error.contains("index 3"), "{error}");
+    }
+
+    #[test]
+    fn an_index_count_far_past_the_buffer_is_an_error() {
+        let json = indexed_triangle([0, 1, 2], 3, 1_000_000_000_000_000);
+
+        let error = parse_gltf(&json, None).unwrap_err();
+
+        assert!(error.contains("overrun"), "{error}");
+    }
+
+    #[test]
+    fn a_count_whose_byte_length_overflows_is_an_error() {
+        let json = indexed_triangle([0, 1, 2], u64::MAX / 2, 3);
+
+        let error = parse_gltf(&json, None).unwrap_err();
+
+        assert!(error.contains("overrun"), "{error}");
+    }
+
+    /// A GLB with one JSON chunk and one binary chunk.
+    fn glb(json: &serde_json::Value, bin: &[u8]) -> Vec<u8> {
+        let mut json = json.to_string().into_bytes();
+        json.resize(json.len().next_multiple_of(4), b' ');
+        let mut bin = bin.to_vec();
+        bin.resize(bin.len().next_multiple_of(4), 0);
+        let length = |length: usize| u32::try_from(length).expect("small").to_le_bytes();
+
+        let mut file = b"glTF".to_vec();
+        file.extend_from_slice(&2u32.to_le_bytes());
+        file.extend_from_slice(&length(12 + 8 + json.len() + 8 + bin.len()));
+        file.extend_from_slice(&length(json.len()));
+        file.extend_from_slice(b"JSON");
+        file.extend_from_slice(&json);
+        file.extend_from_slice(&length(bin.len()));
+        file.extend_from_slice(b"BIN\0");
+        file.extend_from_slice(&bin);
+        file
+    }
+
+    fn floats(values: &[f32]) -> Vec<u8> {
+        values
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect()
+    }
+
+    const TRIANGLE: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+
+    /// The JSON of a triangle whose positions are the first 36 bytes of the binary chunk.
+    fn triangle_json() -> serde_json::Value {
+        serde_json::json!({
+            "asset": { "version": "2.0" },
+            "buffers": [{}],
+            "bufferViews": [{ "buffer": 0, "byteLength": 36 }],
+            "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
+            "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+        })
+    }
+
+    /// The error of a model that must not load. A model that does load is not printed: it can be
+    /// very large.
+    fn refusal(file: &[u8]) -> String {
+        match parse_glb(file) {
+            Ok(_) => panic!("the model was accepted"),
+            Err(error) => error,
+        }
+    }
+
+    #[test]
+    fn only_the_first_buffer_may_use_the_binary_chunk() {
+        let mut json = triangle_json();
+        assert!(parse_glb(&glb(&json, &floats(&TRIANGLE))).is_ok());
+
+        // Every such buffer would be another copy of the chunk.
+        json["buffers"] = serde_json::json!([{}, {}]);
+        let error = refusal(&glb(&json, &floats(&TRIANGLE)));
+
+        assert!(error.contains("Buffer 1"), "{error}");
+    }
+
+    #[test]
+    fn an_accessor_that_runs_past_its_buffer_view_is_an_error() {
+        // The buffer goes on, with bytes that belong to something else.
+        let bin = floats(&[TRIANGLE, [50.0; 9]].concat());
+        let too_long = |field: &str, value: u32| {
+            let mut json = triangle_json();
+            json["accessors"][0][field] = value.into();
+            refusal(&glb(&json, &bin))
+        };
+
+        for error in [too_long("count", 6), too_long("byteOffset", 12)] {
+            assert!(error.contains("bufferView"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_position_that_is_not_a_finite_number_is_an_error() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut positions = TRIANGLE;
+            positions[3] = bad;
+
+            let error = refusal(&glb(&triangle_json(), &floats(&positions)));
+
+            assert!(error.contains("finite"), "{bad}: {error}");
+        }
+    }
+
+    /// A 2 MB model whose `channels` read the same 100,000 keys, from the values of the accessor
+    /// `output`: accessor 2 holds them all, accessor 3 claims twice as many as there are.
+    fn channels_of_the_same_keys(channels: usize, output: usize, path: &str) -> Vec<u8> {
+        const KEYS: usize = 100_000;
+        let mut bin = floats(&TRIANGLE);
+        bin.resize(36 + KEYS * 16, 0);
+        let mut json = triangle_json();
+        json["bufferViews"] = serde_json::json!([
+            { "buffer": 0, "byteLength": 36 },
+            { "buffer": 0, "byteOffset": 36, "byteLength": KEYS * 16 }
+        ]);
+        json["accessors"] = serde_json::json!([
+            { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" },
+            { "bufferView": 1, "componentType": 5126, "count": KEYS, "type": "SCALAR" },
+            { "bufferView": 1, "componentType": 5126, "count": KEYS, "type": "VEC4" },
+            { "bufferView": 1, "componentType": 5126, "count": KEYS * 2, "type": "VEC4" }
+        ]);
+        json["nodes"] = serde_json::json!([{}]);
+        let channel = serde_json::json!({ "sampler": 0, "target": { "node": 0, "path": path } });
+        json["animations"] = serde_json::json!([{
+            "samplers": [{ "input": 1, "output": output }],
+            "channels": vec![channel; channels]
+        }]);
+        glb(&json, &bin)
+    }
+
+    #[test]
+    fn keyframes_decoded_over_and_over_are_refused() {
+        // 280 MB once decoded.
+        let error = refusal(&channels_of_the_same_keys(140, 2, "rotation"));
+
+        assert!(error.contains("keyframe"), "{error}");
+    }
+
+    #[test]
+    fn keyframes_of_a_channel_that_is_then_dropped_count_too() {
+        // The values cannot be read, so the channel would be left out, but only after its key
+        // times had been decoded: 280 MB of them over 700 channels.
+        let error = refusal(&channels_of_the_same_keys(700, 3, "rotation"));
+
+        assert!(error.contains("keyframe"), "{error}");
+    }
+
+    #[test]
+    fn keyframes_of_channels_that_are_not_decoded_do_not_count() {
+        // Morph target weights are not played, however many keys they have.
+        let file = channels_of_the_same_keys(700, 2, "weights");
+
+        let model = parse_glb(&file).expect("the model");
+
+        assert!(model.animations[0].channels.is_empty());
+    }
+
+    #[test]
+    fn a_still_mesh_does_not_decode_the_animations() {
+        let file = channels_of_the_same_keys(140, 2, "rotation");
+
+        // Decoding them would be refused, as above.
+        let mesh = crate::scene3d::document::gltf_mesh_from_bytes(&file).expect("the mesh");
+
+        assert_eq!(mesh.vertices.len(), 3);
     }
 
     #[test]

@@ -186,6 +186,8 @@ impl Scene3DCamera {
 
     /// Projects a 3D world coordinate to 2D pixel coordinates and camera depth.
     /// Returns `(pixel_x, pixel_y, depth)` where pixel coords are `[0, screen_w]` and `[0, screen_h]`.
+    /// Returns `None` for a point outside the clip planes, and for one with no finite place on the
+    /// screen, such as a point with a NaN or infinite coordinate.
     pub fn project_point(
         &self,
         point: Vec3,
@@ -210,7 +212,8 @@ impl Scene3DCamera {
         let screen_x = (ndc.x * 0.5 + 0.5) * screen_w;
         let screen_y = (-ndc.y * 0.5 + 0.5) * screen_h;
 
-        Some((screen_x, screen_y, cam_depth))
+        // The rasterizers panic on a path through a point that is not a number.
+        (screen_x.is_finite() && screen_y.is_finite()).then_some((screen_x, screen_y, cam_depth))
     }
 
     /// Converts to the After Effects compatible `Camera3D`.

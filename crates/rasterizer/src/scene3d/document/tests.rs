@@ -556,6 +556,157 @@ fn gltf_assets_keep_their_authored_size() {
     ));
 }
 
+#[test]
+fn a_model_cache_decodes_a_file_once_under_any_name() {
+    let folder = tempfile::tempdir().expect("folder");
+    let at = |name: &str| folder.path().join(name);
+    // A glTF of one triangle.
+    let bin: Vec<u8> = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    let gltf = json!({
+        "asset": { "version": "2.0" },
+        "buffers": [{ "byteLength": bin.len(), "uri": format!(
+            "data:application/octet-stream;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&bin)
+        )}],
+        "bufferViews": [{ "buffer": 0, "byteLength": bin.len() }],
+        "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
+        "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+    })
+    .to_string();
+    for name in ["m.gltf", "other.gltf"] {
+        std::fs::write(at(name), &gltf).expect("write");
+    }
+    let mut models = ModelCache::default();
+    let first = models.read(&at("m.gltf")).expect("reads");
+
+    let mut names = vec!["m.gltf", "./m.gltf"];
+    #[cfg(unix)]
+    {
+        std::fs::hard_link(at("m.gltf"), at("linked.gltf")).expect("link");
+        names.push("linked.gltf");
+    }
+    // Another case of the letters, where the file system takes it.
+    if at("M.GLTF").exists() {
+        names.push("M.GLTF");
+    }
+    for name in names {
+        let again = models.read(&at(name)).expect("reads");
+        assert!(Arc::ptr_eq(&first, &again), "{name}");
+    }
+    let other = models.read(&at("other.gltf")).expect("reads");
+    assert!(!Arc::ptr_eq(&first, &other), "each file is its own model");
+}
+
+fn picture_of(value: serde_json::Value, max_side: Option<u32>) -> (Picture, image::RgbaImage) {
+    let picture = render_png(&resolved(&doc(value)), max_side).expect("renders");
+    let decoded = image::load_from_memory(&picture.png)
+        .expect("a PNG")
+        .to_rgba8();
+    assert_eq!(decoded.dimensions(), (picture.width, picture.height));
+    (picture, decoded)
+}
+
+#[test]
+fn render_png_uses_the_viewport_and_draws_the_nodes() {
+    let (picture, image) = picture_of(
+        json!({
+            "viewport": { "width": 320, "height": 180 },
+            "background": "#102030",
+            "nodes": [ { "id": "block", "shape": { "type": "box", "size": [1.0, 1.0, 1.0] },
+                         "material": { "color": "#ff0000" } } ]
+        }),
+        None,
+    );
+    assert_eq!((picture.width, picture.height), (320, 180));
+    assert_eq!(image.get_pixel(0, 0).0, [16, 32, 48, 255]);
+    let [r, g, b, _] = image.get_pixel(160, 90).0;
+    assert!(
+        u32::from(r) > 2 * u32::from(g) && u32::from(r) > 2 * u32::from(b),
+        "centre pixel is not the red box: {r},{g},{b}"
+    );
+}
+
+#[test]
+fn render_png_shrinks_the_longer_side_to_max_side() {
+    let scene = |width: u32, height: u32| {
+        json!({
+            "viewport": { "width": width, "height": height },
+            "nodes": [ { "id": "block", "shape": { "type": "box", "size": [1.0, 1.0, 1.0] } } ]
+        })
+    };
+    let size = |value, max_side| {
+        let (picture, _) = picture_of(value, max_side);
+        (picture.width, picture.height)
+    };
+    assert_eq!(size(scene(1600, 900), Some(320)), (320, 180));
+    assert_eq!(size(scene(900, 1600), Some(320)), (180, 320));
+    assert_eq!(size(scene(1600, 900), Some(4000)), (1600, 900));
+}
+
+#[test]
+fn a_set_path_deeper_than_any_field_is_refused() {
+    let document = doc(cup_table_lamp());
+    // Nesting a value this deep overflows the stack, which no handler can catch.
+    let op = PatchOp::Set {
+        id: "cup".into(),
+        path: "a.".repeat(100_000) + "x",
+        value: json!(1),
+    };
+
+    let error = apply_patch(&document, &[op], &mut no_assets).expect_err("too deep");
+
+    assert_eq!(error.error.code(), "invalid_value");
+    assert!(error.to_string().len() < 200, "the path is not echoed");
+}
+
+/// `count` boxes of one metre, all in the same place.
+fn pile(count: usize) -> InspectReport {
+    let nodes: Vec<_> = (0..count)
+        .map(|i| json!({ "id": format!("n{i}"), "shape": { "type": "box", "size": [1.0, 1.0, 1.0] } }))
+        .collect();
+    inspect(&resolved(&doc(json!({ "nodes": nodes }))))
+}
+
+#[test]
+fn a_long_list_of_interpenetrations_is_cut_and_counted() {
+    // 45 boxes make 990 pairs, which are all listed.
+    let whole = pile(45);
+    assert_eq!(whole.interpenetrations.len(), 990);
+    assert!(!whole.notes.iter().any(|note| note.contains("990")));
+
+    // 60 boxes make 1,770.
+    let cut = pile(60);
+    assert_eq!(cut.interpenetrations.len(), 1000);
+    let first = &cut.interpenetrations[0];
+    assert_eq!((first.a.as_str(), first.b.as_str()), ("n0", "n1"));
+    assert!(
+        cut.notes.iter().any(|note| note.contains("1770")),
+        "{:?}",
+        cut.notes
+    );
+}
+
+#[test]
+fn a_long_node_id_is_refused_without_being_repeated() {
+    let scene = |id: &str| json!({ "nodes": [{ "id": id, "shape": { "type": "box", "size": [1.0, 1.0, 1.0] } }] });
+    // The limit counts bytes.
+    for id in ["x".repeat(256), "\u{e9}".repeat(128)] {
+        resolved(&doc(scene(&id)));
+    }
+
+    for id in ["x".repeat(257), "\u{e9}".repeat(129), " ".repeat(100_000)] {
+        let error = error_of(scene(&id));
+
+        assert_eq!(error.code(), "invalid_id");
+        let message = error.to_string();
+        assert!(message.contains("256"), "{message}");
+        assert!(message.len() < 200, "the id is repeated whole");
+    }
+}
+
 /// A renderer that draws whole faces from back to front paints the floor over the cup: the
 /// floor's triangles are nearer on average than a cup by its far edge.
 #[test]

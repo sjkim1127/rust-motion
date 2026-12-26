@@ -6,13 +6,13 @@ the table" instead of computing coordinates and projections.
 
 This is the first slice of [#249](https://github.com/rust-motion/rust-motion/issues/249). The Rust API
 is `rust_motion_rasterizer::scene3d::document`, and the MCP server exposes it as `scene3d_create`,
-`scene3d_apply` and `scene3d_inspect`.
+`scene3d_apply`, `scene3d_inspect` and `scene3d_render`.
 
 ## Conventions
 
 - World units are meters. +Y is up, and the scene is right-handed.
 - The `front` view looks from +Z toward -Z. Primitives are centered on their own origin.
-- Nodes form a flat list, and every node has a unique `id`.
+- Nodes form a flat list, and every node has a unique `id` of at most 256 bytes.
 - Relations and camera targets refer to nodes by `id`.
 - Unknown fields are rejected, so a typo is an error, not a silently ignored field.
 
@@ -51,8 +51,24 @@ The only numbers here are sizes, the 10 cm gap and the 10% margin. No object has
 | `nodes[].scale` | A number or `[x, y, z]`, applied on top of the shape's dimensions. |
 | `nodes[].place` | A relation to another node. See below. |
 
-A `gltf` path is read in the file's own units; glTF uses meters. Through MCP, the path must lie
-inside the server's media root.
+### Model files
+
+A `gltf` shape names a `.glb` file or a self-contained `.gltf` file, read in its own units (glTF
+uses meters).
+
+The path is relative to the scene file's folder, or through MCP to the server's media root. An
+absolute path is accepted when it names something inside that folder, however the folder is written
+in it, such as through `/tmp` for `/private/tmp` on macOS. On Windows it must start on the drive or
+network share of that folder, as the folder is given or as it resolves: one that reaches the folder
+from another, such as through `subst` or a mapped drive, is refused without being looked up. `.`
+and `..` are worked out from the text of the path, so `..` after a symlink leads back to the folder
+that holds the link, not to the parent of the link's target. A relative path that climbs out of the
+folder is refused from its text alone, before anything on disk is looked up for it. Every other
+path that leads outside is refused in the same words whether or not anything is there.
+
+The file must be a regular file of at most 256 MiB. Its `POSITION` values must be finite numbers,
+every accessor must lie inside its `bufferView`, and only the first buffer of a GLB may leave out
+its `uri`. Animations and skins are not read.
 
 ## Relations
 
@@ -74,8 +90,8 @@ Requests that cannot be resolved fail with a typed error and never fall back to 
 | `empty_bounds` | A relation or framing target has no geometry. |
 | `conflicting_placement` | A node sets both `position` and `place`. |
 | `invalid_value` | A value is out of range, a color cannot be parsed, or the camera is set both ways. |
-| `invalid_id` | An id is empty or duplicated. |
-| `asset` | A glTF file cannot be read, lies outside the media root, or does not decode. |
+| `invalid_id` | An id is empty, duplicated or longer than 256 bytes. |
+| `asset` | A glTF file cannot be read, lies outside the scene's folder or the media root, is not a regular file, or does not decode. |
 | `parse` | The JSON does not match the schema. |
 | `unsupported_version` | The document's `version` is not `1`. |
 
@@ -90,7 +106,7 @@ Requests that cannot be resolved fail with a typed error and never fall back to 
   - frame coverage
   - `in_frame` (`full`, `partial` or `none`), and whether the frame edge or the near or far plane clips it
 - **`out_of_frame`:** the ids that are not entirely in frame.
-- **`interpenetrations`:** pairs whose bounds overlap by more than 0.1 mm on every axis. Bounds that only touch, like a cup resting on a table, are not reported.
+- **`interpenetrations`:** pairs whose bounds overlap by more than 0.1 mm on every axis. Bounds that only touch, like a cup resting on a table, are not reported. Only the first 1000 pairs, in document order, are listed; when there are more, `notes` gives the total.
 
 Numbers are rounded: meters to 0.01 mm, pixels to 0.01 px, fractions to 1e-4. Reports therefore
 compare equal across platforms. A golden report is checked in at
@@ -112,7 +128,7 @@ operation is named by its index, and the document stays unchanged.
 |---|---|
 | `{"op": "add", "node": {...}}` | Add a node with a new id. |
 | `{"op": "remove", "id": "lamp"}` | Remove a node and drop it from the framing targets. Nodes placed against it must be re-placed in the same patch. |
-| `{"op": "set", "id": "cup", "path": "material.color", "value": "#2980b9"}` | Replace one field by its dotted path. `null` clears an optional field, such as `place`. Ids cannot be changed. |
+| `{"op": "set", "id": "cup", "path": "material.color", "value": "#2980b9"}` | Replace one field by its dotted path, of at most 8 segments. `null` clears an optional field, such as `place`. Ids cannot be changed. |
 | `{"op": "place", "id": "cup", "on": "shelf", "offset": [0.1, 0]}` | Rest a node on another. This clears its `position`. |
 | `{"op": "next_to", "id": "lamp", "target": "table", "side": "right", "gap": 0.2}` | Stand a node beside another. This clears its `position`. |
 | `{"op": "frame_camera", "targets": [...], "margin": 0.1, "view": "front"}` | Frame nodes. |
@@ -123,10 +139,56 @@ removed (`removed`).
 
 ## Rendering
 
-`ResolvedScene::scene` is an ordinary `Scene3D`. Render it with `render_scene3d_software`, or put it on
-a composition with `Scene3DEmitter::from_scene`. The MCP server does not render 3D scenes to images
-and does not place them on the timeline yet. [3D scene rendering](scene3d-rendering.md) describes
-what the renderer draws and its limits.
+There are three ways to see a document. All of them use the CPU reference rasterizer described in
+[3D scene rendering](scene3d-rendering.md).
+
+| How | What you get |
+|---|---|
+| `rust-motion scene3d render scene.json -o scene.png` | one PNG at the viewport size |
+| `rust-motion studio --project scene.json` | a browser page that follows the file |
+| MCP tool `scene3d_render` | the picture in the tool result |
+
+In Rust, `render_png(&resolved, None)` returns the PNG. `ResolvedScene::scene` is an ordinary
+`Scene3D`, so you can also draw it with `render_scene3d_software`, or put it on a composition with
+`Scene3DEmitter::from_scene`. Scene documents are not placed on the MCP timeline yet.
+
+### Live preview
+
+```bash
+rust-motion studio --project scene.json
+```
+
+The studio takes a `--project` file for a scene document by what it holds, not by its name: it has at
+least one of the top-level keys `viewport`, `background`, `camera`, `lights` and `nodes`, and none of
+a project's, such as `composition` or `settings`. It does not start on a file that is missing or is
+not a JSON object. It opens `http://localhost:1420`, and the picture changes when you save the file.
+When the file cannot be drawn, even because it stopped being JSON, the page keeps the last good
+picture and shows the error over it. A model file that appears or changes is drawn too. The picture is
+at most 1920 pixels on its longer side.
+
+The studio listens on `127.0.0.1` and refuses what a web page from elsewhere could send (see
+[the trust model](cli.md#trust-model)), so other web pages cannot read your scene. A program can read
+the same state, and [the CLI guide](cli.md#scene-mode) describes the WebSocket:
+
+| Request | Answer |
+|---|---|
+| `GET /api/scene` | `{revision, error, width, height, has_frame}`; `revision` grows with every change |
+| `GET /api/scene/frame.png` | the last good picture, or 404 before there is one |
+
+[`examples/scene3d/cup-table-lamp.json`](../../examples/scene3d/cup-table-lamp.json) is a scene to
+start from.
+
+### MCP server
+
+The server is not published on crates.io, so build it from a checkout of this repository:
+
+```bash
+cargo build --release -p rust-motion-mcp
+```
+
+It speaks MCP over standard input and output, so give your client the path of
+`target/release/rust-motion-mcp` as the command. The folder it is started in is its media root: a
+`gltf` path must lie inside it. `scene3d_render` takes `max_side`, from 64 to 4096 (default 1280).
 
 ## Not implemented
 
@@ -135,7 +197,7 @@ These parts of #249 are not implemented:
 - Occlusion fractions and object-ID masks.
 - Intent-level animation (`turntable`, `orbit`, `move_to`, `follow_path`).
 - `align`, `distribute`, `array` and `look_at`.
-- A Rhai builder, and a `scene3d_preview` tool.
+- A Rhai builder.
 - Mesh-level collision.
 - A constraint solver.
 

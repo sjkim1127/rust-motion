@@ -224,3 +224,115 @@ fn primitive_faces_point_outward() {
         }
     }
 }
+
+#[test]
+fn a_face_with_a_vertex_that_has_no_place_is_left_out() {
+    let camera =
+        Scene3DCamera::perspective(Vec3::new(0.0, 0.0, 3.0), Vec3::new(0.0, 0.0, 0.0), 45.0);
+    for bad in [f32::NAN, f32::INFINITY] {
+        let vertices = vec![
+            Vec3::new(bad, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ];
+        let mesh = crate::mesh3d::Mesh3D::new(vertices, vec![vec![0, 1, 2]]);
+        let mut scene = Scene3D::new().with_camera(camera);
+        scene.add_node(Node3D::new(
+            Geometry3D::Mesh(std::sync::Arc::new(mesh)),
+            Material3D::pbr(Color::WHITE, 0.0, 0.5),
+        ));
+        let mut pixmap = Pixmap::new(320, 240).expect("pixmap");
+
+        render_scene3d_software(
+            &scene,
+            0.0,
+            0.0,
+            320.0,
+            240.0,
+            1.0,
+            &mut pixmap,
+            Transform::identity(),
+        );
+
+        assert!(pixmap.data().iter().all(|&byte| byte == 0), "{bad}");
+        assert_eq!(
+            camera.project_point(Vec3::new(bad, 0.0, 0.0), 320.0, 240.0),
+            None,
+            "{bad}"
+        );
+    }
+}
+
+/// Draw one triangle, seen from `(0, 0, 5)`, on an empty picture.
+fn draw_triangle(vertices: [Vec3; 3], material: Material3D, width: u32, height: u32) -> Pixmap {
+    let camera =
+        Scene3DCamera::perspective(Vec3::new(0.0, 0.0, 5.0), Vec3::new(0.0, 0.0, 0.0), 45.0);
+    let mesh = crate::mesh3d::Mesh3D::new(vertices.to_vec(), vec![vec![0, 1, 2]]);
+    let mut scene = Scene3D::new().with_camera(camera);
+    scene.add_node(Node3D::new(
+        Geometry3D::Mesh(std::sync::Arc::new(mesh)),
+        material,
+    ));
+    let mut pixmap = Pixmap::new(width, height).expect("pixmap");
+    render_scene3d_software(
+        &scene,
+        0.0,
+        0.0,
+        width as f32,
+        height as f32,
+        1.0,
+        &mut pixmap,
+        Transform::identity(),
+    );
+    pixmap
+}
+
+#[test]
+fn a_face_that_reaches_far_off_the_picture_is_drawn() {
+    // tiny-skia panics on the uncut path. In a release build the unwinding panics again, which
+    // ends the process.
+    let pixmap = draw_triangle(
+        [
+            Vec3::new(-2.2, -1.0, 2.2),
+            Vec3::new(-1.0, 2.0, 0.0),
+            Vec3::new(2.0, 8_000_000.0, 1.0),
+        ],
+        Material3D::pbr(Color::WHITE, 0.0, 0.5),
+        640,
+        360,
+    );
+
+    assert!(pixmap.pixel(60, 100).expect("inside").alpha() > 0);
+    assert_eq!(pixmap.pixel(400, 100).expect("outside").alpha(), 0);
+}
+
+#[test]
+fn faces_with_vertices_anywhere_are_drawn_without_a_panic() {
+    // A fixed xorshift sequence, so that every run draws the same triangles.
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut random = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for case in 0..4000 {
+        let mut vertex = || {
+            // Between a metre and a hundred thousand kilometres off the axis, in front of the
+            // camera.
+            let far = 10f32.powi((random() % 9) as i32);
+            let mut signed = || (random() % 2001) as f32 / 1000.0 - 1.0;
+            Vec3::new(signed() * far, signed() * far, signed() * 2.0)
+        };
+        let vertices = [vertex(), vertex(), vertex()];
+        let material = if case % 4 == 0 {
+            Material3D::Wireframe(WireframeMaterial {
+                color: Color::WHITE,
+                line_width: 3.0,
+            })
+        } else {
+            Material3D::Pbr(PbrMaterial::default().double_sided(true))
+        };
+        draw_triangle(vertices, material, 64, 36);
+    }
+}

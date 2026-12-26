@@ -286,14 +286,16 @@ impl EditSession {
         let Some(path) = project_path else {
             return Ok(Self::new(default_project(), None)?);
         };
-        let failed = |err: &dyn std::fmt::Display| {
-            anyhow::anyhow!("failed to load project {}: {err}", path.display())
-        };
         // Read once, so that the parsed project and the remembered bytes agree.
-        let source = std::fs::read_to_string(path).map_err(|err| failed(&err))?;
-        let project = Project::from_json_str(&source).map_err(|err| failed(&err))?;
+        let source = std::fs::read_to_string(path).map_err(|err| load_failed(path, &err))?;
+        Self::from_source(path, source)
+    }
+
+    /// Load a session from `source`, the contents of the project file at `path`.
+    pub(super) fn from_source(path: &Path, source: String) -> anyhow::Result<Self> {
+        let project = Project::from_json_str(&source).map_err(|err| load_failed(path, &err))?;
         Self::with_file(project, Some(path.to_path_buf()), Some(source.into_bytes()))
-            .map_err(|err| failed(&err))
+            .map_err(|err| load_failed(path, &err))
     }
 
     pub fn project(&self) -> &Project {
@@ -438,6 +440,10 @@ impl EditSession {
         self.dirty = false;
         Ok((path, self.revision))
     }
+}
+
+fn load_failed(path: &Path, err: &dyn std::fmt::Display) -> anyhow::Error {
+    anyhow::anyhow!("failed to load project {}: {err}", path.display())
 }
 
 /// The file that a chain of symlinks starting at `path` ends at.

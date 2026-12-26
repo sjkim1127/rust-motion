@@ -286,13 +286,41 @@ rust-motion skill show                           # print it
 ---
 
 ### 3.12 `studio`
-Edits a project file live, with a preview, undo and redo, over HTTP and WebSocket, for web frontends, scripts and agents.
+A local web server with a browser page, on `127.0.0.1`, in one of two modes. What `--project` holds when the studio starts settles which:
+
+| `--project` | Mode |
+| --- | --- |
+| A project, or nothing | [Project mode](#project-mode): edit it live, with a preview, undo and redo, over HTTP and WebSocket, for web frontends, scripts and agents |
+| A [3D scene document](scene3d-documents.md) | [Scene mode](#scene-mode): see it drawn again on every save; the studio writes nothing |
 
 ```bash
-rust-motion studio --project video.rust_motion.json [--port 1420]
+rust-motion studio                                                  # a default project that cannot be saved
+rust-motion studio --project video.rust_motion.json [--port 1420]   # edit a project
+rust-motion studio --project scene.json                             # preview a 3D scene
 ```
 
-The `--project` file has to exist and be a valid project: a missing file or a script is an error. Without `--project` the studio starts with a default project that cannot be saved. It opens a browser on its built-in page, or on `apps/studio/dist`, `apps/studio-web/dist` or `dist` under the current directory if one of them has an `index.html`.
+The contents of the file decide, not its name. A project has at least one of the top-level keys `composition`, `settings`, `props`, `assets`, `tracks`, `events` and `voice_over_asset_id`, and a scene document at least one of `viewport`, `background`, `camera`, `lights` and `nodes`. The studio does not start, and says why, if the file
+
+- is missing, cannot be read or is not a regular file,
+- is not a JSON object (a script, for example),
+- has keys of both kinds, or of neither,
+- or is a project that is invalid or over the [limits](#limits).
+
+A scene document only has to be recognizable: what is wrong inside it is shown on the page. The mode stays the same until the studio is restarted.
+
+#### Trust model
+
+The studio is for one user on their own machine. This holds for both modes and every route.
+
+- It listens on `127.0.0.1` only.
+- The `Host` of a request has to be `localhost`, `127.0.0.1` or `[::1]`, with any port, so that SSH port forwarding works. An `Origin` header, which browsers send, has to be `http://` followed by that same host. Everything else gets `403 Forbidden`, which stops web pages from other places, including DNS-rebinding pages. A web frontend therefore has to be served by the studio itself, or through a proxy that keeps `Origin` and `Host` equal. Scripts that send no `Origin` work.
+- **There is no authentication.** No per-session token is issued: any process on the machine, including another user's, can read what the studio shows, and in project mode edit and save the project.
+- A save writes the `--project` file and nothing else, and scene mode writes no file. The preview of a project uses the built-in compositions and reads no asset files; a scene is drawn with the glTF models that it names inside its own folder.
+- Whatever is served from a frontend directory can do all of the above.
+
+#### Project mode
+
+Without `--project` the studio starts with a default project that cannot be saved. It opens a browser on its built-in page, or on `apps/studio/dist`, `apps/studio-web/dist` or `dist` under the current directory if one of them has an `index.html`.
 
 ```bash
 curl -s http://127.0.0.1:1420/api/project/ops -H 'Content-Type: application/json' \
@@ -300,17 +328,7 @@ curl -s http://127.0.0.1:1420/api/project/ops -H 'Content-Type: application/json
 curl -s -X POST http://127.0.0.1:1420/api/project/save
 ```
 
-#### Trust model
-
-The studio is for one user on their own machine.
-
-- It listens on `127.0.0.1` only.
-- The `Host` of a request has to be `localhost`, `127.0.0.1` or `[::1]`, with any port, so that SSH port forwarding works. An `Origin` header, which browsers send, has to be `http://` followed by that same host. Everything else gets `403 Forbidden`, which stops web pages from other places, including DNS-rebinding pages. A web frontend therefore has to be served by the studio itself, or through a proxy that keeps `Origin` and `Host` equal. Scripts that send no `Origin` work.
-- **There is no authentication.** No per-session token is issued: any process on the machine, including another user's, can read, edit and save the project.
-- A save writes the `--project` file and nothing else. The preview uses the built-in compositions and reads no asset files.
-- Whatever is served from a frontend directory can do all of the above.
-
-#### REST endpoints
+##### REST endpoints
 
 | Request | Body | Answer |
 | --- | --- | --- |
@@ -332,12 +350,13 @@ A body is a JSON object sent as `Content-Type: application/json`, and `expected_
 | `limit_exceeded` | 400 | The edited project would be over a limit |
 | `no_project_path` | 400 | Saving without `--project` |
 | `forbidden` | 403 | Refused by the trust model |
+| `project_mode` | 404 | A route of [scene mode](#scene-mode) |
 | `conflict` | 409 | `expected_revision` is not the current revision |
 | `nothing_to_undo`, `nothing_to_redo` | 409 | |
 | `file_changed` | 409 | The file on disk is not what the studio last read or wrote |
 | `save_failed`, `render_failed` | 500 | |
 
-#### Operations
+##### Operations
 
 A batch in `ops` is atomic: all of it is applied, or none of it.
 
@@ -357,7 +376,7 @@ A batch in `ops` is atomic: all of it is applied, or none of it.
 | `remove_event` | `id` |
 | `replace_project` | `project`, a whole project |
 
-#### Revisions and saving
+##### Revisions and saving
 
 - `revision` starts at 0 each time the studio starts, and goes up with every accepted batch, undo and redo, not with a save.
 - `expected_revision` makes a request fail with `conflict` unless the session is at that revision. Without it, or with `null`, there is no check.
@@ -365,11 +384,11 @@ A batch in `ops` is atomic: all of it is applied, or none of it.
 - A save is refused with `file_changed` if the file differs from what the studio last read or wrote, also if it was removed. `"force": true` overwrites it. The check is made just before writing; it does not lock the file.
 - There is no reload. To take over changes made on disk, restart the studio, which discards unsaved edits, or send the file's contents with `replace_project` and then save with `force`.
 
-#### Limits
+##### Limits
 
 A project may be at most 16384 pixels wide or high, 67,108,864 pixels in all, and 8 MiB as compact JSON; a file over these limits does not open. An HTTP body or WebSocket message may be at most 9 MiB; a larger WebSocket message closes the connection. Undo and redo each keep up to 100 steps and 32 MiB. At most 4 frames are rendered at once.
 
-#### WebSocket `/ws`
+##### WebSocket `/ws`
 
 Messages are JSON objects. A `request_id` of any value is returned on the reply. A `seek` that succeeds has no reply of its own, only the frame.
 
@@ -388,6 +407,20 @@ The studio also sends, unasked:
 
 - `project_updated`, with the project and the session state, on connecting and after every change or save by any client. Updates arrive in revision order. A client that falls behind misses intermediate ones but gets the newest. A reply to `get_project` can be newer than updates still on their way, so compare `revision`.
 - `frame`, with `frame`, `revision`, `composition`, `cached` and the PNG in `data` as Base64, after a seek or an update. A render that has finished is always sent, even if a newer seek is waiting, and the next one shows the newest state. A frame can therefore be older than the last `project_updated`; its `revision` says which state it shows.
+
+#### Scene mode
+
+The studio reads the file five times a second or so, and draws it again when it, or a model file it names, changes. It never writes it. [Live preview](scene3d-documents.md#live-preview) describes the page.
+
+| Request | Answer |
+| --- | --- |
+| `GET /api/status` | `"mode": "scene"`, the file as `project`, `revision` |
+| `GET /api/scene` | `{revision, error, width, height, has_frame}`; `revision` grows with every change |
+| `GET /api/scene/frame.png` | The last good picture, or 404 before there is one |
+
+`/ws` sends `{"type": "scene", ...}` with the fields of `GET /api/scene`, once the file has been read and after every change. It takes no messages: each one is answered with `{"type": "error", "code": "scene_mode", "message": "..."}`, with its `request_id`. The routes of project mode (`/api/project` and below it, `/api/frame` and `/api/compositions`) answer 404 with the code `scene_mode`.
+
+---
 
 ### 3.13 `mcp`
 Lets an agent edit a project file over the [Model Context Protocol](https://modelcontextprotocol.io) while you watch the result in the browser.
@@ -460,3 +493,14 @@ When the process ends with edits that the project file does not hold, yours incl
 `preview_frame` draws what the browser shows: built-in compositions, on the CPU reference renderer, without reading asset files. Once a project has tracks, frames are drawn from the clips, not from the project's `composition` and `props`. A picture with a side longer than `max_side` is scaled down.
 
 A failed call has `isError` set and a text that starts with `Error: [code]`, with the [codes of the REST API](#rest-endpoints), among them `invalid_request` for arguments that are wrong. A failed edit changes nothing.
+
+---
+
+### 3.14 `scene3d`
+Draws a [3D scene document](scene3d-documents.md) to a PNG with the CPU renderer.
+
+```bash
+rust-motion scene3d render scene.json -o scene.png
+```
+
+A document that does not resolve, or a model file that may not be read, exits with 4; a file that cannot be read or written, with 1. The output file is written only after the scene is drawn. With `--json`, the result has `ok`, `output`, `width` and `height`, or `ok` and `error`.
