@@ -6,6 +6,7 @@ Comprehensive tests for Rust Motion Python SDK bindings.
 import json
 import math
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -170,6 +171,36 @@ def test_render_script():
     assert out_rhai_mp4.exists(), "Output Rhai MP4 was not created"
     print(f"[+] Rendered Rhai MP4 size: {out_rhai_mp4.stat().st_size} bytes")
     print("[✓] Rhai script render test passed.")
+
+
+def test_shader_placeholder_warning():
+    print("\n[*] Testing the shader() placeholder warning...")
+    script = TARGET_DIR / "test_shader.rhai"
+    script.write_text(
+        "fn render(ctx, props) {\n"
+        "    let output = scene();\n"
+        '    output.shader("return vec4<f32>(uv.x, uv.y, 0.5, 1.0);", #{ w: 64.0, h: 64.0 });\n'
+        "    output\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    # The renderer writes to the process's stderr, so it is read from a child process.
+    code = (
+        "import sys, rust_motion; rust_motion.render_script("
+        "script_path=sys.argv[1], output=sys.argv[2], codec='png', "
+        "width=64, height=64, duration=1)"
+    )
+    child = subprocess.run(
+        [sys.executable, "-c", code, str(script), str(TARGET_DIR / "test_shader.png")],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=True,
+    )
+
+    warnings = [line for line in child.stderr.splitlines() if "shader()" in line]
+    assert len(warnings) == 1, f"expected one shader() warning, got: {child.stderr!r}"
+    print("[✓] Shader placeholder warning test passed.")
 
 
 def test_composition_class():
@@ -346,6 +377,7 @@ def main():
     test_render_still()
     test_render_video()
     test_render_script()
+    test_shader_placeholder_warning()
     test_composition_class()
     test_shorts_ai_video()
     test_audio_visualizer_and_ducking()

@@ -349,7 +349,7 @@ pub enum Commands {
         #[arg(long, default_value_t = false)]
         profile: bool,
 
-        /// [EXPERIMENTAL] Fail instead of rendering any part of a frame on the CPU.
+        /// Fail instead of rendering any part of a frame on the CPU.
         /// Needs `--backend gpu` (or `auto`) and a hardware GPU adapter.
         #[arg(long, default_value_t = false)]
         strict_gpu: bool,
@@ -574,9 +574,25 @@ pub enum Commands {
         #[arg(long, default_value_t = true)]
         open: bool,
 
-        /// Path to an optional project file or script to load on start.
+        /// Project file (.rust_motion.json) to edit. It must exist; without it the studio
+        /// starts with a default project that cannot be saved.
         #[arg(long, short)]
         project: Option<PathBuf>,
+    },
+
+    /// Let an agent edit a project over MCP (stdin and stdout) while a browser shows it live.
+    Mcp {
+        /// Project file (.rust_motion.json) to edit. It must exist.
+        #[arg(long, short)]
+        project: PathBuf,
+
+        /// TCP port of the preview server on 127.0.0.1; 0 lets the system pick one.
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+
+        /// Open the preview in the browser.
+        #[arg(long)]
+        open: bool,
     },
 }
 

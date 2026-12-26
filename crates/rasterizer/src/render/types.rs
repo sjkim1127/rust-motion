@@ -107,18 +107,25 @@ pub struct EncodingProgress {
     pub total_frames: u32,
 }
 
-/// Backend-level counters reported after a render path has finished.
+/// The completion record of a render: what it wrote, how long it took and the backend's
+/// counters. Each render that succeeds sends one; see [`RenderControl::with_diagnostics`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderDiagnostics {
+    /// `"native"`, `"gpu"` or `"browser"`.
     pub backend: &'static str,
     pub gpu_frames: u64,
     pub cpu_fallback_frames: u64,
+    /// Why a frame of this render was drawn on the CPU in place of the GPU, if the backend
+    /// knows. `None` when `cpu_fallback_frames` is 0.
     pub fallback_reason: Option<String>,
-    /// Wall-clock time for the complete render, including video encoding.
+    /// Wall-clock time for the complete render, including encoding and saving the output.
     pub elapsed_ms: f64,
+    /// Frames rendered into the output: 1 for a still.
     pub encoded_frames: u32,
+    /// Size of the output, after any scale.
     pub output_width: u32,
     pub output_height: u32,
+    /// Frame rate of the output: that of the composition, divided by the frame step.
     pub fps: f64,
     pub texture_cache_hits: u64,
     pub texture_cache_misses: u64,
@@ -158,6 +165,7 @@ pub struct RenderControl {
     pub(super) progress: Option<Arc<dyn Fn(RenderProgress) + Send + Sync>>,
     encoding_progress: Option<Arc<dyn Fn(EncodingProgress) + Send + Sync>>,
     diagnostics: Option<Arc<dyn Fn(RenderDiagnostics) + Send + Sync>>,
+    warnings: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     strict_gpu: bool,
 }
 
@@ -173,6 +181,7 @@ impl fmt::Debug for RenderControl {
                 &self.encoding_progress.is_some(),
             )
             .field("has_diagnostics_callback", &self.diagnostics.is_some())
+            .field("has_warnings_callback", &self.warnings.is_some())
             .field("strict_gpu", &self.strict_gpu)
             .finish()
     }
@@ -201,7 +210,6 @@ impl RenderControl {
     ///
     /// The render engine does not read this flag; callers that build a GPU
     /// backend (such as the CLI) pass it on to `WgpuBackend::with_strict_gpu`.
-    /// Experimental, like the GPU backend itself.
     pub fn with_strict_gpu(mut self, strict: bool) -> Self {
         self.strict_gpu = strict;
         self
@@ -263,6 +271,29 @@ impl RenderControl {
         self
     }
 
+    /// Call `callback` with each warning of a render, once per render. See
+    /// [`RasterizerBackend::take_warnings`].
+    pub fn with_warnings(mut self, callback: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        let previous = self.warnings.take();
+        self.warnings = Some(Arc::new(move |warning| {
+            if let Some(previous) = &previous {
+                previous(warning);
+            }
+            callback(warning);
+        }));
+        self
+    }
+
+    /// Hands the backend's warnings to the callback. Without one they stay with the backend, for
+    /// the caller to take.
+    pub(super) fn report_warnings<B: RasterizerBackend + ?Sized>(&self, backend: &B) {
+        if let Some(callback) = &self.warnings {
+            for warning in backend.take_warnings() {
+                callback(&warning);
+            }
+        }
+    }
+
     /// Print one machine-readable completion record from the render engine.
     ///
     /// The record covers the complete native pipeline, including frame
@@ -272,7 +303,7 @@ impl RenderControl {
     pub fn with_stderr_render_stats(self) -> Self {
         self.with_diagnostics(|diagnostics| {
             eprintln!(
-                "{{\"rust_motion_render\":true,\"backend\":\"{}\",\"elapsed_ms\":{:.3},\"encoded_frames\":{},\"encoded_fps\":{:.3},\"resolution\":\"{}x{}\",\"gpu_frames\":{},\"cpu_fallback_frames\":{},\"texture_cache_hits\":{},\"texture_cache_misses\":{},\"video_decode_ms\":{:.3},\"texture_upload_ms\":{:.3},\"gpu_submit_readback_ms\":{:.3},\"browser_frame_ms\":{:.3},\"fallback_reason\":{}}}",
+                "{{\"rust_motion_render\":true,\"backend\":\"{}\",\"elapsed_ms\":{:.3},\"encoded_frames\":{},\"encoded_fps\":{:.3},\"fps\":{:.3},\"resolution\":\"{}x{}\",\"gpu_frames\":{},\"cpu_fallback_frames\":{},\"texture_cache_hits\":{},\"texture_cache_misses\":{},\"video_decode_ms\":{:.3},\"texture_upload_ms\":{:.3},\"gpu_submit_readback_ms\":{:.3},\"browser_frame_ms\":{:.3},\"fallback_reason\":{}}}",
                 diagnostics.backend,
                 diagnostics.elapsed_ms,
                 diagnostics.encoded_frames,
@@ -281,6 +312,7 @@ impl RenderControl {
                 } else {
                     0.0
                 },
+                diagnostics.fps,
                 diagnostics.output_width,
                 diagnostics.output_height,
                 diagnostics.gpu_frames,
@@ -300,6 +332,48 @@ impl RenderControl {
         if let Some(callback) = &self.diagnostics {
             callback(diagnostics);
         }
+    }
+
+    /// Sends the completion record of a render that succeeded. Every render function that takes
+    /// a `RenderControl` ends here, so that each sends exactly one, for the output it wrote.
+    /// `before` holds the backend's counters from the start of the render.
+    pub(super) fn report_completion<B: RasterizerBackend + ?Sized>(
+        &self,
+        backend: &B,
+        before: BackendRenderStats,
+        started: Instant,
+        frames: u32,
+        (output_width, output_height): (u32, u32),
+        fps: f64,
+    ) {
+        let capabilities = backend.capabilities();
+        let stats = backend.render_stats().delta_since(before);
+        self.report_diagnostics(RenderDiagnostics {
+            backend: if capabilities.browser_runtime {
+                "browser"
+            } else if capabilities.gpu_accelerated {
+                "gpu"
+            } else {
+                "native"
+            },
+            gpu_frames: stats.gpu_frames,
+            cpu_fallback_frames: stats.cpu_fallback_frames,
+            // A backend that is used again still holds the reason of an earlier render.
+            fallback_reason: (stats.cpu_fallback_frames > 0)
+                .then(|| backend.last_cpu_fallback_reason())
+                .flatten(),
+            elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+            encoded_frames: frames,
+            output_width,
+            output_height,
+            fps,
+            texture_cache_hits: stats.texture_cache_hits,
+            texture_cache_misses: stats.texture_cache_misses,
+            video_decode_ms: stats.video_decode_ns as f64 / 1_000_000.0,
+            texture_upload_ms: stats.texture_upload_ns as f64 / 1_000_000.0,
+            gpu_submit_readback_ms: stats.gpu_submit_readback_ns as f64 / 1_000_000.0,
+            browser_frame_ms: stats.browser_frame_ns as f64 / 1_000_000.0,
+        });
     }
 
     /// Report bounded render progress to stderr from the shared render engine.

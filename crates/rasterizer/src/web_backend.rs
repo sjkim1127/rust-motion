@@ -788,7 +788,7 @@ impl RasterizerBackend for BrowserFrameBackend {
             .lock()
             .map_err(|_| RasterError::Init("browser worker props lock poisoned".into()))?
             .clone();
-        self.render_web_frame(&WebFrameRequest {
+        let mut frame = self.render_web_frame(&WebFrameRequest {
             composition: self
                 .composition
                 .lock()
@@ -818,7 +818,10 @@ impl RasterizerBackend for BrowserFrameBackend {
             transparent: self.transparent,
             transport: self.transport.clone(),
             props,
-        })
+        })?;
+        // The worker returns straight alpha; rendered frames are premultiplied.
+        crate::alpha::premultiply_alpha(&mut frame);
+        Ok(frame)
     }
 }
 
@@ -879,6 +882,27 @@ mod tests {
         assert_eq!(image.as_raw(), &[1, 2, 3, 4]);
         drop(backend);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rendered_browser_frames_are_premultiplied() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("worker.sh");
+        // One pixel, red at half coverage with straight alpha.
+        fs::write(
+            &script,
+            "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"ready\",\"protocol\":1}'\nread request\nprintf '%s\\n' '{\"type\":\"frame\",\"frame\":0,\"width\":1,\"height\":1,\"rgba_base64\":\"/wAAgA==\"}'\n",
+        )
+        .unwrap();
+        let backend = BrowserFrameBackend::new("/bin/sh", &script, "http://unused")
+            .unwrap()
+            .with_transparent(true)
+            .with_frame_timeout(Duration::from_secs(30));
+        backend.set_composition("pixel").unwrap();
+        let frame = backend
+            .render_frame(&Scene::new(), &FrameConfig::new(1, 1, 0, 30.0))
+            .unwrap();
+        assert_eq!(frame.as_raw(), &[128, 0, 0, 128]);
     }
 
     #[test]

@@ -1,11 +1,12 @@
 [package]
 name = "rust-motion-mcp"
-publish = false
 description = "Model Context Protocol (MCP) server for autonomous AI video/audio editing"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
-
+repository.workspace = true
+readme.workspace = true
 
 [dependencies]
 rust-motion-project = { workspace = true }

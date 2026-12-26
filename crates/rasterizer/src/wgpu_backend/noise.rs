@@ -9,7 +9,7 @@ use super::*;
 use crate::vfx::{FractalNoise, FractalNoiseType, FractalType};
 use wgpu::util::DeviceExt;
 
-const NOISE_WGSL: &str = r#"
+pub(super) const NOISE_WGSL: &str = r#"
 struct NoiseParams {
     width: u32,
     height: u32,

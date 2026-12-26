@@ -37,7 +37,7 @@ const LINE_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
     wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
 
 /// The WGSL module, with the constants it shares with the reference.
-fn shader_source() -> String {
+pub(super) fn shader_source() -> String {
     format!(
         "const PI: f32 = {pi:?};\n\
          const DIELECTRIC_F0: f32 = {DIELECTRIC_F0:?};\n\

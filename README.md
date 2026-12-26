@@ -40,7 +40,7 @@ Rust Motion turns a function of a frame number into video. It does not drive a w
 - **Parallel.** Frames are rasterized concurrently across threads and encoded in order. An optional `wgpu` GPU backend and hardware encoders (VideoToolbox, NVENC) are available.
 - **Many front ends, one engine.** Rust, Rhai scripts, Python and WebAssembly all produce the same `Scene` IR. Existing Remotion projects use an optional delegated bridge instead.
 - **Batteries included.** Animation (interpolation, springs, easing), transitions, noise, shapes and SVG paths, text fitting and layout, captions (SRT/VTT/Whisper/ASS), audio DSP, charts, and color tools are separate crates in this workspace.
-- **Agent-friendly CLI.** JSON output modes, stable exit codes, a sandbox for media assets, and `validate` / `inspect` / `doctor` commands. See [CLI & Agent Reference](docs/user-guide/cli.md). `rust-motion skill install` teaches your coding agent to use it.
+- **Agent-friendly CLI.** JSON output modes, stable exit codes, a sandbox for media assets, and `validate` / `inspect` / `doctor` commands. See [CLI & Agent Reference](docs/user-guide/cli.md). `rust-motion skill install` teaches your coding agent to use it. With [`rust-motion mcp`](docs/user-guide/cli.md#313-mcp), an agent edits a project over MCP while you watch it in the browser.
 
 ### How it compares to Remotion
 
@@ -69,7 +69,7 @@ Choose Remotion when you need arbitrary web content or the React ecosystem. Choo
 One Rhai script, [`examples/luna-moth-collage.rhai`](examples/luna-moth-collage.rhai), with WGSL shaders and no image files. It needs `--backend gpu`, because shaders only run there. From a checkout of this repository:
 
 ```bash
-cargo run --release -p rust-motion-cli --features gpu -- render \
+cargo run --release -p rust-motion-cli -- render \
   --script examples/luna-moth-collage.rhai --backend gpu \
   --width 1080 --height 1350 --fps 30 --duration 120 -o luna-moth.mp4
 ```
@@ -94,10 +94,9 @@ How to run each project: [hearts and quill](examples/3d-art/hearts-quill/README.
 
 Rust Motion follows [SemVer 2.x](docs/specifications/stability.md).
 
-**Stable:** `Scene` / `SceneNode` types, `SceneEmitter` and the temporal containers (`SceneSequence`, `SceneSeries`, `SceneLoop`, `SceneTransitionSeries`), the project schema, the renderer API, the CLI commands `render`, `render-project`, `validate`, `inspect`, `doctor`, `probe`, `serve`, and the Python bindings.
+**Stable:** `Scene` / `SceneNode` types, `SceneEmitter` and the temporal containers (`SceneSequence`, `SceneSeries`, `SceneLoop`, `SceneTransitionSeries`), the project schema, the renderer API, the CLI commands `render`, `render-project`, `validate`, `inspect`, `doctor`, `probe`, `serve`, the `wgpu` GPU backend (`--backend gpu`; the CPU rasterizer stays the reference and the default), and the Python bindings.
 
 **Experimental** (may change in minor releases):
-- the `wgpu` GPU backend (the CPU rasterizer stays the reference),
 - the browser worker backend (`--backend browser`),
 - the optional Remotion compatibility bridge (`rust-motion remotion ...`), which delegates to Node.js and the Remotion packages installed in the user's project,
 - `rust-motion migrate`, a heuristic scaffolder for Remotion `.tsx` files — treat its output as a starting point, not a faithful port.
@@ -336,7 +335,7 @@ See [`crates/wasm/README.md`](crates/wasm/README.md) for the full `WasmPlayer` A
                   ▼                                     ▼
      ┌─────────────────────────┐           ┌─────────────────────────┐
      │ CPU rasterizer          │           │ GPU rasterizer          │
-     │ tiny-skia + Rayon       │           │ wgpu (experimental)     │
+     │ tiny-skia + Rayon       │           │ wgpu                    │
      │ (reference output)      │           │                         │
      └────────────┬────────────┘           └────────────┬────────────┘
                   └──────────────────┬──────────────────┘

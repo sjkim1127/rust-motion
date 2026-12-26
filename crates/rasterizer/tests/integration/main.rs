@@ -2,6 +2,7 @@
 
 mod affinity_tests;
 mod ai_vision_matting_tests;
+mod alpha_contract;
 mod animated_stroke_tests;
 mod e2e_rasterizer_tier1_tier2;
 mod fit_text_challenge;

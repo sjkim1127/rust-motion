@@ -62,6 +62,10 @@ jobs:
       - name: Run Clippy Lints
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
+      # `gpu` is a default feature, so nothing else builds the CLI without it.
+      - name: Run Clippy on the CLI without the GPU backend
+        run: cargo clippy --locked -p rust-motion-cli --no-default-features --features rhai --all-targets -- -D warnings
+
   # ── 2. Cross-Platform Unit & Integration Tests ──────────────────────────────
   test:
     # `label` keeps the check names stable ("Test (ubuntu-latest)", ...) because branch
@@ -132,8 +136,13 @@ jobs:
           cargo test --locked --workspace --exclude rust-motion-python --exclude rust-motion-affinity --bench micro
           cargo test --locked -p rust-motion-affinity --features synth --bench micro
 
+      # The `gpu` job below runs the GPU tests on WARP one at a time. Run in parallel here they
+      # kill the test process. Windows has no Metal adapter, so asking for one makes them skip,
+      # as they do on the Linux runner.
       - name: Run All Workspace Tests (Windows)
         if: runner.os == 'Windows'
+        env:
+          WGPU_BACKEND: metal
         run: cargo test --locked --workspace --exclude rust-motion-python
 
   # ── 2b. GPU backend on real wgpu adapters ──────────────────────────────────
@@ -183,14 +192,15 @@ jobs:
       - name: GPU backend unit tests
         run: 'cargo test --locked -p rust-motion-rasterizer --features gpu --lib -- wgpu_backend:: render_ir:: --skip wgpu_backend::error_tests ${{ runner.os == ''Windows'' && ''--test-threads=1'' || '''' }}'
 
-      # In a process of their own: they break several devices, and the tests
-      # above already take WARP close to the memory of the runner.
+      # In a process of their own: they break several devices, and in one process
+      # with the tests above WARP ran out of memory, for a reason not yet known.
       - name: GPU device error tests
         run: 'cargo test --locked -p rust-motion-rasterizer --features gpu --lib -- wgpu_backend::error_tests ${{ runner.os == ''Windows'' && ''--test-threads=1'' || '''' }}'
 
       # On macOS the matrix features include `metal`, which adds the Metal comparison.
+      # shader_contract checks that the CPU's WGSL validator accepts what the GPU pipeline does.
       - name: CPU/GPU parity and differential tests
-        run: cargo test --locked -p rust-motion-rasterizer --features ${{ matrix.features }} --test gpu_cpu_parity --test differential_backends -- --nocapture
+        run: cargo test --locked -p rust-motion-rasterizer --features ${{ matrix.features }} --test gpu_cpu_parity --test differential_backends --test shader_contract -- --nocapture
 
       - name: Work the GPU cannot take
         run: cargo test --locked -p rust-motion-rasterizer --features ${{ matrix.features }} --test gpu_errors

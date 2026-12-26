@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod audio;
 mod callbacks;
+mod completion;
 mod encode;
 mod frames;
 mod gif;

@@ -50,6 +50,28 @@ To ensure AI coding agents never need to parse unstructured human logs:
 
 All structured outputs and error payloads conform to valid JSON schemas.
 
+The result of `render` has a `warnings` array of strings. It names what was not rendered as
+written, once for each render, however many frames it affects. For example, the CPU does not run
+`shader()` source and draws a placeholder gradient; render with `--backend gpu` to run it. Such
+warnings are also printed to stderr.
+
+A `render` that succeeds also prints one completion record to stderr, with or without `--json`: a
+single JSON line marked `"rust_motion_render": true`.
+
+| Field | Meaning |
+| :--- | :--- |
+| `backend` | `native`, `gpu` (also the Metal backend) or `browser` |
+| `elapsed_ms` | Time spent rendering, encoding and saving the output. Unlike `elapsed_ms` of the `--json` result, it leaves out loading the composition and setting up the backend |
+| `encoded_frames` | Frames rendered: 1 for a still |
+| `encoded_fps` | Frames rendered per second of `elapsed_ms` |
+| `fps` | Frame rate of the output: that of the composition, divided by `--frame-step` |
+| `resolution` | Size of the output, after `--scale` |
+| `gpu_frames`, `cpu_fallback_frames` | Frames drawn on the GPU, and on the CPU in its place |
+| `fallback_reason` | Why a frame used the CPU, or `null` when none did |
+
+The other fields are cache counters and stage timings, which are 0 where a backend does not measure
+them.
+
 ---
 
 ## 3. Subcommands
@@ -66,20 +88,34 @@ Exit code: `0` if ready, `3` if critical dependencies are missing.
 ---
 
 ### 3.2 `validate`
-Performs zero-render preflight checks on project files, Rhai scripts, or registered compositions.
+Evaluates a composition the way `render` does, without drawing it or needing a GPU: it loads the
+project file, Rhai script or registered composition and builds the scene of every frame. It reports
+script errors, including those that only some frames reach, and `shader()` sources that do not
+compile.
 
 ```bash
 # Validate a project file
 rust-motion validate --project project.rust_motion.json [--json]
 
 # Validate a Rhai script and props file
-rust-motion validate --script video.rhai --props props.json [--json]
+rust-motion validate --script video.rhai --props props.json [--width 1280 --height 720 --fps 60 --duration 300] [--sandbox-root DIR] [--permissive] [--json]
 
 # Validate a registered Rust composition
 rust-motion validate --composition HelloWorld [--json]
 ```
 
-Exit code: `0` if valid, `4` if invalid (`EXIT_VALIDATION_ERROR`).
+`--width`, `--height`, `--fps` and `--duration` take the same values and defaults as for `render`
+(1920, 1080, 30, 150). Pass what you render with, because a script sees them. A project file sets
+its own.
+
+A script may read files, such as fonts, from its own directory only. `--sandbox-root` (alias
+`--media-root`, repeatable) and `--permissive` change that as they do for `render`.
+
+The report lists `errors` and `warnings`, and `details.frames_evaluated` counts the frames that were
+built. A `shader()` node adds a warning, because only the GPU backend runs its source. Projects with
+the `browser` backend are checked against the schema and their assets only, with a warning.
+
+Exit code: `0` if valid, `4` if invalid (`EXIT_VALIDATION_ERROR`). Warnings do not change it.
 
 ---
 
@@ -137,7 +173,7 @@ rust-motion render [OPTIONS]
   - `--hw-accel <MODE>`: `auto`, `none`, `videotoolbox`, `vaapi`, `nvenc`, `qsv`, `d3d11va`
   - `--timeout-seconds <SECS>`: Abort render after timeout
   - `--profile`: Output telemetry and pipeline stage timings table
-  - `--strict-gpu` [EXPERIMENTAL]: Fail instead of rendering any part of a frame on the CPU. Needs `--backend gpu` or `auto` and a hardware adapter; see [backends](../architecture/backends.md#32-gpu--accelerated-wgpu-backend)
+  - `--strict-gpu`: Fail instead of rendering any part of a frame on the CPU. Needs `--backend gpu` or `auto` and a hardware adapter; see [backends](../architecture/backends.md#32-gpu--accelerated-wgpu-backend)
 - **Security & Sandboxing**:
   - `--sandbox-root <DIR>`: Permitted asset root directory (may be repeated)
   - `--permissive`: Disable sandbox isolation
@@ -246,3 +282,181 @@ rust-motion skill show                           # print it
 ```
 
 `install` does nothing if the same skill is there, and needs `--force` to replace a different one. Run it again after updating `rust-motion`.
+
+---
+
+### 3.12 `studio`
+Edits a project file live, with a preview, undo and redo, over HTTP and WebSocket, for web frontends, scripts and agents.
+
+```bash
+rust-motion studio --project video.rust_motion.json [--port 1420]
+```
+
+The `--project` file has to exist and be a valid project: a missing file or a script is an error. Without `--project` the studio starts with a default project that cannot be saved. It opens a browser on its built-in page, or on `apps/studio/dist`, `apps/studio-web/dist` or `dist` under the current directory if one of them has an `index.html`.
+
+```bash
+curl -s http://127.0.0.1:1420/api/project/ops -H 'Content-Type: application/json' \
+  -d '{"expected_revision": 0, "ops": [{"op": "patch_props", "patch": {"title": "Hi"}}]}'
+curl -s -X POST http://127.0.0.1:1420/api/project/save
+```
+
+#### Trust model
+
+The studio is for one user on their own machine.
+
+- It listens on `127.0.0.1` only.
+- The `Host` of a request has to be `localhost`, `127.0.0.1` or `[::1]`, with any port, so that SSH port forwarding works. An `Origin` header, which browsers send, has to be `http://` followed by that same host. Everything else gets `403 Forbidden`, which stops web pages from other places, including DNS-rebinding pages. A web frontend therefore has to be served by the studio itself, or through a proxy that keeps `Origin` and `Host` equal. Scripts that send no `Origin` work.
+- **There is no authentication.** No per-session token is issued: any process on the machine, including another user's, can read, edit and save the project.
+- A save writes the `--project` file and nothing else. The preview uses the built-in compositions and reads no asset files.
+- Whatever is served from a frontend directory can do all of the above.
+
+#### REST endpoints
+
+| Request | Body | Answer |
+| --- | --- | --- |
+| `GET /api/status` | | `revision`, `dirty`, `can_undo`, `can_redo`, project path |
+| `GET /api/compositions` | | Built-in composition IDs and operation names |
+| `GET /api/project` | | The project and the session state |
+| `POST /api/project/ops` | `{"ops": [...], "expected_revision": 3}` | The new state |
+| `POST /api/project/undo`, `redo` | `{"expected_revision": 3}`, or none | The new state |
+| `POST /api/project/save` | `{"expected_revision": 3, "force": false}`, or none | `path`, `revision` |
+| `GET /api/frame?frame=10[&composition=ID]` | | `png_base64`, `revision`, `composition`, `cached` |
+
+A body is a JSON object sent as `Content-Type: application/json`, and `expected_revision` and `force` are optional. A field that a request or an operation does not have is an error. An error is `{"ok": false, "code": "...", "error": "..."}`:
+
+| `code` | Status | Meaning |
+| --- | --- | --- |
+| `invalid_request` | 400, 413, 415 | The request is not one of the protocol's, is too large, or is not sent as JSON |
+| `invalid_op` | 400 | An operation is unknown, has a wrong or missing field, lists no change or names something that is not there |
+| `validation_failed` | 400 | The edited project would not be valid |
+| `limit_exceeded` | 400 | The edited project would be over a limit |
+| `no_project_path` | 400 | Saving without `--project` |
+| `forbidden` | 403 | Refused by the trust model |
+| `conflict` | 409 | `expected_revision` is not the current revision |
+| `nothing_to_undo`, `nothing_to_redo` | 409 | |
+| `file_changed` | 409 | The file on disk is not what the studio last read or wrote |
+| `save_failed`, `render_failed` | 500 | |
+
+#### Operations
+
+A batch in `ops` is atomic: all of it is applied, or none of it.
+
+| `op` | Fields |
+| --- | --- |
+| `set_composition` | `composition` |
+| `set_props` | `props` |
+| `patch_props` | `patch`, a JSON Merge Patch (RFC 7396) |
+| `update_settings` | At least one of `width`, `height`, `fps`, `duration`, `scale`, `crf`, `preset`, `frame_step`; `null` clears `crf` or `preset`. Change other settings with `replace_project` |
+| `add_track` | `id` |
+| `remove_track` | `track_id` |
+| `add_clip` | `track_id`, `clip`: `{id, composition, start, duration, props}` |
+| `update_clip` | `track_id`, `clip_id` and at least one of `composition`, `start`, `duration`, `props`, `props_patch` |
+| `move_clip` | `from_track_id`, `to_track_id`, `clip_id`, `start` |
+| `remove_clip` | `track_id`, `clip_id` |
+| `upsert_event` | `id`, `frame` |
+| `remove_event` | `id` |
+| `replace_project` | `project`, a whole project |
+
+#### Revisions and saving
+
+- `revision` starts at 0 each time the studio starts, and goes up with every accepted batch, undo and redo, not with a save.
+- `expected_revision` makes a request fail with `conflict` unless the session is at that revision. Without it, or with `null`, there is no check.
+- A save replaces the file atomically, and writes through a symlink to its target.
+- A save is refused with `file_changed` if the file differs from what the studio last read or wrote, also if it was removed. `"force": true` overwrites it. The check is made just before writing; it does not lock the file.
+- There is no reload. To take over changes made on disk, restart the studio, which discards unsaved edits, or send the file's contents with `replace_project` and then save with `force`.
+
+#### Limits
+
+A project may be at most 16384 pixels wide or high, 67,108,864 pixels in all, and 8 MiB as compact JSON; a file over these limits does not open. An HTTP body or WebSocket message may be at most 9 MiB; a larger WebSocket message closes the connection. Undo and redo each keep up to 100 steps and 32 MiB. At most 4 frames are rendered at once.
+
+#### WebSocket `/ws`
+
+Messages are JSON objects. A `request_id` of any value is returned on the reply. A `seek` that succeeds has no reply of its own, only the frame.
+
+| Send | Reply |
+| --- | --- |
+| `{"type": "get_project"}` | `project_updated` |
+| `{"type": "apply_ops", "ops": [...], "expected_revision": 3}` | `ack` with `revision` |
+| `{"type": "undo"}`, `{"type": "redo"}`, optionally with `expected_revision` | `ack` with `revision` |
+| `{"type": "save"}`, optionally with `expected_revision` and `force` | `saved` with `path` and `revision` |
+| `{"type": "seek", "frame": 42}` | A `frame` |
+| `{"seek": 42, "composition": "HelloWorld"}`, either field alone too | A `frame`; `"composition": null` returns to the project's own |
+
+A failed request gets `{"type": "error", "code": "...", "message": "..."}`, with the codes above or `invalid_json` for text that is not JSON.
+
+The studio also sends, unasked:
+
+- `project_updated`, with the project and the session state, on connecting and after every change or save by any client. Updates arrive in revision order. A client that falls behind misses intermediate ones but gets the newest. A reply to `get_project` can be newer than updates still on their way, so compare `revision`.
+- `frame`, with `frame`, `revision`, `composition`, `cached` and the PNG in `data` as Base64, after a seek or an update. A render that has finished is always sent, even if a newer seek is waiting, and the next one shows the newest state. A frame can therefore be older than the last `project_updated`; its `revision` says which state it shows.
+
+### 3.13 `mcp`
+Lets an agent edit a project file over the [Model Context Protocol](https://modelcontextprotocol.io) while you watch the result in the browser.
+
+```bash
+rust-motion mcp --project video.rust_motion.json [--port 1421] [--open]
+```
+
+An MCP client starts this command and talks to it: MCP is read from stdin and written to stdout, and the process ends when stdin closes. The same process runs the [`studio`](#312-studio) server on the same editing session, so every edit of the agent reaches connected browsers like any other edit, and the agent sees the edits and undos made in the browser.
+
+- `--project` has to exist and be a valid project. The smallest one is below.
+- The preview is at `http://127.0.0.1:<port>`. Without `--port` the system picks a free port. The address is printed on stderr and returned by `project_get`; `--open` opens it in your browser.
+- The preview server is the studio's, with its [HTTP](#rest-endpoints) and [WebSocket](#websocket-ws) API, [trust model](#trust-model) and [limits](#limits). It always serves the built-in page, which says when it has lost the server. It has no authentication: any process on the machine can read, edit and save the project.
+- A line on stdin may be at most 9 MiB, like an HTTP body. A longer one, or one that is not UTF-8, is answered with an error and the server goes on.
+
+```json
+{
+  "version": 1,
+  "composition": "HelloWorld",
+  "settings": { "width": 1280, "height": 720, "fps": 30, "duration": 150 }
+}
+```
+
+#### Client configuration
+
+Clients that read an `mcpServers` object, such as Claude Desktop (`claude_desktop_config.json`) or a Claude Code `.mcp.json`, take an entry like this. Use absolute paths, because the client chooses the working directory, and give the full path of `rust-motion` if the client does not find it.
+
+```json
+{
+  "mcpServers": {
+    "rust-motion": {
+      "command": "rust-motion",
+      "args": ["mcp", "--project", "/absolute/path/video.rust_motion.json", "--open"]
+    }
+  }
+}
+```
+
+With Claude Code the same can be added from a shell:
+
+```bash
+claude mcp add rust-motion -- rust-motion mcp --project /absolute/path/video.rust_motion.json --open
+```
+
+#### Tools
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `project_get` | | `revision`, `dirty`, `can_undo`, `can_redo`, the project and its file path, `preview_url`, `compositions`: each built-in one with the `name`, `type` and `default` of its props |
+| `project_edit` | `ops`, `expected_revision` | The new `revision` and state, without the project |
+| `project_undo`, `project_redo` | `expected_revision` | As `project_edit` |
+| `project_save` | `expected_revision`, `force` | `path`, `revision` |
+| `preview_frame` | `frame` (default 0), `max_side` (64 to 4096, default 1280) | A PNG image of the frame, with its `revision` and size |
+
+Only `ops` is required. The operations, their atomicity, `expected_revision` and saving are those of the [studio](#operations). `project_save` writes the `--project` file and no other; `force` overwrites a file that changed on disk, which discards those changes. A composition ignores a prop it does not have, and takes its default for a value it cannot use. A `color` is `#rrggbb` or `#rrggbbaa`.
+
+#### Editing at the same time
+
+You can edit in the browser, or through the API, while the agent works. So that the agent does not take back, or replace wholesale, a change it has not been shown, these calls fail with `conflict` when they have no `expected_revision` and someone else has changed the project since the agent's last `project_get` (its own edits on top of what it has been shown do not count):
+
+- `project_undo` and `project_redo`,
+- a `project_edit` with `replace_project`, `set_props`, or `update_clip` with `props`.
+
+The agent has to call `project_get` again; a preview does not count, because a picture does not show what is in the project. Other operations apply on top of your changes, and one that sets or removes the very thing you changed still does so. Undo takes back the newest change, whoever made it: once the agent has read yours, it can undo it.
+
+#### Unsaved edits
+
+When the process ends with edits that the project file does not hold, yours included, they are written to a new file beside it, `video.unsaved.rust_motion.json` for `video.rust_motion.json` (`unsaved-2`, `unsaved-3` and so on if that exists), and its path is printed on stderr. No file is overwritten and the project file is not touched. This happens when stdin closes and on `SIGINT` or `SIGTERM` (Ctrl+C on Windows), but not if the process is killed. Open the file with `--project`, or copy what you want from it.
+
+`preview_frame` draws what the browser shows: built-in compositions, on the CPU reference renderer, without reading asset files. Once a project has tracks, frames are drawn from the clips, not from the project's `composition` and `props`. A picture with a side longer than `max_side` is scaled down.
+
+A failed call has `isError` set and a text that starts with `Error: [code]`, with the [codes of the REST API](#rest-endpoints), among them `invalid_request` for arguments that are wrong. A failed edit changes nothing.

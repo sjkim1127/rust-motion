@@ -1,4 +1,4 @@
-# ADR 0012: Scene3D is defined by a shared draw list and a CPU reference rasterizer
+# ADR 0013: Scene3D is defined by a shared draw list and a CPU reference rasterizer
 
 - Status: Accepted
 - Date: 2026-12-23

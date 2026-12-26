@@ -28,6 +28,8 @@ mod error_tests;
 #[cfg(test)]
 mod sandbox_tests;
 #[cfg(test)]
+mod shader_portability_tests;
+#[cfg(test)]
 mod tests;
 
 pub use crate::render_ir::cache::{
@@ -335,7 +337,7 @@ impl WgpuBackend {
     ///
     /// With strict mode on, a frame that would use the CPU fallback or a
     /// bounded CPU island returns [`RasterError::Frame`] that names the
-    /// category and reason. Experimental, like the GPU backend itself.
+    /// category and reason.
     pub fn with_strict_gpu(self, strict: bool) -> Self {
         self.strict_gpu.store(strict, Ordering::Relaxed);
         self
@@ -615,6 +617,15 @@ impl RasterizerBackend for WgpuBackend {
         }
     }
 
+    fn last_cpu_fallback_reason(&self) -> Option<String> {
+        self.last_cpu_fallback_reason()
+    }
+
+    fn take_warnings(&self) -> Vec<String> {
+        // Raised by the CPU rasterizer for frames it drew in place of the GPU.
+        self.fallback.take_warnings()
+    }
+
     fn render_frame(&self, scene: &Scene, config: &FrameConfig) -> Result<RgbaImage, RasterError> {
         self.ctx
             .errors
@@ -649,6 +660,8 @@ impl WgpuBackend {
         scene: &Scene,
         config: &FrameConfig,
     ) -> Result<RgbaImage, RasterError> {
+        // The same check as every backend, whether or not the node ends up being drawn.
+        self.fallback.check_shader_sources(&scene.nodes)?;
         if self.ctx.is_device_lost() {
             self.invalidate_plan_cache();
         }
@@ -709,6 +722,12 @@ impl WgpuBackend {
         if total == 0 {
             return Ok(());
         }
+        let checked_scene_fn = |frame| {
+            let scene = scene_fn(frame)?;
+            self.fallback.check_shader_sources(&scene.nodes)?;
+            Ok(scene)
+        };
+        let scene_fn: &(dyn Fn(u32) -> Result<Scene, RasterError> + Sync) = &checked_scene_fn;
 
         let is_profiling = self.is_profiling_enabled();
         let session_start = Instant::now();

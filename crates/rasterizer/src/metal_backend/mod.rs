@@ -471,6 +471,7 @@ pub struct MetalComputeExecutor {
     cpu_ref: TinySkiaBackend,
     gpu_frames: AtomicU64,
     cpu_fallback_frames: AtomicU64,
+    last_cpu_fallback_reason: Mutex<Option<String>>,
     zero_copy_frames: AtomicU64,
     native_raster2d_passes: AtomicU64,
     cpu_raster2d_passes: AtomicU64,
@@ -511,6 +512,7 @@ impl MetalComputeExecutor {
             cpu_ref: TinySkiaBackend::new(),
             gpu_frames: AtomicU64::new(0),
             cpu_fallback_frames: AtomicU64::new(0),
+            last_cpu_fallback_reason: Mutex::new(None),
             zero_copy_frames: AtomicU64::new(0),
             native_raster2d_passes: AtomicU64::new(0),
             cpu_raster2d_passes: AtomicU64::new(0),
@@ -625,6 +627,13 @@ impl MetalComputeExecutor {
             self.gpu_frames.fetch_add(1, Ordering::Relaxed);
         } else {
             self.cpu_fallback_frames.fetch_add(1, Ordering::Relaxed);
+            // A CPU island names its reason; a whole CPU raster pass does not.
+            let reason = report.fallback_reasons.first().cloned().unwrap_or_else(|| {
+                "the scene has content the Metal rasterizer does not draw".into()
+            });
+            if let Ok(mut last) = self.last_cpu_fallback_reason.lock() {
+                *last = Some(reason);
+            }
         }
         if zero_copy {
             self.zero_copy_frames.fetch_add(1, Ordering::Relaxed);
@@ -1770,7 +1779,13 @@ impl RenderExecutor for MetalComputeExecutor {
 }
 
 impl RasterizerBackend for MetalComputeExecutor {
+    fn take_warnings(&self) -> Vec<String> {
+        // Nodes without a native pass, such as shaders, are drawn by the CPU rasterizer.
+        self.cpu_ref.take_warnings()
+    }
+
     fn render_frame(&self, scene: &Scene, config: &FrameConfig) -> Result<RgbaImage, RasterError> {
+        self.cpu_ref.check_shader_sources(&scene.nodes)?;
         let started = Instant::now();
         let caps = <Self as RenderExecutor>::capabilities(self);
         let plan = lower_scene_to_plan(
@@ -1810,6 +1825,13 @@ impl RasterizerBackend for MetalComputeExecutor {
         }
     }
 
+    fn last_cpu_fallback_reason(&self) -> Option<String> {
+        self.last_cpu_fallback_reason
+            .lock()
+            .ok()
+            .and_then(|reason| reason.clone())
+    }
+
     fn supports_streaming(&self) -> bool {
         true
     }
@@ -1823,6 +1845,7 @@ impl RasterizerBackend for MetalComputeExecutor {
     ) -> Result<(), RasterError> {
         for frame in 0..total {
             let scene = scene_fn(frame)?;
+            self.cpu_ref.check_shader_sources(&scene.nodes)?;
             let cfg = config_fn(frame);
             if let Some(pb) = sink.try_acquire_hardware_pixel_buffer()? {
                 if pb.width() == cfg.width && pb.height() == cfg.height {
@@ -3499,5 +3522,34 @@ mod tests {
         assert!(exec.lut3d_pipeline.get().is_none());
         assert!(exec.nv12_pipeline.get().is_none());
         assert!(exec.p010_pipeline.get().is_none());
+    }
+
+    /// Metal has no pass for a shader node, so the CPU rasterizer draws the frame.
+    #[test]
+    fn a_frame_drawn_by_the_cpu_fallback_hands_on_its_warnings() {
+        let Ok(backend) = MetalComputeExecutor::new() else {
+            println!("Metal device unavailable; skipping fallback warning test");
+            return;
+        };
+        let scene = Scene {
+            nodes: vec![SceneNode::Shader {
+                x: 0.0,
+                y: 0.0,
+                w: 16.0,
+                h: 16.0,
+                source: "return vec4<f32>(uv, 0.5, 1.0);".into(),
+                time: 0.0,
+                params: [0.0; 4],
+                opacity: 1.0,
+            }],
+        };
+        backend
+            .render_frame(&scene, &FrameConfig::new(16, 16, 0, 30.0))
+            .unwrap();
+
+        assert_eq!(
+            backend.take_warnings(),
+            vec![crate::SHADER_PLACEHOLDER_WARNING.to_string()]
+        );
     }
 }

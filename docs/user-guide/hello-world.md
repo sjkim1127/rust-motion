@@ -138,7 +138,7 @@ Create a props file `props.json`:
 
 ## 4. Validating and Rendering
 
-Check the script syntax and the props file first. This does not run the script, so a call to a function that does not exist is only reported when rendering:
+Check the script and the props file first. `validate` runs the script for every frame without drawing it, so it reports mistakes such as a call to a function that does not exist. Pass the same `--width`, `--height`, `--fps` and `--duration` as for the render:
 
 ```bash
 rust-motion validate --script my_video.rhai --props props.json --json

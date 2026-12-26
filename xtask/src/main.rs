@@ -116,6 +116,22 @@ fn ci(options: &[String]) -> ExitCode {
                 "warnings",
             ],
         ),
+        Check::new(
+            "clippy (CLI without gpu)",
+            &[
+                "clippy",
+                "--locked",
+                "-p",
+                "rust-motion-cli",
+                "--no-default-features",
+                "--features",
+                "rhai",
+                "--all-targets",
+                "--",
+                "-D",
+                "warnings",
+            ],
+        ),
     ];
     if !quick {
         if nextest {
