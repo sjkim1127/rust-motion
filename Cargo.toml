@@ -142,6 +142,7 @@ rust-motion-media       = { version = "2.0.0", path = "crates/media" }
 rust-motion-media-core  = { version = "2.0.0", path = "crates/media-core" }
 rust-motion-media-container = { version = "2.0.0", path = "crates/media-container" }
 rust-motion-media-hwaccel = { version = "2.0.0", path = "crates/media-hwaccel" }
+rust-motion-mcp         = { version = "2.0.0", path = "crates/mcp" }
 rust-motion-renderer    = { version = "2.0.0", path = "crates/renderer" }
 rust-motion-shapes      = { version = "2.0.0", path = "crates/shapes" }
 rust-motion-paths       = { version = "2.0.0", path = "crates/paths" }

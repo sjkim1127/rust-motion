@@ -193,7 +193,7 @@ fn adjustments() -> Vec<Adjustment> {
 
 /// Solid tiles of many colours and alphas: they rasterize identically on both
 /// backends, so any difference after filtering comes from the filter.
-fn colour_tiles() -> Vec<SceneNode> {
+pub(super) fn colour_tiles() -> Vec<SceneNode> {
     let mut seed = 0x2545_f491_u32;
     let mut next = move || {
         seed ^= seed << 13;
@@ -766,6 +766,8 @@ fn photo_filter_variants() -> Vec<FilterParams> {
     let mut variants = vec![
         offset(UndefinedAreas::Repeat),
         offset(UndefinedAreas::Transparent),
+        // Wraps a negative row on a height that is not a power of two.
+        offset(UndefinedAreas::Wrap),
         spherize(80.0, SpherizeMode::Normal),
         spherize(-45.0, SpherizeMode::VerticalOnly),
         FilterParams::Pinch { amount: -70.0 },
@@ -1287,8 +1289,9 @@ fn gpu_photo_filters_match_the_cpu_reference() {
     };
     let gpu = gpu.with_strict_gpu(true);
     let cpu = crate::tiny_skia_backend::TinySkiaBackend::headless();
-    // Not square, so swapped axes cannot pass.
-    let config = FrameConfig::new(SIZE, SIZE - 14, 0, 30.0);
+    // Not square, so swapped axes cannot pass, and neither side a power of
+    // two, where an unsigned remainder of a negative coordinate is also right.
+    let config = FrameConfig::new(SIZE - 3, SIZE - 14, 0, 30.0);
     let mut failures = Vec::new();
     let cases = photo_filters().into_iter().chain(photo_filter_variants());
     for (params, content) in cases.flat_map(|p| [(p.clone(), colour_tiles()), (p, islands())]) {

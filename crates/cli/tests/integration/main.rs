@@ -10,6 +10,7 @@ mod documented_commands;
 mod gpu_sandbox_integration;
 mod hybrid_and_studio_tests;
 mod killer_templates_integration;
+mod mcp_live_edit_tests;
 mod native_media_integration;
 mod render_formats_integration;
 #[cfg(feature = "rhai")]

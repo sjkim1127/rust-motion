@@ -688,6 +688,13 @@ async fn main() -> anyhow::Result<()> {
         } => {
             rust_motion_cli::studio::run_studio(*port, *open, project.as_deref()).await?;
         }
+        Commands::Mcp {
+            project,
+            port,
+            open,
+        } => {
+            rust_motion_cli::studio::run_mcp(*port, *open, project).await?;
+        }
 
         Commands::Validate {
             project,

@@ -27,6 +27,8 @@ mod error_tests;
 #[cfg(test)]
 mod sandbox_tests;
 #[cfg(test)]
+mod shader_portability_tests;
+#[cfg(test)]
 mod tests;
 
 pub use crate::render_ir::cache::{
@@ -330,7 +332,7 @@ impl WgpuBackend {
     ///
     /// With strict mode on, a frame that would use the CPU fallback or a
     /// bounded CPU island returns [`RasterError::Frame`] that names the
-    /// category and reason. Experimental, like the GPU backend itself.
+    /// category and reason.
     pub fn with_strict_gpu(self, strict: bool) -> Self {
         self.strict_gpu.store(strict, Ordering::Relaxed);
         self

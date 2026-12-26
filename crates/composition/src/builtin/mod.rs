@@ -7,11 +7,13 @@ mod basic;
 mod data;
 mod graphics;
 mod media;
+mod props;
 
 pub use basic::*;
 pub use data::*;
 pub use graphics::*;
 pub use media::*;
+pub use props::*;
 
 fn color_prop(props: &Value, key: &str, fallback: Color) -> Color {
     props

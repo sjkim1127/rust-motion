@@ -372,10 +372,7 @@ impl WgpuShaderRunner {
 
     /// Async constructor for GPU shader runner.
     pub async fn new_async() -> Result<Self, RasterError> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..Default::default()
-        });
+        let instance = crate::wgpu_backend::adapter::create_instance_for(wgpu::Backends::all());
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,

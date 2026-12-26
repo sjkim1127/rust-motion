@@ -2,6 +2,7 @@
 
 use crate::backend::RasterError;
 use serde::{Deserialize, Serialize};
+use std::sync::{Mutex, PoisonError};
 
 /// Description of the adapter wgpu selected, for diagnostics and policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,7 +54,7 @@ impl GpuAdapterInfo {
     }
 }
 
-/// Create the wgpu instance.
+/// Create a wgpu instance for the rasterizer.
 ///
 /// Only the primary APIs (Metal on macOS, Vulkan and DX12 on Windows, Vulkan on
 /// Linux) are considered by default: the OpenGL backend lacks the storage
@@ -62,10 +63,31 @@ impl GpuAdapterInfo {
 /// overrides the default.
 pub(crate) fn create_instance() -> wgpu::Instance {
     let backends = wgpu::util::backend_bits_from_env().unwrap_or(wgpu::Backends::PRIMARY);
-    wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends,
-        ..Default::default()
-    })
+    create_instance_for(backends)
+}
+
+/// A new instance for `backends`. The rasterizer creates all of its instances
+/// here.
+///
+/// NVIDIA's Vulkan driver (580.82 on Linux) can crash the process when threads
+/// load and unload it: two creating instances at once, or one exiting after the
+/// last instance was dropped. Creation therefore takes a lock, and the first
+/// instance of each backend set is kept, so the driver stays loaded. Each caller
+/// still gets its own instance: wgpu 22 can pair a device with another device's
+/// queue when threads share one.
+pub(crate) fn create_instance_for(backends: wgpu::Backends) -> wgpu::Instance {
+    static KEPT: Mutex<Vec<(wgpu::Backends, wgpu::Instance)>> = Mutex::new(Vec::new());
+    let create = || {
+        wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends,
+            ..Default::default()
+        })
+    };
+    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    if !kept.iter().any(|(of, _)| *of == backends) {
+        kept.push((backends, create()));
+    }
+    create()
 }
 
 /// Request an adapter and reject ones that cannot run the renderer.

@@ -44,7 +44,7 @@ Rust Motion은 프레임 번호의 함수를 영상으로 바꿉니다. 웹 브�
 - **병렬입니다.** 프레임을 여러 스레드에서 동시에 래스터화하고 순서대로 인코딩합니다. 선택 사항으로 `wgpu` GPU 백엔드와 하드웨어 인코더(VideoToolbox, NVENC)를 사용할 수 있습니다.
 - **여러 프런트엔드, 하나의 엔진.** Rust, Rhai 스크립트, Python, WebAssembly가 모두 같은 `Scene` IR을 만들어 냅니다. 기존 Remotion 프로젝트는 선택적 위임 브리지를 사용합니다.
 - **기능이 풍부합니다.** 애니메이션(보간, 스프링, 이징), 전환 효과, 노이즈, 도형과 SVG 경로, 텍스트 맞춤과 레이아웃, 자막(SRT/VTT/Whisper/ASS), 오디오 DSP, 차트, 색상 도구가 이 워크스페이스의 별도 crate로 제공됩니다.
-- **에이전트 친화적인 CLI.** JSON 출력 모드, 안정적인 종료 코드, 미디어 에셋용 샌드박스, `validate` / `inspect` / `doctor` 명령을 제공합니다. [CLI & Agent Reference](docs/user-guide/cli.md)를 참고하세요. `rust-motion skill install`을 실행하면 코딩 에이전트가 사용법을 익힙니다.
+- **에이전트 친화적인 CLI.** JSON 출력 모드, 안정적인 종료 코드, 미디어 에셋용 샌드박스, `validate` / `inspect` / `doctor` 명령을 제공합니다. [CLI & Agent Reference](docs/user-guide/cli.md)를 참고하세요. `rust-motion skill install`을 실행하면 코딩 에이전트가 사용법을 익힙니다. [`rust-motion mcp`](docs/user-guide/cli.md#313-mcp)를 사용하면 에이전트가 MCP로 프로젝트를 편집하는 동안 브라우저에서 지켜볼 수 있습니다.
 
 ### Remotion과의 비교
 
@@ -73,7 +73,7 @@ Rust Motion은 Remotion을 그대로 대체하는 제품이 아닙니다. 두 �
 WGSL 셰이더를 담은 Rhai 스크립트 하나([`examples/luna-moth-collage.rhai`](examples/luna-moth-collage.rhai))로 만들었으며, 이미지 파일은 쓰지 않습니다. 셰이더는 GPU에서만 실행되므로 `--backend gpu`가 필요합니다. 이 저장소를 체크아웃한 디렉터리에서 실행하세요.
 
 ```bash
-cargo run --release -p rust-motion-cli --features gpu -- render \
+cargo run --release -p rust-motion-cli -- render \
   --script examples/luna-moth-collage.rhai --backend gpu \
   --width 1080 --height 1350 --fps 30 --duration 120 -o luna-moth.mp4
 ```
@@ -98,10 +98,9 @@ cargo run --release -p rust-motion-cli --features gpu -- render \
 
 Rust Motion은 [SemVer 2.x](docs/specifications/stability.md)를 따릅니다.
 
-**안정(Stable):** `Scene` / `SceneNode` 타입, `SceneEmitter`와 시간 컨테이너(`SceneSequence`, `SceneSeries`, `SceneLoop`, `SceneTransitionSeries`), 프로젝트 스키마, 렌더러 API, CLI 명령 `render`, `render-project`, `validate`, `inspect`, `doctor`, `probe`, `serve`, 그리고 Python 바인딩.
+**안정(Stable):** `Scene` / `SceneNode` 타입, `SceneEmitter`와 시간 컨테이너(`SceneSequence`, `SceneSeries`, `SceneLoop`, `SceneTransitionSeries`), 프로젝트 스키마, 렌더러 API, CLI 명령 `render`, `render-project`, `validate`, `inspect`, `doctor`, `probe`, `serve`, `wgpu` GPU 백엔드(`--backend gpu`, CPU 래스터라이저가 계속 기준이자 기본값입니다), 그리고 Python 바인딩.
 
 **실험적(Experimental)**(마이너 릴리스에서 바뀔 수 있음):
-- `wgpu` GPU 백엔드(CPU 래스터라이저가 계속 기준입니다),
 - 브라우저 워커 백엔드(`--backend browser`),
 - 선택적 Remotion 호환 브리지(`rust-motion remotion ...`): 사용자 프로젝트에 설치된 Remotion 패키지와 Node.js에 위임합니다,
 - `rust-motion migrate`: Remotion `.tsx` 파일을 위한 휴리스틱 스캐폴딩 도구입니다. 출력은 충실한 포팅이 아니라 시작점으로 취급하세요.
@@ -338,7 +337,7 @@ rust_motion.render_still("HelloWorld", frame=30, output="thumbnail.png")
                   ▼                                     ▼
      ┌─────────────────────────┐           ┌─────────────────────────┐
      │ CPU rasterizer          │           │ GPU rasterizer          │
-     │ tiny-skia + Rayon       │           │ wgpu (experimental)     │
+     │ tiny-skia + Rayon       │           │ wgpu                    │
      │ (reference output)      │           │                         │
      └────────────┬────────────┘           └────────────┬────────────┘
                   └──────────────────┬──────────────────┘

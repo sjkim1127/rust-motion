@@ -2,6 +2,23 @@ use super::*;
 use crate::backend::{FrameConfig, RasterizerBackend};
 use crate::scene::{Color, GradientStop, ImageFit, Scene, SceneNode};
 
+/// NVIDIA's Vulkan driver crashed the process when threads created instances at
+/// the same time, or exited after the last one had been dropped.
+#[test]
+fn gpu_instances_can_be_created_and_dropped_on_many_threads() {
+    for _ in 0..12 {
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    start.wait();
+                    drop(super::adapter::create_instance());
+                });
+            }
+        });
+    }
+}
+
 #[test]
 fn test_wgpu_backend_init() {
     match WgpuBackend::new() {
@@ -7805,12 +7822,14 @@ fn assert_cases_native(chain_prefix: &[crate::scene::SceneFilter]) {
                     1.0,
                     crate::scene::BlendMode::Normal,
                     filters,
-                    // A steep threshold turns the gradient's one-level CPU/GPU
-                    // difference into a large one, so these two use flat colours.
-                    if matches!(name, "posterize" | "color_key") {
-                        flat_filter_content()
-                    } else {
-                        colour_filter_content()
+                    // The backends draw the gradient within one level of each
+                    // other. A threshold, or the slope of Levels near its black
+                    // point, amplifies that difference, so these filter solid
+                    // shapes, which both draw alike.
+                    match name {
+                        "posterize" | "color_key" => flat_filter_content(),
+                        "levels" => super::coverage_tests::colour_tiles(),
+                        _ => colour_filter_content(),
                     },
                 ),
             ],
@@ -7847,9 +7866,27 @@ fn gpu_colour_filters_after_a_blur_render_natively() {
     assert_cases_native(&[crate::scene::SceneFilter::Blur { sigma: 1.5 }]);
 }
 
+/// A backend, or `None` on a machine without an adapter, unless
+/// `RUST_MOTION_REQUIRE_GPU` says there has to be one.
+fn backend_or_skip(test: &str) -> Option<WgpuBackend> {
+    match WgpuBackend::new() {
+        Ok(backend) => Some(backend),
+        Err(error) => {
+            assert!(
+                !std::env::var("RUST_MOTION_REQUIRE_GPU").is_ok_and(|v| !v.is_empty() && v != "0"),
+                "{test}: RUST_MOTION_REQUIRE_GPU is set but no GPU adapter works: {error}"
+            );
+            println!("{test}: skipped, no GPU adapter ({error})");
+            None
+        }
+    }
+}
+
 #[test]
 fn non_text_gpu_frame_skips_text_atlas_upload() {
-    let gpu = WgpuBackend::new().expect("GPU adapter");
+    let Some(gpu) = backend_or_skip("non_text_gpu_frame_skips_text_atlas_upload") else {
+        return;
+    };
     let cfg = FrameConfig::new(128, 128, 0, 30.0);
     let rect_scene = Scene {
         nodes: vec![SceneNode::Rect {
@@ -7884,7 +7921,9 @@ fn non_text_gpu_frame_skips_text_atlas_upload() {
 
 #[test]
 fn wgpu_backend_shares_image_cache_with_fallback() {
-    let gpu = WgpuBackend::new().expect("GPU adapter");
+    let Some(gpu) = backend_or_skip("wgpu_backend_shares_image_cache_with_fallback") else {
+        return;
+    };
     assert!(Arc::ptr_eq(&gpu.image_cache, &gpu.fallback.image_cache()));
     let resized = gpu.with_image_cache_bytes(1024 * 1024);
     assert!(Arc::ptr_eq(
@@ -7985,25 +8024,17 @@ fn rows_pass_matches_cpu_for_sharpen_blur_and_mosaic() {
                 1.0,
                 crate::scene::BlendMode::Normal,
                 vec![crate::scene::SceneFilter::PhotoFilter(Box::new(params))],
-                colour_filter_content(),
+                // Both backends draw the tiles alike, so the difference is that
+                // of the passes. A gradient differs by a level before the
+                // filter, which sharpening doubles or triples.
+                super::coverage_tests::colour_tiles(),
             )],
         };
         let expected = cpu.render_frame(&scene, &cfg).unwrap();
         let actual = gpu.render_frame(&scene, &cfg).unwrap();
-        let (max, mean) = byte_diff(actual.as_raw(), expected.as_raw());
-        eprintln!("rows precision {name}: max={max} mean={mean:.4}");
-        if name == "unsharp_mask_120_threshold" {
-            // A positive threshold is a step function, so the float rows still flip
-            // single boundary pixels (~1.2 * 4 = 5..7 levels) while keeping mean ~0.
-            if mean > 0.05 || max > 8 {
-                failures.push(format!("{name}: max={max} mean={mean:.4}"));
-            }
-        } else if name == "unsharp_mask_120_no_threshold" {
-            // The float rows differ from the CPU by up to 3 levels here.
-            if max > 3 || mean > 0.05 {
-                failures.push(format!("{name}: max={max} mean={mean:.4}"));
-            }
-        } else if max > 2 {
+        let (max, share) = byte_diff(actual.as_raw(), expected.as_raw());
+        eprintln!("rows precision {name}: max={max} share={share:.4}");
+        if max > 1 {
             failures.push(format!("{name}: max byte diff {max}"));
         }
     }
