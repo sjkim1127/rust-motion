@@ -1953,3 +1953,318 @@ fn large_displacement_map_executes_on_cpu_reference() {
     assert_eq!(report.cpu_island_passes, 0);
     assert_eq!(exec_img.as_raw(), ref_img.as_raw());
 }
+
+/// A lit cube in front of the default camera.
+fn lit_cube() -> Box<crate::scene3d::Scene3D> {
+    use crate::mesh3d::{Quat, Vec3};
+    use crate::scene3d::{Geometry3D, Material3D, Node3D, Scene3D, Scene3DLight, Transform3D};
+
+    let mut scene = Scene3D::new();
+    let cube = Node3D::new(
+        Geometry3D::Cube { size: 150.0 },
+        Material3D::pbr(Color::rgb(220, 90, 40), 0.2, 0.4),
+    )
+    .with_transform(Transform3D {
+        rotation: Quat::from_euler(0.5, 0.6, 0.0),
+        ..Transform3D::default()
+    });
+    scene.add_node(cube);
+    scene.add_light(Scene3DLight::ambient(Color::WHITE, 0.3));
+    scene.add_light(Scene3DLight::directional(
+        Vec3::new(-0.4, -1.0, -0.6),
+        Color::WHITE,
+        0.9,
+    ));
+    Box::new(scene)
+}
+
+#[test]
+fn a_3d_viewport_lowers_to_its_own_pass_and_matches_the_cpu_render() {
+    let backend = TinySkiaBackend::headless();
+    let executor = CpuReferenceExecutor::new(&backend);
+    let opts = LowerOptions {
+        max_texture_dimension_2d: 8192,
+        capabilities: executor.capabilities().flags,
+        msaa_samples: 1,
+    };
+    let cfg = FrameConfig::new(128, 96, 0, 30.0);
+    let solid = |x: f32, y: f32, w: f32, h: f32, fill: Color| SceneNode::Rect {
+        x,
+        y,
+        w,
+        h,
+        fill,
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 0.0,
+    };
+    let scene = Scene {
+        nodes: vec![
+            solid(0.0, 0.0, 128.0, 96.0, Color::rgb(20, 30, 60)),
+            SceneNode::Group {
+                transform: Transform2D::translate(-12.0, 8.0),
+                opacity: 0.8,
+                children: vec![
+                    solid(40.0, 0.0, 30.0, 30.0, Color::rgb(0, 200, 0)),
+                    SceneNode::Scene3D {
+                        x: 2.0,
+                        y: 4.0,
+                        w: 120.0,
+                        h: 80.0,
+                        scene: lit_cube(),
+                        opacity: 0.75,
+                    },
+                    solid(60.0, 30.0, 20.0, 20.0, Color::rgba(255, 255, 0, 128)),
+                ],
+            },
+        ],
+    };
+
+    let plan = lower_scene_to_plan(&scene, &cfg, &opts).unwrap();
+    let passes = &plan.graph.passes;
+    assert!(passes
+        .iter()
+        .any(|p| matches!(p.op, PassOp::Scene3D { .. })));
+    assert!(!passes
+        .iter()
+        .any(|p| matches!(p.op, PassOp::CpuIsland { .. })));
+
+    let (planned, _) = executor.execute_plan(&plan, &cfg).unwrap();
+    let direct = backend.render_frame(&scene, &cfg).unwrap();
+    for (x, y, pixel) in direct.enumerate_pixels() {
+        let other = planned.get_pixel(x, y);
+        for i in 0..4 {
+            assert!(
+                pixel.0[i].abs_diff(other.0[i]) <= 1,
+                "{x},{y}: {pixel:?} != {other:?}"
+            );
+        }
+    }
+    // The cube is on screen, so the comparison covers it.
+    assert!(direct.get_pixel(50, 52).0[0] > 100);
+}
+
+#[test]
+fn a_3d_pass_needs_a_target_of_its_crop_size() {
+    let mut graph = RenderGraph::new(64, 64);
+    graph.add_resource(color_res(0, "out", 64, 64, ResourceLifetime::Output));
+    graph.set_output(ResourceId(0));
+    graph.add_pass(PassNode {
+        id: PassId(0),
+        label: "scene3d".into(),
+        op: PassOp::Scene3D {
+            scene: lit_cube(),
+            viewport: crate::scene3d::frame::Viewport3D::full(32, 32),
+        },
+        reads: Vec::new(),
+        writes: vec![ResourceId(0)],
+        order_deps: Vec::new(),
+        required_capabilities: CapabilityFlags::SCENE_3D,
+    });
+    assert!(matches!(
+        ExecutionPlan::compile(graph),
+        Err(GraphValidationError::InvalidPassParams { .. })
+    ));
+}
+
+/// The frame a plan with a CPU island gives must be the frame the CPU renderer draws.
+fn assert_island_matches_the_cpu_render(label: &str, scene: &Scene, cfg: &FrameConfig) {
+    let opts = LowerOptions {
+        max_texture_dimension_2d: 8192,
+        capabilities: CapabilityFlags::RASTER_2D_ANALYTIC
+            .union(CapabilityFlags::OFFSCREEN_COMPOSITE)
+            .union(CapabilityFlags::CPU_ISLAND),
+        msaa_samples: 1,
+    };
+    let plan = lower_scene_to_plan(scene, cfg, &opts).unwrap();
+    let backend = TinySkiaBackend::headless();
+    let (planned, report) = CpuReferenceExecutor::new(&backend)
+        .execute_plan(&plan, cfg)
+        .unwrap();
+    assert_eq!(report.cpu_island_passes, 1, "{label}");
+    assert!(
+        report.cpu_island_pixels < u64::from(cfg.width) * u64::from(cfg.height),
+        "{label}: the island covers the canvas"
+    );
+    let direct = backend.render_frame(scene, cfg).unwrap();
+    // Rounding of the island's composite is one level at most.
+    let apart = direct
+        .pixels()
+        .zip(planned.pixels())
+        .filter(|(a, b)| a.0.iter().zip(b.0).any(|(a, b)| a.abs_diff(b) > 1))
+        .count();
+    assert_eq!(apart, 0, "{label}: pixels that differ");
+}
+
+fn translucent_layer(children: Vec<SceneNode>) -> SceneNode {
+    SceneNode::Layer {
+        opacity: 0.6,
+        blend_mode: BlendMode::Normal,
+        clip: None,
+        mask: None,
+        mask_mode: MaskMode::Alpha,
+        filters: Vec::new(),
+        shadow: None,
+        children,
+    }
+}
+
+fn filled_rect(x: f32, y: f32, w: f32, h: f32, fill: Color) -> SceneNode {
+    SceneNode::Rect {
+        x,
+        y,
+        w,
+        h,
+        fill,
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 0.0,
+    }
+}
+
+fn viewport_of(w: f32, h: f32, scene: Box<crate::scene3d::Scene3D>, opacity: f32) -> SceneNode {
+    SceneNode::Scene3D {
+        x: 0.0,
+        y: 0.0,
+        w,
+        h,
+        scene,
+        opacity,
+    }
+}
+
+#[test]
+fn an_island_under_a_null_object_is_placed_as_the_cpu_draws_it() {
+    let cfg = FrameConfig::new(160, 96, 0, 30.0);
+    for (label, content) in [
+        ("viewport", viewport_of(70.0, 50.0, lit_cube(), 1.0)),
+        (
+            "rectangle",
+            filled_rect(0.0, 0.0, 70.0, 50.0, Color::rgb(220, 40, 40)),
+        ),
+    ] {
+        let scene = Scene {
+            nodes: vec![
+                filled_rect(0.0, 0.0, 160.0, 96.0, Color::rgb(20, 30, 60)),
+                translucent_layer(vec![SceneNode::NullObject {
+                    id: Some("rig".into()),
+                    transform: Transform2D::translate(80.0, 40.0),
+                    opacity: 1.0,
+                    children: vec![content, filled_rect(0.0, 0.0, 10.0, 10.0, Color::WHITE)],
+                }]),
+            ],
+        };
+        assert_island_matches_the_cpu_render(label, &scene, &cfg);
+    }
+}
+
+/// A turned viewport is drawn off screen at a size limited by the canvas, not by the
+/// island around it.
+#[test]
+fn a_turned_viewport_keeps_the_canvas_resolution_in_an_island() {
+    let cfg = FrameConfig::new(160, 96, 0, 30.0);
+    // A fine grid facing the camera, which blurs visibly when drawn at a lower resolution.
+    let camera = crate::scene3d::Scene3DCamera::perspective(
+        crate::mesh3d::Vec3::new(0.0, 0.0, 400.0),
+        crate::mesh3d::Vec3::new(0.0, 0.0, 0.0),
+        45.0,
+    );
+    let mut content = crate::scene3d::Scene3D::new().with_camera(camera);
+    content.background = crate::scene3d::Scene3DBackground::Solid {
+        color: Color::WHITE,
+    };
+    content.add_node(
+        crate::scene3d::Node3D::new(
+            crate::scene3d::Geometry3D::Plane {
+                width: 600.0,
+                height: 450.0,
+                subdivisions: 40,
+            },
+            crate::scene3d::Material3D::wireframe(Color::BLACK, 1.0),
+        )
+        .with_transform(crate::scene3d::Transform3D {
+            rotation: crate::mesh3d::Quat::from_euler(std::f32::consts::FRAC_PI_2, 0.0, 0.0),
+            ..Default::default()
+        }),
+    );
+    // The background is drawn by the GPU, which leaves the layer to a bounded island.
+    let scene = Scene {
+        nodes: vec![
+            filled_rect(0.0, 0.0, 160.0, 96.0, Color::rgb(20, 30, 60)),
+            translucent_layer(vec![
+                SceneNode::Group {
+                    transform: Transform2D::translate(-185.0, -165.0).with_rotate(10.0),
+                    opacity: 1.0,
+                    children: vec![viewport_of(240.0, 180.0, Box::new(content), 1.0)],
+                },
+                filled_rect(2.0, 2.0, 4.0, 4.0, Color::WHITE),
+            ]),
+        ],
+    };
+    assert_island_matches_the_cpu_render("turned viewport", &scene, &cfg);
+}
+
+/// The CPU renderer draws a viewport of NaN opacity as an opaque one, and every plan must.
+#[test]
+fn a_viewport_of_non_finite_opacity_is_drawn_like_the_cpu_render() {
+    let backend = TinySkiaBackend::headless();
+    let executor = CpuReferenceExecutor::new(&backend);
+    let opts = LowerOptions {
+        max_texture_dimension_2d: 8192,
+        capabilities: executor.capabilities().flags,
+        msaa_samples: 1,
+    };
+    let cfg = FrameConfig::new(96, 64, 0, 30.0);
+    for (label, group_opacity, node_opacity) in [
+        ("node NaN", 1.0, f32::NAN),
+        ("group NaN", f32::NAN, 1.0),
+        ("infinity times nothing", f32::INFINITY, 0.0),
+    ] {
+        let scene = Scene {
+            nodes: vec![SceneNode::Group {
+                transform: Transform2D::default(),
+                opacity: group_opacity,
+                children: vec![viewport_of(96.0, 64.0, lit_cube(), node_opacity)],
+            }],
+        };
+        let direct = backend.render_frame(&scene, &cfg).unwrap();
+        assert!(
+            direct.pixels().any(|p| p.0[3] > 0),
+            "{label}: CPU frame is empty"
+        );
+        let plan = lower_scene_to_plan(&scene, &cfg, &opts).unwrap();
+        let (planned, _) = executor.execute_plan(&plan, &cfg).unwrap();
+        assert_eq!(planned.as_raw(), direct.as_raw(), "{label}");
+    }
+}
+
+/// JSON writes NaN and both infinities as `null`, so these scenes have equal cache keys.
+#[test]
+fn plan_cache_tells_non_finite_floats_apart() {
+    let opts = LowerOptions {
+        max_texture_dimension_2d: 8192,
+        capabilities: CapabilityFlags::RASTER_2D_ANALYTIC,
+        msaa_samples: 4,
+    };
+    let cfg = FrameConfig::new(64, 64, 0, 30.0);
+    let scene = |far_clip: f32| {
+        let mut content = lit_cube();
+        content.camera.far_clip = far_clip;
+        Scene {
+            nodes: vec![viewport_of(64.0, 64.0, content, 1.0)],
+        }
+    };
+    let mut cache = PlanCache::new(8, 1024 * 1024);
+    let mut lower = |far_clip| {
+        cache
+            .get_or_lower(&scene(far_clip), &cfg, ColorSpace::Srgb, &opts)
+            .unwrap()
+    };
+    let not_a_number = lower(f32::NAN);
+    let infinite = lower(f32::INFINITY);
+    assert!(!std::sync::Arc::ptr_eq(&not_a_number, &infinite));
+    // An infinity equals itself, so its plan is reused.
+    assert!(std::sync::Arc::ptr_eq(&infinite, &lower(f32::INFINITY)));
+    let negative = lower(f32::NEG_INFINITY);
+    assert!(!std::sync::Arc::ptr_eq(&infinite, &negative));
+}

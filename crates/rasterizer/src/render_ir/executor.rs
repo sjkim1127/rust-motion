@@ -122,7 +122,8 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                 .union(CapabilityFlags::COPY_OP)
                 .union(CapabilityFlags::CPU_ISLAND)
                 .union(CapabilityFlags::RASTER_EXTENDED)
-                .union(CapabilityFlags::PROCEDURAL_NOISE),
+                .union(CapabilityFlags::PROCEDURAL_NOISE)
+                .union(CapabilityFlags::SCENE_3D),
             max_texture_dimension_2d: u32::MAX,
             supported_formats: vec![
                 PixelFormat::Rgba8Unorm,
@@ -453,6 +454,28 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                     }
                 }
 
+                PassOp::Scene3D { scene, viewport } => {
+                    let dst = match surfaces.get_mut(&dst_id) {
+                        Some(CpuSurface::Color(p)) => p,
+                        _ => {
+                            return Err(ExecutionError::SubmissionFailed {
+                                pass: pid,
+                                reason: "Scene3D destination is not a color surface".into(),
+                            })
+                        }
+                    };
+                    let image =
+                        crate::scene3d::software_render::render_scene3d_viewport(scene, viewport)
+                            .filter(|image| {
+                                (image.width(), image.height()) == (dst.width(), dst.height())
+                            })
+                            .ok_or_else(|| ExecutionError::SubmissionFailed {
+                                pass: pid,
+                                reason: "3D viewport does not match its target".into(),
+                            })?;
+                    dst.data_mut().copy_from_slice(image.data());
+                }
+
                 PassOp::CpuIsland {
                     scene,
                     bounds,
@@ -479,8 +502,12 @@ impl<'a> RenderExecutor for CpuReferenceExecutor<'a> {
                     let target_w = dst.width();
                     let target_h = dst.height();
                     dst.fill(tiny_skia::Color::TRANSPARENT);
-                    self.backend
-                        .render_nodes_into_pixmap(dst, &island_nodes, config.fps)?;
+                    self.backend.render_island_into_pixmap(
+                        dst,
+                        &island_nodes,
+                        config.fps,
+                        (config.width, config.height),
+                    )?;
                     report.cpu_island_passes += 1;
                     report.cpu_island_pixels += u64::from(target_w) * u64::from(target_h);
                     report.fallback_reasons.push(reason.clone());

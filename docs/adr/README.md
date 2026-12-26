@@ -17,6 +17,7 @@ after it is accepted; a later decision that changes it gets a new record that su
 | [0010](0010-shader-sources-are-checked-on-every-backend.md) | Every backend checks shader sources | Accepted |
 | [0011](0011-frames-are-premultiplied.md) | Rendered frames have premultiplied alpha | Accepted |
 | [0012](0012-the-wgpu-backend-is-supported.md) | The `wgpu` GPU backend is supported | Accepted |
+| [0013](0013-scene3d-reference-rasterizer.md) | Scene3D is defined by a shared draw list and a CPU reference rasterizer | Accepted |
 
 New records are numbered in order and use the sections of the existing ones: Context, Decision,
 Consequences.

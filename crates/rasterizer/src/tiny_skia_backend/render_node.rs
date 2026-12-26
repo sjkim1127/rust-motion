@@ -3,6 +3,8 @@
 use crate::backend::RasterError;
 use crate::gif_cache::GifFrameCache;
 use crate::scene::{BlendMode, ClipRegion, ImageFit, MaskMode, SceneNode, TrackMatteMode};
+use crate::scene3d::frame::viewport_opacity;
+use crate::scene3d::software_render::render_scene3d_on_canvas;
 use tiny_skia::{
     FillRule, Mask, MaskType, Paint, PathBuilder, Pixmap, PixmapPaint, PixmapRef,
     PremultipliedColorU8, Rect, Stroke, Transform,
@@ -1067,17 +1069,17 @@ pub(crate) fn render_node(
             scene,
             opacity: node_opacity,
         } => {
-            let eff_opacity = (opacity * node_opacity).min(1.0);
-            if eff_opacity > 0.0 {
-                crate::scene3d::render_scene3d_software(
+            if let Some(opacity) = viewport_opacity(opacity, *node_opacity) {
+                render_scene3d_on_canvas(
                     scene,
                     *x,
                     *y,
                     *w,
                     *h,
-                    eff_opacity,
+                    opacity,
                     pixmap,
                     transform,
+                    resources.canvas_side,
                 );
             }
         }

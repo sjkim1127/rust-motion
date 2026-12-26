@@ -8040,3 +8040,769 @@ fn rows_pass_matches_cpu_for_sharpen_blur_and_mosaic() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+// ---------------------------------------------------------------------------
+// Native Scene3D passes
+// ---------------------------------------------------------------------------
+
+/// A spinning cube over a floor, lit by `lights`, in the viewport `[x, y, w, h]`.
+fn cube_viewport(
+    [x, y, w, h]: [f32; 4],
+    lights: &[crate::scene3d::Scene3DLight],
+    spin: f32,
+) -> SceneNode {
+    use crate::mesh3d::Vec3;
+    use crate::scene3d::{
+        Geometry3D, Material3D, Node3D, Scene3D, Scene3DCamera, Scene3DLight, Transform3D,
+    };
+    let mut content = Scene3D::new().with_camera(Scene3DCamera::perspective(
+        Vec3::new(0.0, 120.0, 260.0),
+        Vec3::new(0.0, 0.0, 0.0),
+        40.0,
+    ));
+    content.add_light(Scene3DLight::ambient(Color::WHITE, 0.3));
+    for light in lights {
+        content.add_light(*light);
+    }
+    content.add_node(Node3D::new(
+        Geometry3D::Plane {
+            width: 240.0,
+            height: 200.0,
+            subdivisions: 1,
+        },
+        Material3D::pbr(Color::rgb(200, 200, 190), 0.0, 0.8),
+    ));
+    let mut transform = Transform3D::from_euler(0.3, spin, 0.0);
+    transform.translation = Vec3::new(0.0, 45.0, 0.0);
+    content.add_node(
+        Node3D::new(
+            Geometry3D::Cube { size: 55.0 },
+            Material3D::pbr(Color::rgb(65, 195, 240), 0.3, 0.4),
+        )
+        .with_transform(transform),
+    );
+    SceneNode::Scene3D {
+        x,
+        y,
+        w,
+        h,
+        scene: Box::new(content),
+        opacity: 1.0,
+    }
+}
+
+/// Lights that cast shadows: one directional light, or with `point` also a point light,
+/// which needs seven shadow views of the smaller size instead of one of the larger.
+fn casting_lights(point: bool) -> Vec<crate::scene3d::Scene3DLight> {
+    use crate::mesh3d::Vec3;
+    use crate::scene3d::Scene3DLight;
+    let mut lights = vec![Scene3DLight::directional(
+        Vec3::new(-0.4, -0.8, -0.3),
+        Color::WHITE,
+        0.9,
+    )];
+    if point {
+        lights.push(Scene3DLight::point(
+            Vec3::new(60.0, 140.0, 40.0),
+            Color::rgb(255, 190, 120),
+            1.2,
+            600.0,
+        ));
+    }
+    for light in &mut lights {
+        light.casts_shadows = true;
+    }
+    lights
+}
+
+fn backdrop_rect(size: f32) -> SceneNode {
+    SceneNode::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: size,
+        h: size,
+        fill: Color::rgb(15, 22, 38),
+        stroke: None,
+        stroke_width: 0.0,
+        corner_radius: 0.0,
+    }
+}
+
+#[test]
+fn scene3d_plans_draw_natively_on_the_general_path() {
+    use crate::render_ir::{PassOp, RenderExecutor};
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping native Scene3D plan test");
+        return;
+    };
+    let lights = casting_lights(false);
+    let viewport = |rect| cube_viewport(rect, &lights, 0.5);
+    let cases = [
+        ("alone", vec![viewport([0.0, 0.0, 128.0, 128.0])], 1),
+        (
+            "over content",
+            vec![backdrop_rect(128.0), viewport([16.0, 8.0, 96.0, 96.0])],
+            1,
+        ),
+        (
+            "in a translucent group",
+            vec![
+                backdrop_rect(128.0),
+                SceneNode::Group {
+                    transform: crate::scene::Transform2D::translate(10.0, 4.0),
+                    opacity: 0.5,
+                    children: vec![backdrop_rect(40.0), viewport([8.0, 8.0, 80.0, 60.0])],
+                },
+            ],
+            1,
+        ),
+        (
+            "two, partly off the canvas",
+            vec![
+                viewport([-30.0, -20.0, 100.0, 90.0]),
+                viewport([80.0, 90.0, 100.0, 90.0]),
+            ],
+            2,
+        ),
+    ];
+    let cfg = FrameConfig::new(128, 128, 0, 30.0);
+    for (label, nodes, viewports) in cases {
+        let plan = gpu.compile_render_plan(&Scene { nodes }, &cfg).unwrap();
+        let ops = |matching: fn(&PassOp) -> bool| {
+            plan.pass_order
+                .iter()
+                .filter_map(|pid| plan.graph.pass(*pid))
+                .filter(|pass| matching(&pass.op))
+                .count()
+        };
+        assert_eq!(
+            ops(|op| matches!(op, PassOp::CpuIsland { .. })),
+            0,
+            "{label}"
+        );
+        assert_eq!(
+            ops(|op| matches!(op, PassOp::Scene3D { .. })),
+            viewports,
+            "{label}"
+        );
+        assert!(executor::plan_uses_general_dag(&plan), "{label}");
+        let (_, report) = gpu.execute_plan(&plan, &cfg).unwrap();
+        assert_eq!(report.cpu_island_passes, 0, "{label}");
+    }
+    assert_eq!(gpu.cpu_island_frames(), 0);
+    assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+
+    // A viewport entirely off the canvas draws nothing and needs no 3D pass.
+    let nodes = vec![backdrop_rect(128.0), viewport([200.0, 0.0, 50.0, 50.0])];
+    let plan = gpu.compile_render_plan(&Scene { nodes }, &cfg).unwrap();
+    assert!(!executor::plan_uses_general_dag(&plan));
+    let (image, _) = gpu.execute_plan(&plan, &cfg).unwrap();
+    assert_eq!(image.get_pixel(64, 64).0, [15, 22, 38, 255]);
+}
+
+/// A scene with both a shader and a 3D viewport used to fail for lack of `raster_extended`.
+#[test]
+fn shader_scenes_draw_3d_viewports() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping shader and Scene3D test");
+        return;
+    };
+    let cfg = FrameConfig::new(128, 128, 0, 30.0);
+    let lights = casting_lights(false);
+    let content = vec![
+        backdrop_rect(128.0),
+        cube_viewport([16.0, 8.0, 80.0, 80.0], &lights, 0.5),
+    ];
+    let without = gpu
+        .render_frame(
+            &Scene {
+                nodes: content.clone(),
+            },
+            &cfg,
+        )
+        .unwrap();
+    let mut nodes = content;
+    nodes.push(SceneNode::Shader {
+        x: 96.0,
+        y: 96.0,
+        w: 32.0,
+        h: 32.0,
+        source: "return vec4<f32>(1.0, 0.0, 0.0, 1.0);".into(),
+        time: 0.0,
+        params: [0.0; 4],
+        opacity: 1.0,
+    });
+    let with = gpu.render_frame(&Scene { nodes }, &cfg).unwrap();
+    // The viewport is drawn as without the shader, which covers its own corner.
+    for (x, y, pixel) in with.enumerate_pixels() {
+        if x < 96 || y < 96 {
+            let expected = without.get_pixel(x, y);
+            let close = pixel
+                .0
+                .iter()
+                .zip(expected.0)
+                .all(|(a, b)| a.abs_diff(b) <= 1);
+            assert!(close, "({x}, {y}): {pixel:?} and {expected:?}");
+        }
+    }
+    assert_eq!(with.get_pixel(112, 112).0, [255, 0, 0, 255]);
+}
+
+#[test]
+fn stream_reads_back_native_3d_frames_in_order() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping native Scene3D stream test");
+        return;
+    };
+    let Ok(reference) = WgpuBackend::new() else {
+        return;
+    };
+    let lights = casting_lights(false);
+    // Deferred 3D frames, one whose crop changes size every time, interleaved with
+    // ring and other multi-pass frames.
+    let scene_for = |frame: u32| match frame % 4 {
+        0 => Scene {
+            nodes: vec![
+                backdrop_rect(64.0),
+                cube_viewport([4.0, 4.0, 56.0, 56.0], &lights, frame as f32 * 0.3),
+            ],
+        },
+        1 => Scene {
+            nodes: vec![cube_viewport(
+                [-20.0 - frame as f32, 8.0, 64.0, 48.0],
+                &lights,
+                frame as f32 * 0.3,
+            )],
+        },
+        2 => plain_rect_scene(frame),
+        _ => blur_layer_scene(frame),
+    };
+    let total = 16;
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+    gpu.render_stream(
+        total,
+        &|f| Ok(scene_for(f)),
+        &|f| FrameConfig::new(64, 64, f, 30.0),
+        &mut |f, rgba: &[u8]| {
+            frames.push((f, rgba.to_vec()));
+            Ok(())
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        frames.iter().map(|(f, _)| *f).collect::<Vec<_>>(),
+        (0..total).collect::<Vec<_>>()
+    );
+    for (f, streamed) in &frames {
+        let expected = reference
+            .render_frame(&scene_for(*f), &FrameConfig::new(64, 64, *f, 30.0))
+            .unwrap();
+        assert_eq!(
+            streamed,
+            expected.as_raw(),
+            "frame {f} differs from render_frame"
+        );
+    }
+    assert_eq!(gpu.cpu_island_frames(), 0);
+    assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+}
+
+#[test]
+fn pooled_3d_targets_do_not_leak_earlier_frames() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping pooled Scene3D target test");
+        return;
+    };
+    let one = casting_lights(false);
+    let seven = casting_lights(true);
+    let cfg = FrameConfig::new(96, 96, 0, 30.0);
+    // Shadow maps of both sizes, growing and reusing layers, and viewports whose sizes
+    // come back, each rendered against a backend that drew nothing before.
+    for (lights, rect, spin) in [
+        (&one, [0.0, 0.0, 96.0, 96.0], 0.2),
+        (&seven, [0.0, 0.0, 96.0, 96.0], 1.1),
+        (&seven, [8.0, 8.0, 64.0, 64.0], 0.7),
+        (&one, [0.0, 0.0, 96.0, 96.0], 1.9),
+        (&seven, [0.0, 0.0, 96.0, 96.0], 2.3),
+    ] {
+        let scene = Scene {
+            nodes: vec![cube_viewport(rect, lights, spin)],
+        };
+        let pooled = gpu.render_frame(&scene, &cfg).unwrap();
+        let fresh = WgpuBackend::new()
+            .unwrap()
+            .render_frame(&scene, &cfg)
+            .unwrap();
+        assert_eq!(pooled.as_raw(), fresh.as_raw(), "{rect:?} spin {spin}");
+    }
+}
+
+/// The CPU frame of `scene` must be within the conformance suite's `SCENE_3D` tolerance of
+/// `frame`: a mean channel difference of 0.5, and at most 1% of pixels more than 8 apart.
+fn assert_scene3d_close(label: &str, frame: &[u8], scene: &Scene, cfg: &FrameConfig) {
+    let expected = TinySkiaBackend::headless()
+        .render_frame(scene, cfg)
+        .expect("CPU frame");
+    assert_eq!(frame.len(), expected.as_raw().len(), "{label}: frame size");
+    let (mut sum, mut outliers) = (0u64, 0usize);
+    for (a, b) in frame.chunks_exact(4).zip(expected.as_raw().chunks_exact(4)) {
+        let apart = [0, 1, 2, 3].map(|i| a[i].abs_diff(b[i]));
+        sum += apart.iter().map(|d| u64::from(*d)).sum::<u64>();
+        outliers += usize::from(apart.iter().any(|d| *d > 8));
+    }
+    let mean = sum as f64 / frame.len() as f64;
+    let share = outliers as f64 / (frame.len() / 4) as f64;
+    assert!(
+        mean <= 0.5 && share <= 0.01,
+        "{label}: mean difference {mean:.3}, {share:.4} of the pixels more than 8 apart"
+    );
+}
+
+fn faded_layer(children: Vec<SceneNode>) -> SceneNode {
+    SceneNode::Layer {
+        opacity: 0.5,
+        blend_mode: crate::scene::BlendMode::Normal,
+        clip: None,
+        mask: None,
+        mask_mode: Default::default(),
+        filters: Vec::new(),
+        shadow: None,
+        children,
+    }
+}
+
+#[test]
+fn strict_gpu_stream_draws_3d_viewports_natively() {
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping strict Scene3D stream test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let lights = casting_lights(false);
+    // The second viewport has not faded in yet. It shares a translucent layer, so it stays
+    // in the layer, and no raster pass may stumble over it.
+    let scene_for = |frame: u32| Scene {
+        nodes: vec![
+            backdrop_rect(128.0),
+            cube_viewport([16.0, 8.0, 96.0, 96.0], &lights, frame as f32 * 0.4),
+            faded_layer(vec![
+                backdrop_rect(20.0),
+                SceneNode::Scene3D {
+                    x: 40.0,
+                    y: 40.0,
+                    w: 32.0,
+                    h: 32.0,
+                    scene: Default::default(),
+                    opacity: 0.0,
+                },
+            ]),
+        ],
+    };
+    let config_for = |frame| FrameConfig::new(128, 128, frame, 30.0);
+    let mut frames = 0;
+    gpu.render_stream(
+        4,
+        &|f| Ok(scene_for(f)),
+        &|f| config_for(f),
+        &mut |f, rgba: &[u8]| {
+            assert_scene3d_close(&format!("frame {f}"), rgba, &scene_for(f), &config_for(f));
+            frames += 1;
+            Ok(())
+        },
+    )
+    .expect("strict mode renders a lit 3D scene on the GPU");
+    assert_eq!(frames, 4);
+    assert_eq!(gpu.cpu_island_frames(), 0);
+    assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+}
+
+/// A viewport that shares a translucent layer has no pass of its own. No raster pass may
+/// draw it either, so the layer costs one bounded CPU island.
+#[test]
+fn a_viewport_in_a_translucent_layer_costs_a_bounded_island() {
+    use crate::render_ir::{PassOp, RenderExecutor};
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping Scene3D island test");
+        return;
+    };
+    let lights = casting_lights(false);
+    let scene = Scene {
+        nodes: vec![
+            backdrop_rect(128.0),
+            faded_layer(vec![
+                backdrop_rect(40.0),
+                cube_viewport([32.0, 32.0, 64.0, 64.0], &lights, 0.5),
+            ]),
+        ],
+    };
+    let cfg = FrameConfig::new(128, 128, 0, 30.0);
+    let plan = gpu.compile_render_plan(&scene, &cfg).unwrap();
+    let islands = plan
+        .pass_order
+        .iter()
+        .filter_map(|pid| plan.graph.pass(*pid))
+        .filter(|pass| {
+            matches!(
+                pass.op,
+                PassOp::CpuIsland {
+                    bounds: Some(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(islands, 1);
+    let (image, report) = gpu.execute_plan(&plan, &cfg).unwrap();
+    assert_eq!(report.cpu_island_passes, 1);
+    assert_scene3d_close("translucent layer", image.as_raw(), &scene, &cfg);
+}
+
+/// Animations pass through viewports of no size and no opacity; strict mode must not
+/// refuse them wherever they are.
+#[test]
+fn a_viewport_that_draws_nothing_costs_no_fallback() {
+    use crate::scene::Transform2D;
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping empty Scene3D test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let empty = |w: f32, opacity: f32| SceneNode::Scene3D {
+        x: 8.0,
+        y: 8.0,
+        w,
+        h: 30.0,
+        scene: Default::default(),
+        opacity,
+    };
+    let cfg = FrameConfig::new(64, 64, 0, 30.0);
+    for (label, nodes) in [
+        ("no width", vec![empty(0.0, 1.0)]),
+        ("no opacity", vec![empty(40.0, 0.0)]),
+        (
+            "in a translucent layer",
+            vec![faded_layer(vec![backdrop_rect(40.0), empty(0.0, 1.0)])],
+        ),
+        (
+            "under a rotated group",
+            vec![SceneNode::Group {
+                transform: Transform2D::translate(60.0, 4.0).with_rotate(90.0),
+                opacity: 1.0,
+                children: vec![backdrop_rect(40.0), empty(40.0, 0.0)],
+            }],
+        ),
+    ] {
+        let scene = Scene { nodes };
+        let image = gpu
+            .render_frame(&scene, &cfg)
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+        assert_scene3d_close(label, image.as_raw(), &scene, &cfg);
+    }
+    assert_eq!(gpu.cpu_island_frames(), 0);
+    assert_eq!(gpu.render_stats().cpu_fallback_frames, 0);
+}
+
+/// `render_frame` and `render_stream`, whose CPU islands render on a worker thread, must
+/// both give the CPU frame.
+fn assert_frame_and_stream_close(gpu: &WgpuBackend, label: &str, scene: &Scene, size: [u32; 2]) {
+    let config_for = |frame| FrameConfig::new(size[0], size[1], frame, 30.0);
+    let image = gpu.render_frame(scene, &config_for(0)).unwrap();
+    assert_scene3d_close(label, image.as_raw(), scene, &config_for(0));
+    let mut frames = 0;
+    gpu.render_stream(
+        3,
+        &|_| Ok(scene.clone()),
+        &|f| config_for(f),
+        &mut |f, rgba: &[u8]| {
+            assert_scene3d_close(&format!("{label}, frame {f}"), rgba, scene, &config_for(f));
+            frames += 1;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(frames, 3, "{label}");
+}
+
+#[test]
+fn a_null_object_in_a_translucent_layer_moves_its_island() {
+    use crate::scene::Transform2D;
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping null object island test");
+        return;
+    };
+    let mut viewport = cube_viewport([0.0, 0.0, 70.0, 50.0], &casting_lights(false), 0.5);
+    if let SceneNode::Scene3D { scene, .. } = &mut viewport {
+        scene.background = crate::scene3d::Scene3DBackground::Solid {
+            color: Color::rgb(220, 40, 40),
+        };
+    }
+    let mut rectangle = backdrop_rect(50.0);
+    if let SceneNode::Rect { fill, .. } = &mut rectangle {
+        *fill = Color::rgb(220, 40, 40);
+    }
+    for (label, content) in [("viewport", viewport), ("rectangle", rectangle)] {
+        let scene = Scene {
+            nodes: vec![
+                backdrop_rect(96.0),
+                faded_layer(vec![SceneNode::NullObject {
+                    id: Some("rig".into()),
+                    transform: Transform2D::translate(80.0, 40.0),
+                    opacity: 1.0,
+                    children: vec![content, backdrop_rect(10.0)],
+                }]),
+            ],
+        };
+        assert_frame_and_stream_close(&gpu, label, &scene, [160, 96]);
+    }
+}
+
+#[test]
+fn a_turned_viewport_in_a_translucent_layer_keeps_its_resolution() {
+    use crate::mesh3d::{Quat, Vec3};
+    use crate::scene::Transform2D;
+    use crate::scene3d::{
+        Geometry3D, Material3D, Node3D, Scene3D, Scene3DBackground, Scene3DCamera, Transform3D,
+    };
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping turned Scene3D island test");
+        return;
+    };
+    // A fine grid facing the camera, which blurs visibly when drawn at a lower resolution.
+    let mut content = Scene3D::new().with_camera(Scene3DCamera::perspective(
+        Vec3::new(0.0, 0.0, 400.0),
+        Vec3::new(0.0, 0.0, 0.0),
+        45.0,
+    ));
+    content.background = Scene3DBackground::Solid {
+        color: Color::WHITE,
+    };
+    content.add_node(
+        Node3D::new(
+            Geometry3D::Plane {
+                width: 600.0,
+                height: 450.0,
+                subdivisions: 40,
+            },
+            Material3D::wireframe(Color::BLACK, 1.0),
+        )
+        .with_transform(Transform3D {
+            rotation: Quat::from_euler(std::f32::consts::FRAC_PI_2, 0.0, 0.0),
+            ..Transform3D::default()
+        }),
+    );
+    // Mostly left of and above the canvas. The background is drawn by the GPU, which leaves
+    // the layer to a bounded island.
+    let scene = Scene {
+        nodes: vec![
+            backdrop_rect(160.0),
+            faded_layer(vec![
+                SceneNode::Group {
+                    transform: Transform2D::translate(-185.0, -165.0).with_rotate(10.0),
+                    opacity: 1.0,
+                    children: vec![SceneNode::Scene3D {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 240.0,
+                        h: 180.0,
+                        scene: Box::new(content),
+                        opacity: 1.0,
+                    }],
+                },
+                backdrop_rect(4.0),
+            ]),
+        ],
+    };
+    assert_frame_and_stream_close(&gpu, "turned viewport", &scene, [160, 96]);
+}
+
+/// The CPU renderer draws a viewport of NaN opacity as an opaque one.
+#[test]
+fn viewports_of_non_finite_opacity_are_drawn_like_the_cpu_reference() {
+    use crate::scene::Transform2D;
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping non-finite Scene3D opacity test");
+        return;
+    };
+    let Ok(strict) = WgpuBackend::new() else {
+        return;
+    };
+    let strict = strict.with_strict_gpu(true);
+    let lights = casting_lights(false);
+    let viewport = |node_opacity| {
+        let mut node = cube_viewport([8.0, 4.0, 80.0, 56.0], &lights, 0.5);
+        if let SceneNode::Scene3D { opacity, .. } = &mut node {
+            *opacity = node_opacity;
+        }
+        node
+    };
+    let group = |transform, opacity, child| SceneNode::Group {
+        transform,
+        opacity,
+        children: vec![child],
+    };
+    let still = Transform2D::default;
+    let cfg = FrameConfig::new(96, 64, 0, 30.0);
+    // Whether the viewport can still get a pass of its own.
+    for (label, node, native) in [
+        ("node NaN", viewport(f32::NAN), true),
+        ("group NaN", group(still(), f32::NAN, viewport(1.0)), true),
+        (
+            "infinity times nothing",
+            group(still(), f32::INFINITY, viewport(0.0)),
+            true,
+        ),
+        (
+            "node NaN under a turned group",
+            group(still().with_rotate(5.0), 1.0, viewport(f32::NAN)),
+            false,
+        ),
+        (
+            "node NaN in a translucent layer",
+            faded_layer(vec![backdrop_rect(20.0), viewport(f32::NAN)]),
+            false,
+        ),
+    ] {
+        let scene = Scene { nodes: vec![node] };
+        let image = gpu.render_frame(&scene, &cfg).unwrap();
+        assert_scene3d_close(label, image.as_raw(), &scene, &cfg);
+        if native {
+            let image = strict
+                .render_frame(&scene, &cfg)
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+            assert_scene3d_close(label, image.as_raw(), &scene, &cfg);
+        }
+    }
+}
+
+/// The plan cache key writes NaN and infinity alike.
+#[test]
+fn a_plan_of_nan_3d_values_is_not_reused_for_infinite_ones() {
+    use crate::mesh3d::Vec3;
+    use crate::scene3d::{Geometry3D, Material3D, Node3D, Scene3D, Scene3DCamera, Scene3DLight};
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping non-finite plan cache test");
+        return;
+    };
+    let scene_with = |far: f32| {
+        let mut camera = Scene3DCamera::perspective(
+            Vec3::new(0.0, 0.0, 20_000.0),
+            Vec3::new(0.0, 0.0, 0.0),
+            45.0,
+        );
+        camera.far_clip = far;
+        let mut content = Scene3D::new().with_camera(camera);
+        content.add_light(Scene3DLight::point(
+            Vec3::new(0.0, 0.0, 10_000.0),
+            Color::rgb(0, 255, 0),
+            2.0,
+            far,
+        ));
+        content.add_node(Node3D::new(
+            Geometry3D::Cube { size: 9000.0 },
+            Material3D::pbr(Color::WHITE, 0.0, 0.9),
+        ));
+        Scene {
+            nodes: vec![SceneNode::Scene3D {
+                x: 0.0,
+                y: 0.0,
+                w: 64.0,
+                h: 64.0,
+                scene: Box::new(content),
+                opacity: 1.0,
+            }],
+        }
+    };
+    let cfg = FrameConfig::new(64, 64, 0, 30.0);
+    for far in [f32::NAN, f32::INFINITY] {
+        let scene = scene_with(far);
+        let image = gpu.render_frame(&scene, &cfg).unwrap();
+        assert_scene3d_close(&format!("far {far}"), image.as_raw(), &scene, &cfg);
+    }
+}
+
+#[test]
+fn nested_groups_place_a_3d_viewport_the_same_on_gpu_and_cpu() {
+    use crate::scene::Transform2D;
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping nested Scene3D group test");
+        return;
+    };
+    let gpu = gpu.with_strict_gpu(true);
+    let mut viewport = cube_viewport([2.0, 4.0, 40.0, 30.0], &casting_lights(false), 0.5);
+    if let SceneNode::Scene3D { scene, .. } = &mut viewport {
+        scene.background = crate::scene3d::Scene3DBackground::Solid {
+            color: Color::rgb(10, 120, 60),
+        };
+    }
+    let group = |transform, child| SceneNode::Group {
+        transform,
+        opacity: 1.0,
+        children: vec![child],
+    };
+    let scene = Scene {
+        nodes: vec![group(
+            Transform2D::translate(40.0, 20.0),
+            group(
+                Transform2D::default().with_scale(1.5, 1.5),
+                group(Transform2D::translate(4.0, 6.0), viewport),
+            ),
+        )],
+    };
+    let cfg = FrameConfig::new(160, 128, 0, 30.0);
+    let image = gpu.render_frame(&scene, &cfg).unwrap();
+
+    // The solid background fills the viewport, so what is drawn is its rectangle:
+    // translate(40, 20) of scale(1.5) of translate(4, 6) of [2, 4, 40, 30].
+    let drawn: Vec<(u32, u32)> = image
+        .enumerate_pixels()
+        .filter(|(_, _, pixel)| pixel.0[3] != 0)
+        .map(|(x, y, _)| (x, y))
+        .collect();
+    let xs = || drawn.iter().map(|(x, _)| *x);
+    let ys = || drawn.iter().map(|(_, y)| *y);
+    assert_eq!(
+        (xs().min(), ys().min(), xs().max(), ys().max()),
+        (Some(49), Some(35), Some(108), Some(79))
+    );
+    assert_eq!(drawn.len(), 60 * 45);
+    assert_scene3d_close("nested groups", image.as_raw(), &scene, &cfg);
+}
+
+#[test]
+fn a_viewport_larger_than_the_device_limit_is_an_error() {
+    use crate::scene3d::{frame::Viewport3D, prepare::prepare, Scene3D};
+    let Ok(gpu) = WgpuBackend::new() else {
+        println!("GPU backend unavailable; skipping Scene3D limit test");
+        return;
+    };
+    let max = gpu.ctx.device.limits().max_texture_dimension_2d;
+    // The limit is checked first, so this target is never drawn into.
+    let target = gpu
+        .ctx
+        .device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: super::types::RENDER_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default());
+    for (width, height) in [(max + 1, 1), (1, max + 1)] {
+        let frame = prepare(&Scene3D::new(), &Viewport3D::full(width, height));
+        let error = gpu
+            .scene3d
+            .draw(&gpu.ctx, &frame, &target)
+            .expect_err("oversized viewport")
+            .to_string();
+        assert!(error.contains("limit"), "{width}x{height}: {error}");
+    }
+}

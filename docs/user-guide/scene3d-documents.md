@@ -139,25 +139,14 @@ removed (`removed`).
 
 ## Rendering
 
-There are three ways to see a document. All of them use the CPU renderer.
+There are three ways to see a document. All of them use the CPU reference rasterizer described in
+[3D scene rendering](scene3d-rendering.md).
 
 | How | What you get |
 |---|---|
 | `rust-motion scene3d render scene.json -o scene.png` | one PNG at the viewport size |
 | `rust-motion studio --project scene.json` | a browser page that follows the file |
 | MCP tool `scene3d_render` | the picture in the tool result |
-
-This renderer is a preview, not a finished look. It draws whole flat-shaded faces from far to near:
-
-- A large face, such as a floor or a table top, can be painted over objects that rest on it, so they
-  disappear from the picture.
-- A face with a corner behind the camera, nearer than `camera.near` or farther than `camera.far`
-  (1000 m by default) is left out.
-- There are no shadows, surfaces that cross each other can be drawn in the wrong order, and thin
-  seams show between faces.
-
-An object missing from the picture may still be in the scene. Check positions, contact and framing
-with the facts that `scene3d_inspect` and `scene3d_apply` report, not with the picture.
 
 In Rust, `render_png(&resolved, None)` returns the PNG. `ResolvedScene::scene` is an ordinary
 `Scene3D`, so you can also draw it with `render_scene3d_software`, or put it on a composition with

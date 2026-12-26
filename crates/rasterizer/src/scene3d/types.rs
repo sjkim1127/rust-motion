@@ -5,6 +5,22 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::mesh3d::{Mat4 as Matrix4, Quat as Quaternion, Vec3 as Vector3};
 
+/// The unit vector along `v`, or `fallback` if `v` has no direction. Unlike
+/// [`Vec3::normalize`], this works for vectors of any length.
+pub(crate) fn unit_or(v: Vec3, fallback: Vec3) -> Vec3 {
+    let largest = v.x.abs().max(v.y.abs()).max(v.z.abs());
+    if !(largest > 0.0 && largest.is_finite()) {
+        return fallback;
+    }
+    let v = Vec3::new(v.x / largest, v.y / largest, v.z / largest);
+    let length = v.length();
+    if length.is_finite() {
+        Vec3::new(v.x / length, v.y / length, v.z / length)
+    } else {
+        fallback
+    }
+}
+
 /// Axis-aligned 3D bounding box (AABB).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Aabb3D {

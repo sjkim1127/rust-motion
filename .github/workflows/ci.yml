@@ -191,7 +191,24 @@ jobs:
           vulkaninfo --summary
 
       - name: GPU backend unit tests
-        run: 'cargo test --locked -p rust-motion-rasterizer --features gpu --lib -- wgpu_backend:: render_ir:: --skip wgpu_backend::error_tests ${{ runner.os == ''Windows'' && ''--test-threads=1'' || '''' }}'
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            # WARP runs out of memory when one process creates too many devices (see error_tests below).
+            cargo test --locked -p rust-motion-rasterizer --features gpu --lib -- wgpu_backend:: render_ir:: --skip wgpu_backend::error_tests --skip wgpu_backend::tests:: --test-threads=1
+            list="$(mktemp)"
+            trap 'rm -f "$list" "$list".part_*' EXIT
+            cargo test --locked -p rust-motion-rasterizer --features gpu --lib -- wgpu_backend::tests:: --list --format=terse \
+              | sed -n 's/: test$//p' > "$list"
+            test -s "$list"
+            split -n l/3 "$list" "$list".part_
+            for part in "$list".part_*; do
+              mapfile -t names < "$part"
+              cargo test --locked -p rust-motion-rasterizer --features gpu --lib -- --exact "${names[@]}" --test-threads=1
+            done
+          else
+            cargo test --locked -p rust-motion-rasterizer --features gpu --lib -- wgpu_backend:: render_ir:: --skip wgpu_backend::error_tests
+          fi
 
       # In a process of their own: they break several devices, and in one process
       # with the tests above WARP ran out of memory, for a reason not yet known.

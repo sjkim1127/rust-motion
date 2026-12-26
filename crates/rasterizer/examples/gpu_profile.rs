@@ -110,9 +110,9 @@ mod bench {
             mixed_fractal_noise,
         ),
         (
-            "mixed_3d_island",
-            "Scene3D cube as a bounded CPU island in a GPU frame",
-            mixed_3d_island,
+            "mixed_3d",
+            "Scene3D cube drawn by the GPU between 2D content",
+            mixed_3d,
         ),
         (
             "mixed_unsharp",
@@ -305,7 +305,7 @@ mod bench {
         scene
     }
 
-    fn mixed_3d_island(input: &SceneInput) -> Scene {
+    fn mixed_3d(input: &SceneInput) -> Scene {
         use rust_motion_rasterizer::mesh3d::Vec3;
         use rust_motion_rasterizer::scene3d::{
             Geometry3D, Material3D, Node3D, Scene3D, Scene3DCamera, Scene3DLight,

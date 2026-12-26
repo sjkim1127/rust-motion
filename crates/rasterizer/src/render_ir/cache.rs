@@ -3,7 +3,8 @@
 //! Caches lowered [`ExecutionPlan`] values only under complete canonical keys
 //! (serialized scene bytes including parameters and asset paths, target
 //! dimensions, color space, device generation, and backend lowering options),
-//! with strict entry and byte budgets and LRU eviction.
+//! with strict entry and byte budgets and LRU eviction. JSON writes NaN and both
+//! infinities as `null`, so a plan is reused only if its scene also compares equal.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -43,7 +44,8 @@ pub enum SelectedBackend {
     Cpu,
 }
 
-/// Canonical, collision-free key for an [`ExecutionPlan`].
+/// Canonical key for an [`ExecutionPlan`]. Scenes that differ only in non-finite floats
+/// share it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct PlanCacheKey {
     width: u32,
@@ -85,8 +87,8 @@ impl PlanCacheKey {
     }
 
     fn estimated_bytes(&self) -> usize {
-        // Key bytes plus a conservative factor for the lowered ExecutionPlan copy.
-        self.scene_bytes.len().saturating_mul(2).saturating_add(256)
+        // Key bytes plus a conservative factor for the scene and ExecutionPlan copies.
+        self.scene_bytes.len().saturating_mul(3).saturating_add(256)
     }
 }
 
@@ -104,6 +106,8 @@ pub struct PlanCacheStats {
 
 struct CachedPlanEntry {
     plan: Arc<ExecutionPlan>,
+    /// What the plan was lowered from.
+    scene: Scene,
     bytes: usize,
 }
 
@@ -179,13 +183,17 @@ impl PlanCache {
         }
     }
 
-    /// Look up a cached plan by complete key, updating LRU recency on hit.
-    pub(crate) fn get(&mut self, key: &PlanCacheKey) -> Option<Arc<ExecutionPlan>> {
+    /// Look up the cached plan of `scene` under its key, updating LRU recency on hit.
+    fn get(&mut self, key: &PlanCacheKey, scene: &Scene) -> Option<Arc<ExecutionPlan>> {
         if key.device_generation != self.device_generation {
             self.misses = self.misses.saturating_add(1);
             return None;
         }
-        let plan = self.entries.get(key).map(|e| Arc::clone(&e.plan));
+        let plan = self
+            .entries
+            .get(key)
+            .filter(|entry| entry.scene == *scene)
+            .map(|entry| Arc::clone(&entry.plan));
         if plan.is_some() {
             self.hits = self.hits.saturating_add(1);
             self.touch(key);
@@ -196,7 +204,7 @@ impl PlanCache {
     }
 
     /// Insert a lowered plan, evicting oldest entries to stay within budgets.
-    pub(crate) fn insert(&mut self, key: PlanCacheKey, plan: Arc<ExecutionPlan>) {
+    fn insert(&mut self, key: PlanCacheKey, scene: &Scene, plan: Arc<ExecutionPlan>) {
         if self.max_entries == 0 || self.max_bytes == 0 {
             return;
         }
@@ -217,6 +225,7 @@ impl PlanCache {
             key,
             CachedPlanEntry {
                 plan,
+                scene: scene.clone(),
                 bytes: entry_bytes,
             },
         );
@@ -231,7 +240,7 @@ impl PlanCache {
         color_space: ColorSpace,
         opts: &LowerOptions,
     ) -> Result<Arc<ExecutionPlan>, GraphValidationError> {
-        let max_scene_bytes = self.max_bytes / 2;
+        let max_scene_bytes = self.max_bytes / 3;
         if let Some(key) = (self.max_entries > 0 && max_scene_bytes > 0)
             .then(|| {
                 PlanCacheKey::from_scene(
@@ -246,11 +255,11 @@ impl PlanCache {
             })
             .flatten()
         {
-            if let Some(hit) = self.get(&key) {
+            if let Some(hit) = self.get(&key, scene) {
                 return Ok(hit);
             }
             let plan = Arc::new(lower_scene_to_plan(scene, config, opts)?);
-            self.insert(key, Arc::clone(&plan));
+            self.insert(key, scene, Arc::clone(&plan));
             return Ok(plan);
         }
         self.misses = self.misses.saturating_add(1);

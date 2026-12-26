@@ -11,13 +11,14 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 mod raster2d;
+mod scene3d;
 
 use image::RgbaImage;
 use metal::foreign_types::{ForeignType, ForeignTypeRef};
 use metal::{
-    CommandBuffer, CommandQueue, CompileOptions, ComputePipelineState, Device, MTLOrigin,
-    MTLPixelFormat, MTLRegion, MTLResourceOptions, MTLSize, MTLStorageMode, MTLTextureType,
-    MTLTextureUsage, Texture, TextureDescriptor, TextureRef,
+    CommandBuffer, CommandQueue, CompileOptions, ComputePipelineState, Device,
+    MTLCommandBufferStatus, MTLOrigin, MTLPixelFormat, MTLRegion, MTLResourceOptions, MTLSize,
+    MTLStorageMode, MTLTextureType, MTLTextureUsage, Texture, TextureDescriptor, TextureRef,
 };
 use rust_motion_media_hwaccel::{HardwarePixelBuffer, HardwarePixelFormat, MetalTextureCache};
 
@@ -26,14 +27,43 @@ use crate::backend::{
 };
 use crate::render_ir::{
     decode_lut3d_params, lower_scene_to_plan, CapabilityFlags, ClearOp, ExecutionError,
-    ExecutionPlan, ExecutionReport, ExecutorCapabilities, LowerOptions, PassOp, PixelFormat,
-    RenderExecutor, ResourceId, KERNEL_COLOR_MATRIX, KERNEL_LUT_3D, KERNEL_SEPARABLE_BOX_BLUR_H,
-    KERNEL_SEPARABLE_BOX_BLUR_V,
+    ExecutionPlan, ExecutionReport, ExecutorCapabilities, LowerOptions, PassId, PassOp,
+    PixelFormat, RenderExecutor, ResourceId, KERNEL_COLOR_MATRIX, KERNEL_LUT_3D,
+    KERNEL_SEPARABLE_BOX_BLUR_H, KERNEL_SEPARABLE_BOX_BLUR_V,
 };
 use crate::scene::{BlendMode, Scene, SceneNode, Transform2D};
 use crate::tiny_skia_backend::color_blend::composite_custom_psd_blend;
 use crate::tiny_skia_backend::{svgpath_to_tiny_skia, TinySkiaBackend};
+use scene3d::MAX_DIMENSION;
 use tiny_skia::{FillRule, Paint, Pixmap, Transform};
+
+/// Commit `cmd` and wait for it. The GPU can give up on a command buffer, for example when a
+/// pass overflows the tiler's parameter buffer, and leave its targets half drawn. That must
+/// fail the frame instead of returning those pixels.
+fn commit_and_wait(cmd: &metal::CommandBufferRef, pass: PassId) -> Result<(), ExecutionError> {
+    cmd.commit();
+    cmd.wait_until_completed();
+    match cmd.status() {
+        MTLCommandBufferStatus::Completed => Ok(()),
+        status => Err(ExecutionError::SubmissionFailed {
+            pass,
+            reason: format!("the GPU did not complete the work queued up to here ({status:?})"),
+        }),
+    }
+}
+
+/// [`commit_and_wait`] for the work still queued, if any.
+fn wait_for_pending(pending: Option<CommandBuffer>, pass: PassId) -> Result<(), ExecutionError> {
+    match pending {
+        Some(cmd) => commit_and_wait(&cmd, pass),
+        None => Ok(()),
+    }
+}
+
+/// The pass that errors in the work after the pass loop are reported against.
+fn last_pass(plan: &ExecutionPlan) -> PassId {
+    plan.pass_order.last().copied().unwrap_or(PassId(0))
+}
 
 const METAL_COMPUTE_MSL: &str = r#"
 #include <metal_stdlib>
@@ -427,6 +457,7 @@ pub struct MetalComputeExecutor {
     device: Device,
     queue: CommandQueue,
     raster2d_pipeline: OnceLock<Result<raster2d::MetalRaster2dPipeline, String>>,
+    scene3d: scene3d::MetalScene3d,
     compute_lib: OnceLock<Result<metal::Library, String>>,
     box_blur_pipeline: OnceLock<Result<ComputePipelineState, String>>,
     color_matrix_pipeline: OnceLock<Result<ComputePipelineState, String>>,
@@ -466,6 +497,7 @@ impl MetalComputeExecutor {
             device,
             queue,
             raster2d_pipeline: OnceLock::new(),
+            scene3d: Default::default(),
             compute_lib: OnceLock::new(),
             box_blur_pipeline: OnceLock::new(),
             color_matrix_pipeline: OnceLock::new(),
@@ -765,11 +797,25 @@ impl MetalComputeExecutor {
         let mut scratch_surfaces: Vec<MetalSurface> = Vec::new();
         let mut used_buffers: Vec<metal::Buffer> = Vec::new();
         for res in &plan.graph.resources {
-            if res.width == 0 || res.height == 0 {
+            // Metal aborts the process for a texture over its limit.
+            let refused = if res.width == 0 || res.height == 0 {
+                Some(format!(
+                    "invalid resource dimensions {}x{}",
+                    res.width, res.height
+                ))
+            } else if res.width.max(res.height) > MAX_DIMENSION {
+                Some(format!(
+                    "{}x{} pixels exceed the Metal texture limit of {MAX_DIMENSION}",
+                    res.width, res.height
+                ))
+            } else {
+                None
+            };
+            if let Some(reason) = refused {
                 self.release_surfaces(surfaces, scratch_surfaces);
                 return Err(ExecutionError::ResourceAllocation {
                     resource: res.id,
-                    reason: format!("invalid resource dimensions {}x{}", res.width, res.height),
+                    reason,
                 });
             }
             let fmt = if res.format.is_mask() {
@@ -804,12 +850,8 @@ impl MetalComputeExecutor {
         };
 
         let mut pending_cmd: Option<CommandBuffer> = None;
-        let flush_gpu = |pending: &mut Option<CommandBuffer>| {
-            if let Some(cmd) = pending.take() {
-                cmd.commit();
-                cmd.wait_until_completed();
-            }
-        };
+        let flush_gpu =
+            |pending: &mut Option<CommandBuffer>, pass| wait_for_pending(pending.take(), pass);
 
         for &pid in &plan.pass_order {
             let pass = plan
@@ -820,7 +862,7 @@ impl MetalComputeExecutor {
 
             match &pass.op {
                 PassOp::PathMask { path_d, transform } => {
-                    flush_gpu(&mut pending_cmd);
+                    flush_gpu(&mut pending_cmd, pid)?;
                     let path = svgpath_to_tiny_skia(path_d).ok_or_else(|| {
                         ExecutionError::SubmissionFailed {
                             pass: pid,
@@ -899,7 +941,7 @@ impl MetalComputeExecutor {
                             continue;
                         }
                     }
-                    flush_gpu(&mut pending_cmd);
+                    flush_gpu(&mut pending_cmd, pid)?;
                     self.cpu_raster2d_passes.fetch_add(1, Ordering::Relaxed);
                     let mask_bytes = match path_mask {
                         Some(mid) => {
@@ -978,6 +1020,22 @@ impl MetalComputeExecutor {
                     );
                 }
 
+                PassOp::Scene3D { scene, viewport } => {
+                    let dst =
+                        surfaces
+                            .get(&dst_id)
+                            .ok_or_else(|| ExecutionError::SubmissionFailed {
+                                pass: pid,
+                                reason: "Scene3D destination missing".into(),
+                            })?;
+                    let cmd = pending_cmd
+                        .get_or_insert_with(|| self.queue.new_command_buffer().to_owned());
+                    self.scene3d
+                        .encode(&self.device, cmd, dst.texture.as_ref(), scene, viewport)
+                        .map_err(|reason| ExecutionError::SubmissionFailed { pass: pid, reason })?;
+                    report.gpu_passes += 1;
+                }
+
                 // Lowering only emits this for executors with `PROCEDURAL_NOISE`.
                 PassOp::FractalNoise { .. } => {
                     return Err(ExecutionError::UnsupportedCapability {
@@ -992,7 +1050,7 @@ impl MetalComputeExecutor {
                     bounds,
                     reason,
                 } => {
-                    flush_gpu(&mut pending_cmd);
+                    flush_gpu(&mut pending_cmd, pid)?;
                     let dst =
                         surfaces
                             .get(&dst_id)
@@ -1016,8 +1074,12 @@ impl MetalComputeExecutor {
                             reason: "failed to allocate CpuIsland pixmap".into(),
                         })?;
                     pm.fill(tiny_skia::Color::TRANSPARENT);
-                    self.cpu_ref
-                        .render_nodes_into_pixmap(&mut pm, &nodes, config.fps)?;
+                    self.cpu_ref.render_island_into_pixmap(
+                        &mut pm,
+                        &nodes,
+                        config.fps,
+                        (config.width, config.height),
+                    )?;
                     let bytes = pm.data();
                     self.upload(
                         surfaces
@@ -1304,7 +1366,7 @@ impl MetalComputeExecutor {
                         });
                         report.gpu_passes += 1;
                     } else {
-                        flush_gpu(&mut pending_cmd);
+                        flush_gpu(&mut pending_cmd, pid)?;
                         let src_bytes = self.readback_rgba(&src.texture, src.width, src.height);
                         let dst_bytes = self.readback_rgba(&dst.texture, dst.width, dst.height);
                         let mut src_pm = Pixmap::new(src.width, src.height).expect("valid dims");
@@ -1426,12 +1488,10 @@ impl MetalComputeExecutor {
         let out_surf = match surfaces.get(&out_id) {
             Some(s) => s,
             None => {
-                if let Some(cmd) = pending_cmd {
-                    cmd.commit();
-                    cmd.wait_until_completed();
-                }
+                let completed = wait_for_pending(pending_cmd, last_pass(plan));
                 self.release_instance_buffers(used_buffers);
                 self.release_surfaces(surfaces, scratch_surfaces);
+                completed?;
                 return Err(ExecutionError::ResourceAllocation {
                     resource: out_id,
                     reason: "missing Metal output surface".into(),
@@ -1446,12 +1506,10 @@ impl MetalComputeExecutor {
                 pb.width(),
                 pb.height()
             );
-            if let Some(cmd) = pending_cmd {
-                cmd.commit();
-                cmd.wait_until_completed();
-            }
+            let completed = wait_for_pending(pending_cmd, last_pass(plan));
             self.release_instance_buffers(used_buffers);
             self.release_surfaces(surfaces, scratch_surfaces);
+            completed?;
             return Err(ExecutionError::SubmissionFailed {
                 pass: crate::render_ir::PassId(0),
                 reason,
@@ -1497,12 +1555,12 @@ impl MetalComputeExecutor {
             out_surf.width,
             out_surf.height,
         );
-        cmd.commit();
-        cmd.wait_until_completed();
+        let completed = commit_and_wait(&cmd, last_pass(plan));
         drop(bound);
         cache.flush();
         self.release_instance_buffers(used_buffers);
         self.release_surfaces(surfaces, scratch_surfaces);
+        completed?;
 
         Ok(report)
     }
@@ -1563,12 +1621,10 @@ impl MetalComputeExecutor {
         let out_surf = match surfaces.get(&out_id) {
             Some(s) => s,
             None => {
-                if let Some(cmd) = pending_cmd {
-                    cmd.commit();
-                    cmd.wait_until_completed();
-                }
+                let completed = wait_for_pending(pending_cmd, last_pass(plan));
                 self.release_instance_buffers(used_buffers);
                 self.release_surfaces(surfaces, scratch_surfaces);
+                completed?;
                 return Err(ExecutionError::ResourceAllocation {
                     resource: out_id,
                     reason: "missing Metal output surface".into(),
@@ -1583,12 +1639,10 @@ impl MetalComputeExecutor {
                 pb.width(),
                 pb.height()
             );
-            if let Some(cmd) = pending_cmd {
-                cmd.commit();
-                cmd.wait_until_completed();
-            }
+            let completed = wait_for_pending(pending_cmd, last_pass(plan));
             self.release_instance_buffers(used_buffers);
             self.release_surfaces(surfaces, scratch_surfaces);
+            completed?;
             return Err(ExecutionError::SubmissionFailed {
                 pass: crate::render_ir::PassId(0),
                 reason,
@@ -1599,12 +1653,10 @@ impl MetalComputeExecutor {
                 "4:2:0 bi-planar conversion requires even dimensions, got {}x{}",
                 out_surf.width, out_surf.height
             );
-            if let Some(cmd) = pending_cmd {
-                cmd.commit();
-                cmd.wait_until_completed();
-            }
+            let completed = wait_for_pending(pending_cmd, last_pass(plan));
             self.release_instance_buffers(used_buffers);
             self.release_surfaces(surfaces, scratch_surfaces);
+            completed?;
             return Err(ExecutionError::SubmissionFailed {
                 pass: crate::render_ir::PassId(0),
                 reason,
@@ -1652,13 +1704,13 @@ impl MetalComputeExecutor {
             out_surf.width / 2,
             out_surf.height / 2,
         );
-        cmd.commit();
-        cmd.wait_until_completed();
+        let completed = commit_and_wait(&cmd, last_pass(plan));
         drop(bound_uv);
         drop(bound_y);
         cache.flush();
         self.release_instance_buffers(used_buffers);
         self.release_surfaces(surfaces, scratch_surfaces);
+        completed?;
 
         Ok(report)
     }
@@ -1679,8 +1731,9 @@ impl RenderExecutor for MetalComputeExecutor {
                 .union(CapabilityFlags::COMPUTE_PASS)
                 .union(CapabilityFlags::COPY_OP)
                 .union(CapabilityFlags::CPU_ISLAND)
-                .union(CapabilityFlags::RASTER_EXTENDED),
-            max_texture_dimension_2d: 16_384,
+                .union(CapabilityFlags::RASTER_EXTENDED)
+                .union(CapabilityFlags::SCENE_3D),
+            max_texture_dimension_2d: MAX_DIMENSION,
             supported_formats: vec![
                 PixelFormat::Rgba8Unorm,
                 PixelFormat::Rgba8UnormSrgb,
@@ -1698,11 +1751,12 @@ impl RenderExecutor for MetalComputeExecutor {
     ) -> Result<(RgbaImage, ExecutionReport), ExecutionError> {
         let (surfaces, scratch_surfaces, used_buffers, out_id, report, pending_cmd) =
             self.execute_plan_to_surface(plan, config)?;
-        if let Some(cmd) = pending_cmd {
-            cmd.commit();
-            cmd.wait_until_completed();
-        }
+        let completed = wait_for_pending(pending_cmd, last_pass(plan));
         self.release_instance_buffers(used_buffers);
+        if let Err(error) = completed {
+            self.release_surfaces(surfaces, scratch_surfaces);
+            return Err(error);
+        }
         let out = match surfaces.get(&out_id) {
             Some(s) => s,
             None => {

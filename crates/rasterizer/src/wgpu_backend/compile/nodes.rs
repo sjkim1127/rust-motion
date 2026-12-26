@@ -1,6 +1,7 @@
 //! Scene compilation entry points: turns a scene tree into GPU draw commands.
 
 use super::*;
+use crate::scene3d::frame::viewport_opacity;
 
 #[cfg(test)]
 pub(crate) fn compile_scene(scene: &Scene, font: &TinySkiaBackend) -> Option<Vec<DrawCommand>> {
@@ -1041,206 +1042,17 @@ pub(crate) fn compile_nodes(
                 });
             }
 
+            // Drawn by a pass of its own (`PassOp::Scene3D`); a scene that gets none is
+            // drawn by the CPU renderer. A viewport that draws nothing, as the CPU
+            // decides it, needs neither.
             SceneNode::Scene3D {
-                x,
-                y,
                 w,
                 h,
-                scene: scene3d,
                 opacity: node_opacity,
+                ..
             } => {
-                if ![*x, *y, *w, *h, *node_opacity]
-                    .iter()
-                    .all(|v| v.is_finite())
-                {
+                if viewport_opacity(opacity, *node_opacity).is_some() && *w > 0.0 && *h > 0.0 {
                     return None;
-                }
-                if *w <= 0.0 || *h <= 0.0 {
-                    continue;
-                }
-                let combined_opacity = opacity * node_opacity;
-                if combined_opacity <= 0.0 {
-                    continue;
-                }
-                if let crate::scene3d::Scene3DBackground::Solid { color } = scene3d.background {
-                    let mut bg = GpuInstance::solid(color, combined_opacity, transform);
-                    bg.kind_data[0] = 0;
-                    bg.bounds = [*x, *y, *w, *h];
-                    bg.shape_bounds = bg.bounds;
-                    output.push(DrawCommand::Analytic { instance: bg });
-                }
-                let items = scene3d.collect_render_items();
-                let cam = &scene3d.camera;
-                struct ProjectedFace {
-                    depth: f32,
-                    points: Vec<(f32, f32)>,
-                    fill_color: Option<Color>,
-                    stroke_color: Option<Color>,
-                    stroke_width: f32,
-                }
-                let mut faces: Vec<ProjectedFace> = Vec::new();
-                for item in items {
-                    let mesh = item.geometry.to_mesh();
-                    if mesh.vertices.is_empty() || mesh.faces.is_empty() {
-                        continue;
-                    }
-                    let is_wireframe =
-                        matches!(item.material, crate::scene3d::Material3D::Wireframe(_));
-                    let wireframe_width = match item.material {
-                        crate::scene3d::Material3D::Wireframe(wf) => wf.line_width,
-                        _ => 1.0,
-                    };
-                    let is_double_sided = match item.material {
-                        crate::scene3d::Material3D::Pbr(pbr) => pbr.double_sided,
-                        _ => false,
-                    };
-                    let model_matrices: Vec<(crate::mesh3d::Mat4, Option<Color>)> =
-                        if let Some(inst) = item.instancing {
-                            inst.instances
-                                .iter()
-                                .map(|i| {
-                                    let local_mat =
-                                        crate::mesh3d::Mat4::from_translation_rotation_scale(
-                                            i.position, i.rotation, i.scale,
-                                        );
-                                    (item.world_matrix * local_mat, i.color_override)
-                                })
-                                .collect()
-                        } else {
-                            vec![(item.world_matrix, None)]
-                        };
-                    for (model_mat, color_override) in model_matrices {
-                        let base_color =
-                            color_override.unwrap_or_else(|| item.material.base_color());
-                        let world_verts: Vec<crate::mesh3d::Vec3> = mesh
-                            .vertices
-                            .iter()
-                            .map(|&v| model_mat.transform_point(v))
-                            .collect();
-                        let screen_coords: Vec<Option<(f32, f32, f32)>> = world_verts
-                            .iter()
-                            .map(|&wv| {
-                                cam.project_point(wv, *w, *h)
-                                    .map(|(sx, sy, d)| (*x + sx, *y + sy, d))
-                            })
-                            .collect();
-                        for face in &mesh.faces {
-                            if face.len() < 3 {
-                                continue;
-                            }
-                            let mut pts = Vec::with_capacity(face.len());
-                            let mut avg_depth = 0.0_f32;
-                            let mut clipped = false;
-                            for &idx in face {
-                                match screen_coords.get(idx).copied().flatten() {
-                                    Some((sx, sy, depth)) => {
-                                        pts.push((sx, sy));
-                                        avg_depth += depth;
-                                    }
-                                    None => {
-                                        clipped = true;
-                                        break;
-                                    }
-                                }
-                            }
-                            if clipped {
-                                continue;
-                            }
-                            avg_depth /= face.len() as f32;
-                            let v0 = world_verts[face[0]];
-                            let v1 = world_verts[face[1]];
-                            let v2 = world_verts[face[2]];
-                            let e1 =
-                                crate::mesh3d::Vec3::new(v1.x - v0.x, v1.y - v0.y, v1.z - v0.z);
-                            let e2 =
-                                crate::mesh3d::Vec3::new(v2.x - v0.x, v2.y - v0.y, v2.z - v0.z);
-                            let normal = e1.cross(e2).normalize();
-                            let to_cam = crate::mesh3d::Vec3::new(
-                                cam.position.x - v0.x,
-                                cam.position.y - v0.y,
-                                cam.position.z - v0.z,
-                            )
-                            .normalize();
-                            if !is_wireframe && !is_double_sided && normal.dot(to_cam) <= 0.0 {
-                                continue;
-                            }
-                            let shaded = crate::scene3d::software_render::evaluate_face_color(
-                                base_color,
-                                normal,
-                                v0,
-                                &scene3d.lights,
-                            );
-                            if is_wireframe {
-                                faces.push(ProjectedFace {
-                                    depth: avg_depth,
-                                    points: pts,
-                                    fill_color: None,
-                                    stroke_color: Some(shaded),
-                                    stroke_width: wireframe_width,
-                                });
-                            } else {
-                                faces.push(ProjectedFace {
-                                    depth: avg_depth,
-                                    points: pts,
-                                    fill_color: Some(shaded),
-                                    stroke_color: Some(Color::rgba(0, 0, 0, 30)),
-                                    stroke_width: 0.5,
-                                });
-                            }
-                        }
-                    }
-                }
-                faces.sort_by(|a, b| b.depth.total_cmp(&a.depth));
-                let stroke_res = transform
-                    .get_scale()
-                    .0
-                    .max(transform.get_scale().1)
-                    .max(1.0);
-                for face in faces {
-                    if let Some(fill) = face.fill_color {
-                        let mut vertices = Vec::with_capacity(face.points.len());
-                        let mut indices = Vec::with_capacity((face.points.len() - 2) * 3);
-                        for &(px, py) in &face.points {
-                            vertices.push(GpuVertex { position: [px, py] });
-                        }
-                        for i in 1..face.points.len() - 1 {
-                            indices.push(0);
-                            indices.push(i as u32);
-                            indices.push((i + 1) as u32);
-                        }
-                        output.push(DrawCommand::Mesh {
-                            instance: GpuInstance::solid(fill, combined_opacity, transform),
-                            vertices,
-                            indices,
-                        });
-                    }
-                    if let Some(stroke_col) = face.stroke_color.filter(|_| face.stroke_width > 0.0)
-                    {
-                        let mut pb = tiny_skia::PathBuilder::new();
-                        for (i, &(px, py)) in face.points.iter().enumerate() {
-                            if i == 0 {
-                                pb.move_to(px, py);
-                            } else {
-                                pb.line_to(px, py);
-                            }
-                        }
-                        pb.close();
-                        if let Some(path) = pb.finish() {
-                            if let Some(stroked) = path.stroke(
-                                &Stroke {
-                                    width: face.stroke_width,
-                                    ..Default::default()
-                                },
-                                stroke_res,
-                            ) {
-                                if let Some(cmd) =
-                                    mesh_command(&stroked, stroke_col, combined_opacity, transform)
-                                {
-                                    output.push(cmd);
-                                }
-                            }
-                        }
-                    }
                 }
             }
 
