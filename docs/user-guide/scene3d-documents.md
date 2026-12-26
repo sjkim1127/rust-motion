@@ -125,7 +125,8 @@ removed (`removed`).
 
 `ResolvedScene::scene` is an ordinary `Scene3D`. Render it with `render_scene3d_software`, or put it on
 a composition with `Scene3DEmitter::from_scene`. The MCP server does not render 3D scenes to images
-and does not place them on the timeline yet.
+and does not place them on the timeline yet. [3D scene rendering](scene3d-rendering.md) describes
+what the renderer draws and its limits.
 
 ## Not implemented
 

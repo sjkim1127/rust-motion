@@ -68,7 +68,7 @@ default = []
 # Enable wgpu GPU-accelerated offscreen rendering
 gpu = ["wgpu", "pollster", "lyon_tessellation", "dep:bytemuck"]
 # Enable direct Apple Silicon Metal compute RenderExecutor & zero-copy IOSurface VideoToolbox encode
-metal = ["dep:metal"]
+metal = ["dep:metal", "dep:bytemuck"]
 
 [dev-dependencies]
 criterion = { workspace = true }

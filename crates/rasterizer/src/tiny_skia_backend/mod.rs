@@ -181,8 +181,21 @@ impl TinySkiaBackend {
         nodes: &[crate::scene::SceneNode],
         fps: f64,
     ) -> Result<(), RasterError> {
+        let canvas = (pixmap.width(), pixmap.height());
+        self.render_island_into_pixmap(pixmap, nodes, fps, canvas)
+    }
+
+    /// Render `nodes` into a pixmap that holds a part of a `canvas`, such as a CPU island.
+    pub(crate) fn render_island_into_pixmap(
+        &self,
+        pixmap: &mut Pixmap,
+        nodes: &[crate::scene::SceneNode],
+        fps: f64,
+        canvas: (u32, u32),
+    ) -> Result<(), RasterError> {
         self.check_shader_sources(nodes)?;
         let resources = RenderResources {
+            canvas_side: canvas.0.max(canvas.1),
             font: &self.font,
             images: &self.images,
             videos: &self.videos,
@@ -291,6 +304,7 @@ impl TinySkiaBackend {
         canvas: (u32, u32),
     ) -> Result<Option<(u32, u32, image::RgbaImage)>, RasterError> {
         let resources = RenderResources {
+            canvas_side: canvas.0.max(canvas.1),
             font: &self.font,
             images: &self.images,
             videos: &self.videos,
@@ -362,5 +376,7 @@ pub(crate) struct RenderResources<'a> {
     audios: &'a crate::audio_cache::AudioCache,
     sampling_fps: f64,
     security: &'a crate::security::MediaSecurityPolicy,
+    /// The longer side of the canvas; the pixmap drawn into may hold only a part of it.
+    canvas_side: u32,
     warnings: &'a Warnings,
 }

@@ -555,3 +555,41 @@ fn gltf_assets_keep_their_authored_size() {
         crate::scene3d::Geometry3D::Mesh(_)
     ));
 }
+
+/// A renderer that draws whole faces from back to front paints the floor over the cup: the
+/// floor's triangles are nearer on average than a cup by its far edge.
+#[test]
+fn a_cup_at_the_far_side_of_a_floor_is_drawn() {
+    let scene = resolved(&doc(json!({
+        "viewport": { "width": 320, "height": 180 },
+        "background": "#000000",
+        "nodes": [
+            { "id": "floor", "shape": { "type": "plane", "width": 4.0, "depth": 4.0 },
+              "material": { "color": "#8b8b8b" } },
+            { "id": "cup", "shape": { "type": "cylinder", "radius": 0.15, "height": 0.15 },
+              "material": { "color": "#c0392b" },
+              "place": { "on": "floor", "offset": [0.0, -1.4] } }
+        ],
+        // Flat base colors, so the cup's color can be found exactly.
+        "lights": [],
+        "camera": { "position": [0.0, 2.0, 4.0], "target": [0.0, 0.0, 0.0] }
+    })));
+    let mut pixmap = tiny_skia::Pixmap::new(320, 180).expect("pixmap");
+    render_scene3d_software(
+        &scene.scene,
+        0.0,
+        0.0,
+        320.0,
+        180.0,
+        1.0,
+        &mut pixmap,
+        tiny_skia::Transform::identity(),
+    );
+    let cup = Color::from_hex("#c0392b").expect("color");
+    let cup_pixels = pixmap
+        .pixels()
+        .iter()
+        .filter(|p| (p.red(), p.green(), p.blue()) == (cup.r, cup.g, cup.b))
+        .count();
+    assert!(cup_pixels > 20, "{cup_pixels} pixels of the cup's color");
+}

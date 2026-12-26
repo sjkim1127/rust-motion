@@ -5,15 +5,25 @@
 
 pub mod camera;
 pub mod document;
+pub(crate) mod extrude;
+pub(crate) mod frame;
 pub mod geometry;
 pub mod instancing;
 pub mod light;
 pub mod material;
+pub(crate) mod mesh_data;
 pub mod node;
+pub(crate) mod prepare;
+pub(crate) mod raster;
 pub mod scene;
+pub(crate) mod shading;
 pub mod software_render;
 pub mod types;
 
+#[cfg(test)]
+mod adversarial_tests;
+#[cfg(test)]
+mod frame_hash_tests;
 #[cfg(test)]
 mod tests;
 

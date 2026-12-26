@@ -7,10 +7,13 @@
 use super::color_ops::{
     bake_channel_table, color_class, encode_point_ops, photo_values, ColorClass,
 };
+use super::scene3d::{split_scene3d, Segment};
 use super::types::*;
 use super::validate::{ExecutionPlan, GraphValidationError};
 use crate::backend::FrameConfig;
 use crate::scene::{BlendMode, ClipRegion, Color, Scene, SceneFilter, SceneNode};
+use crate::scene3d::frame::{viewport_opacity, Placement3D};
+use std::borrow::Cow;
 use tiny_skia::Transform;
 
 /// Target capability and resource constraints used while lowering a [`Scene`].
@@ -367,8 +370,12 @@ pub(crate) fn required_capabilities_for_nodes(nodes: &[SceneNode]) -> Capability
             SceneNode::VectorShape { path, .. } if doc_path_is_gpu_patch_compatible(path) => {
                 caps = caps.union(CapabilityFlags::RASTER_2D_IMAGE);
             }
-            SceneNode::Scene3D { .. } => {
-                caps = caps.union(CapabilityFlags::RASTER_2D_MESH);
+            // A viewport gets a pass of its own or is drawn by the CPU renderer: no GPU
+            // raster pass draws one. One that draws nothing needs neither.
+            SceneNode::Scene3D { w, h, opacity, .. } => {
+                if *w > 0.0 && *h > 0.0 && viewport_opacity(1.0, *opacity).is_some() {
+                    caps = caps.union(CapabilityFlags::RASTER_EXTENDED);
+                }
             }
             SceneNode::FractalNoise { .. } | SceneNode::VectorShape { .. } => {
                 caps = caps.union(CapabilityFlags::RASTER_EXTENDED);
@@ -2308,7 +2315,13 @@ fn isolatable_nodes_aabb(
                     )?)
                 }
             }
+            // The CPU renderer draws a null object as a group.
             SceneNode::Group {
+                transform: group_transform,
+                children,
+                ..
+            }
+            | SceneNode::NullObject {
                 transform: group_transform,
                 children,
                 ..
@@ -2318,9 +2331,6 @@ fn isolatable_nodes_aabb(
                 canvas_w,
                 canvas_h,
             )?,
-            SceneNode::NullObject { children, .. } => {
-                isolatable_nodes_aabb(children, transform, canvas_w, canvas_h)?
-            }
             SceneNode::Layer {
                 opacity,
                 blend_mode,
@@ -3612,7 +3622,27 @@ pub(crate) fn lower_scene_to_graph(
             bounds: RectBounds,
         },
         GpuNoise(GpuNoiseParts),
+        Scene3D {
+            scene: &'a crate::scene3d::Scene3D,
+            placement: Placement3D,
+            opacity: f32,
+        },
     }
+
+    // 3D viewports a capable executor draws itself are taken out of their groups first.
+    let native_3d = opts
+        .capabilities
+        .contains(CapabilityFlags::SCENE_3D.union(CapabilityFlags::OFFSCREEN_COMPOSITE))
+        .then(|| split_scene3d(&scene.nodes, config.width, config.height))
+        .flatten();
+    let has_native_3d = native_3d.is_some();
+    let segments = native_3d.unwrap_or_else(|| {
+        scene
+            .nodes
+            .iter()
+            .map(|node| Segment::Node(Cow::Borrowed(node)))
+            .collect()
+    });
 
     let mut items = Vec::with_capacity(scene.nodes.len());
     let mut has_offscreen_layer = false;
@@ -3622,7 +3652,22 @@ pub(crate) fn lower_scene_to_graph(
     let mut path_masks = 0usize;
     let mut non_isolatable = false;
 
-    for node in &scene.nodes {
+    for segment in &segments {
+        let node: &SceneNode = match segment {
+            Segment::Node(node) => node,
+            Segment::Scene3D {
+                scene,
+                placement,
+                opacity,
+            } => {
+                items.push(PartitionItem::Scene3D {
+                    scene,
+                    placement: *placement,
+                    opacity: *opacity,
+                });
+                continue;
+            }
+        };
         if let Some(parts) = gpu_offscreen_layer_parts(node, opts) {
             has_offscreen_layer = true;
             if parts.opacity > 0.0 {
@@ -3676,7 +3721,10 @@ pub(crate) fn lower_scene_to_graph(
     }
 
     if !non_isolatable
-        && (has_offscreen_layer || has_gpu_noise || (has_bounded_island && gpu_node_count > 0))
+        && (has_offscreen_layer
+            || has_native_3d
+            || has_gpu_noise
+            || (has_bounded_island && gpu_node_count > 0))
     {
         let out = graph.add_resource(color_output_desc(
             ResourceId(0),
@@ -4238,6 +4286,73 @@ pub(crate) fn lower_scene_to_graph(
                     });
                     last_out_writer = Some(p_comp);
                 }
+                PartitionItem::Scene3D {
+                    scene,
+                    placement,
+                    opacity,
+                } => {
+                    flush_gpu(
+                        &mut graph,
+                        &mut pending_gpu,
+                        &mut output_initialized,
+                        &mut last_out_writer,
+                        &mut next_res_id,
+                        &mut next_pass_id,
+                    );
+                    ensure_output_initialized(
+                        &mut graph,
+                        &mut output_initialized,
+                        &mut last_out_writer,
+                        &mut next_pass_id,
+                    );
+                    let viewport = placement.viewport;
+                    let surface = graph.add_resource(color_output_desc(
+                        ResourceId(next_res_id),
+                        "scene3d_surface",
+                        viewport.crop_width,
+                        viewport.crop_height,
+                        1,
+                        ResourceLifetime::Transient,
+                        TextureUsage::SAMPLED,
+                    ));
+                    next_res_id += 1;
+                    let p_draw = PassId(next_pass_id);
+                    next_pass_id += 1;
+                    graph.add_pass(PassNode {
+                        id: p_draw,
+                        label: "scene3d".into(),
+                        op: PassOp::Scene3D {
+                            scene: Box::new(scene.clone()),
+                            viewport,
+                        },
+                        reads: Vec::new(),
+                        writes: vec![surface],
+                        order_deps: Vec::new(),
+                        required_capabilities: CapabilityFlags::SCENE_3D,
+                    });
+                    let p_comp = PassId(next_pass_id);
+                    next_pass_id += 1;
+                    graph.add_pass(PassNode {
+                        id: p_comp,
+                        label: "composite_scene3d".into(),
+                        op: PassOp::Composite {
+                            source: surface,
+                            opacity,
+                            blend_mode: BlendMode::Normal,
+                            region: Some(RectBounds {
+                                x: placement.origin[0] as f32,
+                                y: placement.origin[1] as f32,
+                                w: viewport.crop_width as f32,
+                                h: viewport.crop_height as f32,
+                            }),
+                        },
+                        reads: vec![surface, out],
+                        writes: vec![out],
+                        order_deps: last_out_writer.into_iter().chain(Some(p_draw)).collect(),
+                        required_capabilities: CapabilityFlags::OFFSCREEN_COMPOSITE,
+                    });
+                    last_out_writer = Some(p_comp);
+                }
                 PartitionItem::CpuIsland { node, bounds } => {
                     flush_gpu(
                         &mut graph,
@@ -4539,6 +4654,30 @@ mod transform_tests {
         assert_eq!(
             (bounds.x, bounds.y, bounds.w, bounds.h),
             (40.0, 20.0, 40.0, 40.0)
+        );
+    }
+
+    #[test]
+    fn island_bounds_apply_a_null_object_transform() {
+        let layer = SceneNode::Layer {
+            opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            clip: None,
+            mask: None,
+            mask_mode: Default::default(),
+            filters: Vec::new(),
+            shadow: None,
+            children: vec![SceneNode::NullObject {
+                id: Some("rig".into()),
+                transform: Transform2D::translate(80.0, 40.0),
+                opacity: 1.0,
+                children: vec![image(20.0, 30.0)],
+            }],
+        };
+        let bounds = isolatable_cpu_node_bounds(&layer, 128, 128).unwrap();
+        assert_eq!(
+            (bounds.x, bounds.y, bounds.w, bounds.h),
+            (80.0, 40.0, 20.0, 30.0)
         );
     }
 }

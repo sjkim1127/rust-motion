@@ -1211,6 +1211,24 @@ impl WgpuBackend {
                     gpu_passes += 1;
                 }
 
+                PassOp::Scene3D { scene, viewport } => {
+                    let Some(Surface::GpuTexture(dst_surf)) = surfaces.get(&dst_id) else {
+                        return Err(ExecutionError::SubmissionFailed {
+                            pass: pid,
+                            reason: "Scene3D destination is not a color surface".into(),
+                        });
+                    };
+                    let frame = crate::scene3d::prepare::prepare(scene, viewport);
+                    if (frame.width, frame.height) != (dst_surf.width, dst_surf.height) {
+                        return Err(ExecutionError::SubmissionFailed {
+                            pass: pid,
+                            reason: "3D viewport does not match its target".into(),
+                        });
+                    }
+                    self.scene3d.draw(&self.ctx, &frame, &dst_surf.view)?;
+                    gpu_passes += 1;
+                }
+
                 PassOp::CpuIsland {
                     scene,
                     bounds,
@@ -1230,8 +1248,13 @@ impl WgpuBackend {
                     let pixels = match ready {
                         Some(pixels) => pixels,
                         None => {
-                            let job =
-                                IslandJob::new(pid, scene, bounds.as_ref(), island_w, island_h);
+                            let job = IslandJob::new(
+                                pid,
+                                scene,
+                                bounds.as_ref(),
+                                [island_w, island_h],
+                                (config.width, config.height),
+                            );
                             let island_start = Instant::now();
                             let pixels = job.render(&self.fallback, config.fps)?;
                             cpu_render_ns += island_start.elapsed().as_nanos() as u64;
@@ -1450,6 +1473,8 @@ pub(crate) struct IslandJob {
     nodes: Vec<SceneNode>,
     width: u32,
     height: u32,
+    /// Size of the frame the island is a part of.
+    canvas: (u32, u32),
 }
 
 impl IslandJob {
@@ -1457,8 +1482,8 @@ impl IslandJob {
         pass: PassId,
         scene: &crate::scene::Scene,
         bounds: Option<&crate::render_ir::RectBounds>,
-        width: u32,
-        height: u32,
+        [width, height]: [u32; 2],
+        canvas: (u32, u32),
     ) -> Self {
         // A bounded island renders into a texture the size of its bounds.
         let nodes = match bounds {
@@ -1474,6 +1499,7 @@ impl IslandJob {
             nodes,
             width,
             height,
+            canvas,
         }
     }
 
@@ -1495,8 +1521,8 @@ impl IslandJob {
                     pass.id,
                     scene,
                     bounds.as_ref(),
-                    dst.width,
-                    dst.height,
+                    [dst.width, dst.height],
+                    (plan.graph.width, plan.graph.height),
                 ))
             })
             .collect()
@@ -1509,7 +1535,7 @@ impl IslandJob {
                 frame: 0,
                 reason: format!("invalid CPU island size {}x{}", self.width, self.height),
             })?;
-        cpu.render_nodes_into_pixmap(&mut pixmap, &self.nodes, fps)?;
+        cpu.render_island_into_pixmap(&mut pixmap, &self.nodes, fps, self.canvas)?;
         Ok(pixmap.take())
     }
 
@@ -1628,7 +1654,8 @@ impl RenderExecutor for WgpuBackend {
             .union(CapabilityFlags::COLOR_KERNELS)
             .union(CapabilityFlags::COPY_OP)
             .union(CapabilityFlags::CPU_ISLAND)
-            .union(CapabilityFlags::PROCEDURAL_NOISE);
+            .union(CapabilityFlags::PROCEDURAL_NOISE)
+            .union(CapabilityFlags::SCENE_3D);
         if self.ctx.supports_timestamp_queries {
             flags = flags.union(CapabilityFlags::TIMESTAMP_QUERY);
         }

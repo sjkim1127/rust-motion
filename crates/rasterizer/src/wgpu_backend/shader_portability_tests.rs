@@ -6,7 +6,7 @@ use std::path::Path;
 
 use naga::valid::{Capabilities, ValidationFlags, Validator};
 
-use super::{color, compute, noise, pipeline, vfx_compute};
+use super::{color, compute, noise, pipeline, scene3d, vfx_compute};
 
 /// Every built-in shader module as the backend hands it to wgpu, with the files
 /// and constants it is made of.
@@ -64,6 +64,7 @@ fn built_in_shaders() -> Vec<(&'static [&'static str], String)> {
         SHADER_MESH_ENTRY,
         SHADER_TEXT_ENTRY
     ]);
+    shaders.push((&["scene3d.wgsl"], scene3d::shader_source()));
     shaders
 }
 

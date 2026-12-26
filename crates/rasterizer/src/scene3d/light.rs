@@ -1,5 +1,6 @@
 //! 3D Virtual Light sources for Scene3D.
 
+use super::types::unit_or;
 use crate::camera3d::LightSource;
 use crate::mesh3d::Vec3;
 use crate::scene::Color;
@@ -34,7 +35,8 @@ pub struct Scene3DLight {
     pub direction: Vec3,
     /// Maximum effective illumination radius in world units.
     pub range: f32,
-    /// Distance decay falloff exponent (default `2.0` = inverse-square law).
+    /// Exponent of the distance falloff `(1 - distance / range)^decay` of point and spot
+    /// lights (default `2.0`). The light ends at `range`; this is not the inverse-square law.
     pub decay: f32,
     /// Spotlight inner cone angle in degrees (full brightness).
     pub inner_cone_angle_deg: f32,
@@ -76,7 +78,7 @@ impl Scene3DLight {
     pub fn directional(direction: Vec3, color: Color, intensity: f32) -> Self {
         Self {
             light_type: Light3DType::Directional,
-            direction: direction.normalize(),
+            direction: unit_or(direction, Vec3::new(0.0, 1.0, 0.0)),
             color,
             intensity,
             ..Default::default()
@@ -108,7 +110,7 @@ impl Scene3DLight {
         Self {
             light_type: Light3DType::Spot,
             position,
-            direction: direction.normalize(),
+            direction: unit_or(direction, Vec3::new(0.0, 1.0, 0.0)),
             color,
             intensity,
             range,
